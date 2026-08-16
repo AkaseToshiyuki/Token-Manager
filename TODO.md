@@ -31,7 +31,7 @@
 
 ## 阶段 2：后端与健康
 
-- [ ] Backend CRUD、凭据加密和 URL 安全策略
+- [~] Backend CRUD、凭据加密和 URL 安全策略
 - [ ] llama.cpp、vLLM、generic provider adapters
 - [ ] /v1/models 自动发现和逻辑模型映射
 - [ ] capability 三态、证据和手工覆盖
