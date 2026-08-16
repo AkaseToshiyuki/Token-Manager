@@ -1,0 +1,446 @@
+# TokenManager 系统架构
+
+状态：规划基线
+日期：2026-08-16
+
+## 1. 架构结论
+
+V1 采用模块化单体，而不是微服务：
+
+- 一个 Go 进程同时承载管理 API、兼容 API、调度器、健康探测、统计聚合和告警任务。
+- React + TypeScript 管理前端编译为静态资源并嵌入二进制。
+- SQLite WAL 作为单节点默认数据层；运行中的 HTTP/SSE 请求保存在进程内有界队列。
+- 后端通过 Provider Adapter 接入 llama.cpp、vLLM 和通用 OpenAI-compatible 服务。
+- 外部协议先转换为统一内部对象，再路由到后端；协议层不直接依赖具体后端。
+- V1 明确限定为一个 TokenManager 实例。需要多实例时迁移 PostgreSQL，并增加共享限额、调度租约和 leader 选举。
+
+选择该形态的原因是：流式连接本身不能在进程重启后恢复，先引入 Redis 持久队列不会提供真正的请求恢复，却会显著提高本地部署复杂度。
+
+## 2. 推荐技术基线
+
+| 层 | 选择 | 说明 |
+|---|---|---|
+| 后端 | Go，标准 net/http 加轻量路由 | 适合长连接、SSE、取消传播、低资源单二进制部署 |
+| 前端 | React、TypeScript、Vite | 管理型 SPA；构建产物嵌入 Go |
+| 数据 | SQLite WAL、显式 SQL migration | 单实例零依赖；关键结算使用短事务，指标批量写入 |
+| 密码 | Argon2id | 管理员密码散列 |
+| API Key | CSPRNG secret + HMAC-SHA-256 digest | 高 QPS 定长校验，服务端 pepper 存在数据库外 |
+| 配置 | YAML + 环境变量覆盖 | 静态监听/路径放文件；动态业务配置放数据库 |
+| 可观测性 | JSON 日志、Prometheus、可选 OpenTelemetry | 面板使用内置聚合；同时便于接入现有监控 |
+| 部署 | 单二进制、install/start/stop 脚本、systemd | 保证 localhost 指向宿主机；容器部署作为附加模式 |
+
+具体依赖版本在工程初始化阶段按当时稳定版本固定到 lockfile/go.mod，不在规划文档里写漂移版本号。
+
+## 3. 系统上下文
+
+    Agent / Chatbot / SDK
+       | OpenAI Bearer 或 Claude x-api-key
+       v
+    +-----------------------------------------------+
+    | TokenManager                                  |
+    |                                               |
+    | Listeners -> Protocol -> Auth -> Router       |
+    |                     |          |              |
+    |                     v          v              |
+    |                 Metering   Scheduler/Queue    |
+    |                                  |            |
+    | Admin UI/API -> Catalog/Rules    v            |
+    | Health/Alerts <- Provider Adapters/Proxy      |
+    +--------------------------+--------------------+
+                               |
+                 +-------------+-------------+
+                 |                           |
+             llama.cpp                    vLLM
+             localhost/内网               localhost/内网
+
+管理面和推理面是两个安全域：
+
+- 管理域使用管理员会话 Cookie，不接受 API Key。
+- 推理域使用 API Key，不接受管理员 Cookie。
+- 两者即使共享进程，也使用独立 middleware、路由树、CORS 和限速配置。
+
+## 4. 监听器
+
+监听器由配置文件声明，可以独立地址/端口，也可以共享地址后按路径分流。
+
+| Listener | 规划默认值 | 路由 |
+|---|---|---|
+| admin | 127.0.0.1:9090 | /、/api/admin/v1、/healthz、/readyz |
+| openai | 0.0.0.0:9091 | /v1/models、/v1/chat/completions |
+| anthropic | 0.0.0.0:9092 | /v1/messages |
+| metrics | 默认与 admin 共用且限制来源 | /metrics |
+
+安装脚本可以修改管理端口。若管理面绑定非回环地址，安装器必须显示风险提示，并要求启用 TLS 或明确配置受信反向代理。信任 X-Forwarded-* 头必须显式配置代理 CIDR。
+
+## 5. 模块边界
+
+建议 Go 包保持以下职责：
+
+| 模块 | 职责 |
+|---|---|
+| bootstrap | 数据库初始化状态、一次性 setup token、首位 Owner |
+| admin | 管理 API、会话、配置操作、审计 |
+| auth | API Key 凭证、ACL、scope、优先级、限额 |
+| catalog | Backend、PhysicalModel、LogicalModel、CapabilitySet |
+| provider | llama.cpp、vLLM、通用兼容适配器 |
+| protocol | OpenAI/Claude 与内部格式双向转换、SSE 编解码 |
+| router | 规则校验、逻辑模型解析、候选后端过滤、路由试算 |
+| scheduler | 中央优先队列、公平性、容量租约、压力评分 |
+| proxy | 上游 HTTP、流转发、取消、超时、有限重试 |
+| health | 主动检查、被动观测、状态机、熔断、能力发现 |
+| metering | 逻辑请求、后端尝试、Token、TTFT、TPS、聚合 |
+| billing | 价格版本、额度预占、账本、调整和账单 |
+| alerts | 规则、incident、SMTP outbox、去重、冷却和恢复 |
+| store | SQLite transaction、migration、备份与存储接口 |
+| telemetry | 日志、指标、追踪和统一脱敏 |
+
+依赖方向必须保持：
+
+    protocol -> canonical model <- provider
+                        |
+          router -> scheduler -> proxy
+                        |
+                metering/billing
+
+核心内部类型：
+
+- CanonicalRequest：协议无关的模型、消息内容块、工具、采样参数、deadline。
+- CanonicalChunk：文本增量、工具增量、usage、结束原因或流错误。
+- CanonicalUsage：输入、输出、总 Token、来源、精确度。
+- CapabilitySet：chat、stream、tools、json、vision、embedding 等能力与证据。
+- RouteDecision：匹配规则、候选、排除原因、最终目标和评分快照。
+- BackendAttempt：一次物理调用的时序、资源消耗和结果。
+
+## 6. 核心请求流程
+
+    1. Listener 解析协议并生成 request_id
+    2. 鉴权 API Key，读取 scope、模型 ACL、优先级和限额
+    3. 严格校验请求，转换为 CanonicalRequest
+    4. 解析 LogicalModel，评估声明式路由规则
+    5. 估算 input tokens 和工作量，预占并发/额度
+    6. 进入该逻辑模型池的中央优先队列
+    7. 有容量时实时过滤候选并计算预测完成时间
+    8. 获取后端容量租约，建立上游请求
+    9. CanonicalChunk 边读边转为调用方协议并立刻 flush
+    10. 客户端取消时传播 context cancellation
+    11. 原子完成 usage、费率快照、ledger 和额度结算
+    12. 异步更新聚合、健康信号、告警和审计
+
+不得在完成鉴权和模型 ACL 前读取超大请求体；Listener 应配置请求体上限、header 上限和慢客户端超时。
+
+## 7. 模型目录与能力
+
+### 7.1 数据关系
+
+    Backend 1 --- N PhysicalModel
+    LogicalModel N --- N PhysicalModel（通过 RouteTarget）
+    ApiKey N --- N LogicalModel（通过 ModelGrant）
+
+- Backend 表示一个 base URL、Provider 类型和凭据。
+- PhysicalModel 是该地址发现的上游 model id。
+- LogicalModel 是对客户端稳定的公共名称。
+- RouteTarget 保存权重、硬并发、标签、手工能力覆盖和启停状态。
+
+### 7.2 发现流程
+
+1. 管理员保存后端前先做 URL 安全校验和连接测试。
+2. 自动模式使用响应特征、健康/版本/指标内容判断 provider 类型。
+3. 调用 /v1/models 建立物理模型清单。
+4. 对可安全检测的端点进行能力探测。
+5. 保存每项能力的值、证据来源、置信度和最后验证时间。
+6. 管理员手工覆盖优先级最高，并在 UI 中明显标记。
+
+能力值使用 supported、unsupported、unknown 三态。不能只凭模型名称猜测上下文长度、视觉、工具调用或 JSON 能力。
+
+### 7.3 探测适配
+
+| 信号 | llama.cpp | vLLM | 回退 |
+|---|---|---|---|
+| 健康 | /health 或 /v1/health | /health | TCP/HTTP 与真实请求被动信号 |
+| 模型 | /v1/models | /v1/models | 管理员手工填写 |
+| 压力 | /metrics、/slots | /metrics、/load | TokenManager inflight、queue、TTFT EWMA |
+| 能力 | 模型元数据、端点、受控探测 | 模型元数据、端点、受控探测 | unknown + 手工覆盖 |
+
+探测请求不包含用户数据。可能产生计算开销的合成推理默认低频、最多一个输出 Token，并可被管理员禁用。
+
+## 8. 健康状态与熔断
+
+健康状态按 Backend + PhysicalModel 维护：
+
+- unknown：尚无足够证据。
+- healthy：可接收新请求。
+- degraded：仍服务，但调度分数受惩罚。
+- unhealthy：不接收业务请求。
+- draining：管理员主动下线，不接新请求但等待已有请求结束。
+- disabled：完全停用。
+
+状态信号包括主动探测、连续连接失败、429/5xx、断流、TTFT、TPS、等待请求、槽位/KV 压力。状态转换使用连续失败阈值、恢复阈值、冷却和随机抖动。
+
+熔断状态为 closed、open、half-open。半开阶段只允许少量探测流量，防止恢复瞬间再次压垮后端。
+
+默认探测周期建议从以下值起步，并在配置中开放：
+
+- 健康：5 秒，带 jitter。
+- 压力指标：10 秒。
+- 模型发现：60 秒及管理员手工刷新。
+- 告警：连续 3 次失败才打开 incident，连续 2 次成功才恢复。
+
+这些值必须经实际后端负载测试校准。
+
+## 9. 路由规则
+
+规则是有顺序、可验证的声明式对象，不允许执行任意脚本。
+
+匹配条件：
+
+- logical_model、模型标签。
+- API protocol 和 endpoint。
+- API Key id 或 Key 标签。
+- 所需 capability。
+- 估算输入 Token/上下文范围。
+
+动作：
+
+- 目标 RouteTarget 池和物理 model id。
+- 策略：least_predicted_finish、least_inflight、weighted_round_robin、consistent_hash。
+- 最大排队时间、上游超时、首 Token 前最大重试次数。
+- 标签包含/排除、会话或前缀亲和。
+
+首个匹配规则生效；没有可用默认路由时拒绝请求。保存规则时执行静态校验，并提供 route explain/试算接口，逐项展示候选和排除原因。
+
+## 10. 中央优先队列
+
+请求应留在逻辑模型池队列，直到后端真正有容量；不能入队时就绑定某个后端。
+
+- 建立 11 个优先级通道，0 最高、10 最低。
+- 有效优先级由 Key 的入队快照和等待老化计算。
+- 同一优先级内按 API Key 使用 Deficit Round Robin，避免一个 Key 独占。
+- 已开始推理的请求不抢占。
+- 每 Key 设置最大并发、RPM/TPM、日/月 Token 或金额上限。
+- 每模型池限制排队请求数、估算 Token 工作量和最长等待时间。
+- 队列满返回 429 + Retry-After；所有后端不可用返回 503 + Retry-After。
+- 客户端在排队时断开，立即删除请求并释放预占。
+
+工作量初估：
+
+    estimated_work =
+      estimated_input_tokens / backend_prefill_tps
+      + expected_output_tokens / backend_decode_tps
+
+expected_output_tokens 使用请求上限与该逻辑模型历史输出分位数中的较合理值，避免客户端给出极大 max_tokens 时永久占用容量。估算只用于调度，最终计费使用实际 Token。
+
+## 11. 压力均衡
+
+候选过滤为硬条件：
+
+- 已启用且未熔断。
+- 提供请求所需物理模型。
+- 支持请求能力。
+- 未达硬并发上限。
+- 符合路由标签和管理员规则。
+
+默认策略是最小预测完成时间：
+
+    predicted_delay =
+      ewma_ttft
+      + estimated_remaining_inflight_work / effective_capacity
+      + engine_pressure_penalty
+      + recent_error_penalty
+
+    score = predicted_delay / configured_weight
+
+选择 score 最低的后端，同分加入轻微随机抖动以避免惊群。历史不足时退化为加权轮询。
+
+有效容量依据硬并发上限、近期 TTFT、错误率、输出 TPS、上游 running/waiting、槽位和 KV cache 变化。动态容量只能低于管理员硬上限，并采用 AIMD：稳定时缓慢增加，异常时快速降低。
+
+consistent_hash 仅用于明确需要前缀缓存/会话亲和的模型池；目标故障时必须回退健康节点。
+
+## 12. 协议适配
+
+### 12.1 OpenAI
+
+- Authorization: Bearer 映射为内部 principal。
+- /v1/models 只返回该 Key 有权访问的逻辑模型。
+- /v1/chat/completions 映射消息、工具、采样、结束原因、usage 和 SSE chunk。
+- 未知/不支持字段按严格模式返回 400；不得静默忽略会改变语义的字段。
+
+### 12.2 Claude
+
+- x-api-key 映射为同一内部 principal。
+- 校验 anthropic-version；版本支持范围由兼容测试锁定。
+- /v1/messages 映射 system、typed content blocks、tools、tool choice、stop reason 和 usage。
+- SSE 由 CanonicalChunk 生成 Claude 事件顺序，任何上游错误按是否已发送首事件决定响应方式。
+
+### 12.3 能力保护
+
+reasoning/thinking、logprobs、工具、多模态、JSON schema 等只有 CapabilitySet 明确支持时才能路由。无法无损翻译时应解释不兼容字段，而不是降级为普通文本。
+
+## 13. 失败与重试语义
+
+| 场景 | 行为 |
+|---|---|
+| DNS、连接、TLS、首字节超时 | 首 Token 前可改投另一个健康后端 |
+| 上游 429 | 作为饱和信号；deadline 足够时重新排队，否则返回 429 |
+| 上游 5xx | 首 Token 前最多重试一次其他后端并更新熔断 |
+| 普通上游 4xx | 不重试，映射为调用协议错误 |
+| 已发送 Token 后断流 | 不透明重试，防止内容重复或拼接；记录 partial |
+| 未知逻辑模型 | 404 |
+| 无模型权限 | 默认 404 以减少模型枚举，也可配置为 403 |
+| 客户端取消 | 取消上游、释放容量、结算已交付 Token |
+| 网关关闭 | 停止接单，限时 drain，超时后取消 |
+| 计量存储不可用 | 付费模式 fail closed；非计费开发模式可配置 fail open |
+
+每次透明重试新增 BackendAttempt。只有一个 LogicalRequest 能生成一条客户端计费结算，防止重复收费。
+
+## 14. 鉴权与首登
+
+初始化状态机：
+
+    UNINITIALIZED -> INITIALIZING -> ACTIVE
+
+- 安装生成至少 256 bit setup token，只显示一次或保存到 0600 文件。
+- 创建 Owner 时必须同时提供 token；数据库事务和唯一约束保证只能有一个初始 Owner。
+- 成功后销毁 token，setup API 返回 404/410。
+- 不提供默认用户或密码；密码至少 12 位并用 Argon2id。
+- 管理会话随机令牌只存摘要，Cookie 使用 HttpOnly、SameSite=Strict，TLS 下 Secure，写请求校验 CSRF。
+- 登录具有限速、指数退避和短期锁定；最后一个 Owner 不能删除或降级。
+- 本机 CLI 提供管理员恢复，恢复后撤销全部旧会话。
+
+API Key 格式建议：
+
+    tm_live_<public-id>.<random-secret>
+
+- 创建时只显示一次。
+- public id 定位，secret 通过数据库外 pepper 做 HMAC-SHA-256 常量时间校验。
+- 支持凭证轮换短暂重叠、即时撤销、过期、scope、模型 ACL、优先级和限额。
+- 撤销缓存传播目标不超过 1 秒，V1 单实例可直接失效内存缓存。
+
+## 15. 数据与计费
+
+### 15.1 主要实体
+
+| 领域 | 实体 |
+|---|---|
+| 管理 | admins、admin_sessions、audit_logs、system_state |
+| 模型 | backends、physical_models、logical_models、route_targets、route_rules |
+| Key | api_keys、api_key_credentials、model_grants、api_key_limits |
+| 请求 | logical_requests、backend_attempts、usage_records |
+| 聚合 | metric_samples、usage_rollups_1m、usage_rollups_1h、usage_rollups_1d |
+| 计费 | pricing_plans、pricing_versions、pricing_rates、price_assignments、billing_ledger、adjustments、invoices、invoice_items |
+| 告警 | alert_rules、incidents、notification_channels、notification_outbox、notification_attempts |
+
+### 15.2 写入策略
+
+- LogicalRequest、usage 和 ledger 的最终结算在一个短事务内完成，并以 request_id 唯一约束保证幂等。
+- BackendAttempt 记录所有实际资源消耗，包括失败和重试。
+- 指标样本异步批量写，定期汇总为 1m/1h/1d；查询层可组合得到 5m 窗口。
+- 原始统计保留期可配置；账本、账单和审计默认不自动删除。
+- 所有时间使用 UTC，管理面按设置时区显示。
+- SQLite 启用 WAL、busy timeout、外键和定期 checkpoint；写操作集中管理，避免任意 goroutine 长事务。
+
+### 15.3 金额
+
+- 费率以每百万输入/输出 Token 表示。
+- 数据库使用整数微单位或定点十进制，明确舍入规则。
+- 请求接收时绑定价格版本；结算时保存费率快照。
+- 调价创建新版本，绝不 UPDATE 历史价格。
+- 正式账单仅能追加 adjustment 或作废。
+- 额度在入队前按最大可能费用预占，完成后按实际释放差额，避免并发超额。
+
+## 16. 指标与面板
+
+每个请求记录：
+
+- Key、协议、端点、逻辑模型、后端、物理模型。
+- accepted、queued、dispatched、first_token、completed 时间。
+- input/output/total Token 及来源。
+- 排队时间、TTFT、总时长、output TPS。
+- attempt 数、状态、HTTP 结果和标准化错误。
+
+后端面板至少展示：
+
+- 当前健康、熔断、running、waiting、容量和队列。
+- 选定范围内 input/output Token、请求数、成功率、429、5xx、断流。
+- 平均与 P50/P95 TTFT、output TPS。
+- healthy/degraded/unhealthy 时间占比。
+- 指标更新时间和来源，防止把过期值当实时值。
+
+TokenManager 自身暴露存活、就绪和 Prometheus 指标；Prometheus 端点不得暴露 Key 标签等高基数或敏感字段。
+
+## 17. 告警与邮件
+
+告警生命周期：
+
+    signal -> pending -> open -> acknowledged -> resolved
+                       |
+                       v
+                 durable outbox -> SMTP attempts
+
+- 阈值带持续时间、恢复阈值、冷却和去重。
+- 同资源同类型只维护一个活动 incident，发送首发、受控提醒和恢复通知。
+- SMTP 通过持久化 outbox 异步发送，失败指数退避，不阻塞代理或探测。
+- SMTP secret 加密保存，主密钥位于数据库外。
+- 邮件不含 Prompt、响应、完整 API Key、SMTP secret 或带凭据 URL。
+- 面板始终显示 incident 与投递失败，避免邮件系统故障掩盖原故障。
+
+## 18. Web 管理面板
+
+| 页面 | 核心内容 |
+|---|---|
+| 首次设置 | setup token、Owner 用户名/密码、完成后跳转登录 |
+| 总览 | 后端健康、容量、队列、请求/Token、TPS、告警 |
+| 后端 | 地址、Provider、凭据、连接测试、模型发现、状态历史 |
+| 模型与路由 | 逻辑模型、能力、target、权重、规则、route explain |
+| API Key | 创建/只显示一次、轮换、撤销、ACL、优先级、限额 |
+| 用量 | 按 Key/模型/后端/时间筛选，精确度与导出 |
+| 定价与账单 | 价格版本、Key 绑定、额度、账本、Web/CSV 账单 |
+| 告警 | 规则、incident、确认、SMTP 测试与投递记录 |
+| 系统 | 监听提示、保留期、备份、审计、版本 |
+
+所有危险操作要求明确确认；删除能禁用/归档时优先使用可恢复方式。
+
+## 19. 部署设计
+
+规划脚本：
+
+- scripts/install.sh：检查架构和依赖、选择安装目录/数据目录/管理端口/绑定地址，生成主密钥和 setup token。
+- scripts/start.sh、stop.sh、status.sh：手工运行模式。
+- deploy/systemd/tokenmanager.service：安装器根据选择复制并启用。
+- scripts/backup.sh、restore.sh：一致性备份与显式恢复。
+
+交互流程：
+
+1. 显示将写入的明确路径和端口。
+2. 检查端口、目录权限和现有安装，不静默覆盖。
+3. 询问是否安装 systemd 自动启动。
+4. 若选择是，确认 sudo、安装 unit、daemon-reload、enable、start。
+5. 若选择否，保留手工脚本并打印启动命令。
+6. 打印管理地址和一次性 setup token；不写 shell history。
+
+默认优先单二进制宿主机部署，因为用户登记 localhost:8000 时应自然指向宿主机。如果提供容器模式，文档必须解释容器内 localhost 不等于宿主机，并要求 host network 或显式 host gateway。
+
+systemd unit 应使用专用低权限用户、明确 WorkingDirectory、0600 密钥、Restart=on-failure、合理文件描述符上限和基础沙箱加固。
+
+## 20. 数据库升级边界
+
+SQLite 版本只支持单 TokenManager 进程。满足以下任一条件时进入 PostgreSQL 迁移里程碑：
+
+- 需要两个及以上网关实例。
+- 压测证明指标写入影响代理 SLO。
+- 需要跨实例全局 Key 限额、调度或告警唯一执行。
+- 内部账单升级为有外部财务约束的正式结算系统。
+
+迁移时保留 repository/store 接口，但不为了理论可移植性牺牲 V1 的事务正确性。实时 HTTP 请求仍不进入普通持久消息队列；多实例调度需要容量租约和一致的全局限额设计。
+
+## 21. 上游依据
+
+规划已按 2026-08-16 可访问的官方资料核对：
+
+- llama.cpp server 文档：https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md
+- vLLM Online Serving：https://docs.vllm.ai/en/latest/serving/openai_compatible_server/
+- vLLM Per-Request Metrics：https://docs.vllm.ai/en/latest/features/per_request_metrics/
+- Claude Messages API：https://platform.claude.com/docs/en/api/messages
+- Claude Streaming：https://platform.claude.com/docs/en/build-with-claude/streaming
+- OpenAI Chat API：https://developers.openai.com/api/reference/resources/chat
+
+上游兼容行为会演进，因此实现阶段必须通过 provider contract tests 固定已验证版本与字段，不能只依赖文档描述。
