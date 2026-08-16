@@ -1,0 +1,18 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "Qwen2.5-7B-Instruct",
+      "object": "model",
+      "created": 1735689600,
+      "owned_by": "fixture-owner",
+      "root": "/must/not/be/returned",
+      "permission": [{"secret_like_unknown_field": "must-not-be-returned"}]
+    },
+    {
+      "id": "Case-Sensitive-Model",
+      "object": "model"
+    }
+  ],
+  "unknown_top_level": {"ignored": true}
+}
