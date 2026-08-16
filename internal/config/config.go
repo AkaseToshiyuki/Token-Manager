@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ type Config struct {
 	Database  DatabaseConfig  `yaml:"database"`
 	Listeners ListenersConfig `yaml:"listeners"`
 	Server    ServerConfig    `yaml:"server"`
+	Security  SecurityConfig  `yaml:"security"`
 	Logging   LoggingConfig   `yaml:"logging"`
 }
 
@@ -53,6 +55,19 @@ type ServerConfig struct {
 	MaxHeaderBytes    int           `yaml:"max_header_bytes"`
 }
 
+// SecurityConfig controls the local management authentication boundary. An
+// empty SetupTokenPath places the token beside the configured database.
+type SecurityConfig struct {
+	SetupTokenPath      string        `yaml:"setup_token_path"`
+	SessionCookieSecure bool          `yaml:"session_cookie_secure"`
+	SessionAbsoluteTTL  time.Duration `yaml:"session_absolute_ttl"`
+	SessionIdleTTL      time.Duration `yaml:"session_idle_ttl"`
+	LoginMaxFailures    int           `yaml:"login_max_failures"`
+	LoginBaseDelay      time.Duration `yaml:"login_base_delay"`
+	LoginLockout        time.Duration `yaml:"login_lockout"`
+	MaxJSONBodyBytes    int64         `yaml:"max_json_body_bytes"`
+}
+
 // LoggingConfig controls the process-wide structured logger.
 type LoggingConfig struct {
 	Level string `yaml:"level"`
@@ -73,6 +88,14 @@ func Default() Config {
 			IdleTimeout:       2 * time.Minute,
 			ShutdownTimeout:   15 * time.Second,
 			MaxHeaderBytes:    1 << 20,
+		},
+		Security: SecurityConfig{
+			SessionAbsoluteTTL: 12 * time.Hour,
+			SessionIdleTTL:     30 * time.Minute,
+			LoginMaxFailures:   5,
+			LoginBaseDelay:     100 * time.Millisecond,
+			LoginLockout:       15 * time.Minute,
+			MaxJSONBodyBytes:   64 << 10,
 		},
 		Logging: LoggingConfig{Level: "info"},
 	}
@@ -146,6 +169,7 @@ func applyEnvironment(cfg *Config, lookup envLookup) error {
 		{"TOKENMANAGER_OPENAI_ADDRESS", &cfg.Listeners.OpenAI.Address},
 		{"TOKENMANAGER_ANTHROPIC_ADDRESS", &cfg.Listeners.Anthropic.Address},
 		{"TOKENMANAGER_LOG_LEVEL", &cfg.Logging.Level},
+		{"TOKENMANAGER_SETUP_TOKEN_PATH", &cfg.Security.SetupTokenPath},
 	}
 	for _, override := range stringOverrides {
 		if value, ok := lookup(override.name); ok {
@@ -160,6 +184,7 @@ func applyEnvironment(cfg *Config, lookup envLookup) error {
 		{"TOKENMANAGER_ADMIN_ENABLED", &cfg.Listeners.Admin.Enabled},
 		{"TOKENMANAGER_OPENAI_ENABLED", &cfg.Listeners.OpenAI.Enabled},
 		{"TOKENMANAGER_ANTHROPIC_ENABLED", &cfg.Listeners.Anthropic.Enabled},
+		{"TOKENMANAGER_SESSION_COOKIE_SECURE", &cfg.Security.SessionCookieSecure},
 	}
 	for _, override := range boolOverrides {
 		value, ok := lookup(override.name)
@@ -180,6 +205,10 @@ func applyEnvironment(cfg *Config, lookup envLookup) error {
 		{"TOKENMANAGER_READ_HEADER_TIMEOUT", &cfg.Server.ReadHeaderTimeout},
 		{"TOKENMANAGER_IDLE_TIMEOUT", &cfg.Server.IdleTimeout},
 		{"TOKENMANAGER_SHUTDOWN_TIMEOUT", &cfg.Server.ShutdownTimeout},
+		{"TOKENMANAGER_SESSION_ABSOLUTE_TTL", &cfg.Security.SessionAbsoluteTTL},
+		{"TOKENMANAGER_SESSION_IDLE_TTL", &cfg.Security.SessionIdleTTL},
+		{"TOKENMANAGER_LOGIN_BASE_DELAY", &cfg.Security.LoginBaseDelay},
+		{"TOKENMANAGER_LOGIN_LOCKOUT", &cfg.Security.LoginLockout},
 	}
 	for _, override := range durationOverrides {
 		value, ok := lookup(override.name)
@@ -199,6 +228,20 @@ func applyEnvironment(cfg *Config, lookup envLookup) error {
 			return fmt.Errorf("parse TOKENMANAGER_MAX_HEADER_BYTES: %w", err)
 		}
 		cfg.Server.MaxHeaderBytes = parsed
+	}
+	if value, ok := lookup("TOKENMANAGER_LOGIN_MAX_FAILURES"); ok {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("parse TOKENMANAGER_LOGIN_MAX_FAILURES: %w", err)
+		}
+		cfg.Security.LoginMaxFailures = parsed
+	}
+	if value, ok := lookup("TOKENMANAGER_MAX_JSON_BODY_BYTES"); ok {
+		parsed, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return fmt.Errorf("parse TOKENMANAGER_MAX_JSON_BODY_BYTES: %w", err)
+		}
+		cfg.Security.MaxJSONBodyBytes = parsed
 	}
 	return nil
 }
@@ -220,6 +263,34 @@ func (c Config) Validate() error {
 	}
 	if c.Server.MaxHeaderBytes <= 0 {
 		return errors.New("server.max_header_bytes must be positive")
+	}
+	if c.Security.SessionAbsoluteTTL <= 0 {
+		return errors.New("security.session_absolute_ttl must be positive")
+	}
+	if c.Security.SessionIdleTTL <= 0 || c.Security.SessionIdleTTL > c.Security.SessionAbsoluteTTL {
+		return errors.New("security.session_idle_ttl must be positive and no greater than session_absolute_ttl")
+	}
+	if c.Security.LoginMaxFailures < 2 || c.Security.LoginMaxFailures > 100 {
+		return errors.New("security.login_max_failures must be between 2 and 100")
+	}
+	if c.Security.LoginBaseDelay < 0 || c.Security.LoginBaseDelay > 10*time.Second {
+		return errors.New("security.login_base_delay must be between zero and 10 seconds")
+	}
+	if c.Security.LoginLockout <= 0 {
+		return errors.New("security.login_lockout must be positive")
+	}
+	if c.Security.MaxJSONBodyBytes < 1024 || c.Security.MaxJSONBodyBytes > 1<<20 {
+		return errors.New("security.max_json_body_bytes must be between 1024 and 1048576")
+	}
+	if c.Security.SetupTokenPath != strings.TrimSpace(c.Security.SetupTokenPath) {
+		return errors.New("security.setup_token_path must not contain surrounding whitespace")
+	}
+	if c.Security.SetupTokenPath != "" {
+		databasePath, databaseErr := filepath.Abs(c.Database.Path)
+		setupPath, setupErr := filepath.Abs(c.Security.SetupTokenPath)
+		if databaseErr == nil && setupErr == nil && filepath.Clean(databasePath) == filepath.Clean(setupPath) {
+			return errors.New("security.setup_token_path must differ from database.path")
+		}
 	}
 
 	switch strings.ToLower(c.Logging.Level) {
@@ -255,7 +326,22 @@ func (c Config) Validate() error {
 	if enabled == 0 {
 		return errors.New("at least one listener must be enabled")
 	}
+	if c.Listeners.Admin.Enabled && !loopbackListener(c.Listeners.Admin.Address) {
+		return errors.New("listeners.admin.address must use a loopback host in stage 1")
+	}
 	return nil
+}
+
+func loopbackListener(address string) bool {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func validateAddress(address string) error {

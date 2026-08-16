@@ -10,8 +10,9 @@ import (
 type ReadinessCheck func(context.Context) error
 
 // NewAdminHandler returns the management handler with liveness/readiness
-// probes and the embedded SPA. Management APIs are added in later stages.
-func NewAdminHandler(readiness ReadinessCheck, frontend http.Handler) http.Handler {
+// probes, management API, and the embedded SPA. The variadic API preserves a
+// small constructor for probe-only tests while production passes one handler.
+func NewAdminHandler(readiness ReadinessCheck, frontend http.Handler, managementAPI ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(response http.ResponseWriter, _ *http.Request) {
 		writeJSON(response, http.StatusOK, map[string]string{"status": "ok"})
@@ -23,6 +24,9 @@ func NewAdminHandler(readiness ReadinessCheck, frontend http.Handler) http.Handl
 		}
 		writeJSON(response, http.StatusOK, map[string]string{"status": "ready"})
 	})
+	if len(managementAPI) > 0 && managementAPI[0] != nil {
+		mux.Handle("/api/admin/v1/", managementAPI[0])
+	}
 	if frontend != nil {
 		mux.Handle("/", frontend)
 	}

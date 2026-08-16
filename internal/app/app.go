@@ -8,11 +8,15 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/AkaseToshiyuki/TokenManager/internal/admin"
+	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
 	"github.com/AkaseToshiyuki/TokenManager/internal/config"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 	"github.com/AkaseToshiyuki/TokenManager/internal/store"
@@ -26,6 +30,7 @@ type App struct {
 	config config.Config
 	logger *slog.Logger
 	store  *store.Store
+	auth   *auth.Service
 
 	listeners []*server.Listener
 	serveErr  chan error
@@ -51,11 +56,25 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if err != nil {
 		return nil, err
 	}
+	authService, err := newAuthService(ctx, cfg, database)
+	if err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
+	setupRequired, err := authService.SetupStatus(ctx)
+	if err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
+	if setupRequired {
+		if !cfg.Listeners.Admin.Enabled {
+			return nil, errors.Join(errors.New("admin listener must be enabled until first-run setup is complete"), database.Close())
+		}
+	}
 
 	application := &App{
 		config:   cfg,
 		logger:   logger,
 		store:    database,
+		auth:     authService,
 		serveErr: make(chan error, 1),
 	}
 	if err := application.buildListeners(); err != nil {
@@ -74,12 +93,16 @@ func (a *App) buildListeners() error {
 		return a.store.Ping(probeContext)
 	}
 
+	adminAPI := admin.NewHandler(a.auth, admin.Options{
+		CookieSecure:     a.config.Security.SessionCookieSecure,
+		MaxJSONBodyBytes: a.config.Security.MaxJSONBodyBytes,
+	})
 	definitions := []struct {
 		name    string
 		config  config.ListenerConfig
 		handler http.Handler
 	}{
-		{"admin", a.config.Listeners.Admin, server.NewAdminHandler(readiness, webui.Handler())},
+		{"admin", a.config.Listeners.Admin, server.NewAdminHandler(readiness, webui.Handler(), adminAPI)},
 		{"openai", a.config.Listeners.OpenAI, server.NewOpenAIHandler()},
 		{"anthropic", a.config.Listeners.Anthropic, server.NewAnthropicHandler()},
 	}
@@ -103,6 +126,75 @@ func (a *App) buildListeners() error {
 		a.listeners = append(a.listeners, listener)
 	}
 	return nil
+}
+
+func newAuthService(ctx context.Context, cfg config.Config, database *store.Store) (*auth.Service, error) {
+	setupTokenPath := cfg.Security.SetupTokenPath
+	if setupTokenPath == "" {
+		if database.Path() == ":memory:" {
+			return nil, errors.New("security.setup_token_path is required for an in-memory database")
+		}
+		setupTokenPath = filepath.Join(filepath.Dir(database.Path()), "setup-token")
+	}
+	collides, err := sameFilePath(setupTokenPath, database.Path())
+	if err != nil {
+		return nil, fmt.Errorf("compare setup token and database paths: %w", err)
+	}
+	if collides {
+		return nil, errors.New("setup token path must differ from database path")
+	}
+	return auth.New(ctx, database.DB(), auth.Config{
+		SetupTokenPath:     setupTokenPath,
+		SessionAbsoluteTTL: cfg.Security.SessionAbsoluteTTL,
+		SessionIdleTTL:     cfg.Security.SessionIdleTTL,
+		LoginMaxFails:      cfg.Security.LoginMaxFailures,
+		LoginBaseDelay:     cfg.Security.LoginBaseDelay,
+		Lockout:            cfg.Security.LoginLockout,
+	})
+}
+
+func sameFilePath(left, right string) (bool, error) {
+	leftAbsolute, err := filepath.Abs(left)
+	if err != nil {
+		return false, err
+	}
+	rightAbsolute, err := filepath.Abs(right)
+	if err != nil {
+		return false, err
+	}
+	if filepath.Clean(leftAbsolute) == filepath.Clean(rightAbsolute) {
+		return true, nil
+	}
+	leftInfo, leftErr := os.Stat(leftAbsolute)
+	rightInfo, rightErr := os.Stat(rightAbsolute)
+	if leftErr == nil && rightErr == nil {
+		return os.SameFile(leftInfo, rightInfo), nil
+	}
+	if leftErr != nil && !errors.Is(leftErr, os.ErrNotExist) {
+		return false, leftErr
+	}
+	if rightErr != nil && !errors.Is(rightErr, os.ErrNotExist) {
+		return false, rightErr
+	}
+	return false, nil
+}
+
+// ResetOwnerPassword performs local database recovery without opening any
+// network listener. Existing sessions for the Owner are revoked atomically.
+func ResetOwnerPassword(ctx context.Context, cfg config.Config, username, password string) error {
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("validate config: %w", err)
+	}
+	database, err := store.Open(ctx, cfg.Database.Path)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	authService, err := newAuthService(ctx, cfg, database)
+	if err != nil {
+		return err
+	}
+	return authService.ResetOwnerPassword(ctx, username, password)
 }
 
 // Start synchronously binds every enabled listener. If any bind fails, all

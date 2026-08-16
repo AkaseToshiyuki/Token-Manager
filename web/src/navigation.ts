@@ -1,6 +1,7 @@
 export const pageIds = [
   'overview',
   'setup',
+  'login',
   'backends',
   'models',
   'keys',

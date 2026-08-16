@@ -387,7 +387,7 @@ TokenManager 自身暴露存活、就绪和 Prometheus 指标；Prometheus 端�
 
 | 页面 | 核心内容 |
 |---|---|
-| 首次设置 | setup token、Owner 用户名/密码、完成后跳转登录 |
+| 首次设置 | setup token、Owner 用户名/密码、成功后建立管理会话并进入总览 |
 | 总览 | 后端健康、容量、队列、请求/Token、TPS、告警 |
 | 后端 | 地址、Provider、凭据、连接测试、模型发现、状态历史 |
 | 模型与路由 | 逻辑模型、能力、target、权重、规则、route explain |

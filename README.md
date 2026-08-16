@@ -2,7 +2,7 @@
 
 TokenManager 规划为一个面向 llama.cpp、vLLM 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
 
-> 当前状态：阶段 0 工程骨架已经可构建运行；管理员、后端接入、代理、调度、计量和计费仍在后续阶段实现。
+> 当前状态：阶段 1 已完成。工程可构建运行，并已提供安全的首次 Owner 初始化、管理员登录/退出、会话恢复和本机密码恢复；后端接入、代理、调度、计量和计费仍在后续阶段实现。
 
 ## V1 目标
 
@@ -23,7 +23,28 @@ TokenManager 规划为一个面向 llama.cpp、vLLM 和通用 OpenAI-compatible 
 | OpenAI-compatible API | 0.0.0.0:9091 | 可修改、禁用或与其他协议共用监听器 |
 | Claude-compatible API | 0.0.0.0:9092 | 可修改、禁用或与其他协议共用监听器 |
 
-这些是规划默认值，不代表接口已经实现。
+管理监听器和管理员鉴权已实现；OpenAI 与 Claude 监听器目前仍返回明确的 `501 not_implemented`，不会伪装成可用代理。
+
+## 首次启动
+
+准备依赖并启动开发环境：
+
+```bash
+make deps
+make dev
+```
+
+首次启动会在数据库同目录生成权限为 `0600` 的一次性 `setup-token` 文件（示例配置为 `./data/setup-token`）。打开管理面后输入该 token，创建至少 12 个字符的 Owner 密码；成功事务会永久关闭初始化入口、删除 token 文件并自动建立管理会话。数据库只保存 setup token、会话和 CSRF token 的 SHA-256 摘要，管理员密码使用受并发限制的 Argon2id 保存。
+
+忘记 Owner 密码时，通过 TTY 交互输入两次新密码：
+
+```bash
+./bin/tokenmanager admin reset-owner-password \
+  --config ./configs/tokenmanager.example.yaml \
+  --username owner
+```
+
+恢复命令不接受命令行或环境变量中的明文密码；成功后会撤销该 Owner 的所有旧会话并清除登录锁定。阶段 1 强制管理监听器绑定回环地址；如需远程管理，应在同一主机使用 HTTPS 反向代理访问回环监听器，并启用 Secure Cookie，不能把管理端口直接暴露到网络。
 
 ## 技术方向
 

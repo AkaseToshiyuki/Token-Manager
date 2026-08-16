@@ -16,6 +16,8 @@ import {
   Gauge,
   KeyRound,
   Layers3,
+  LogIn,
+  LogOut,
   Menu,
   RefreshCw,
   Route,
@@ -30,7 +32,25 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  AdminApiError,
+  type AuthSession,
+  adminErrorMessage,
+  getAdminSession,
+  getSetupStatus,
+  loginAdmin,
+  logoutAdmin,
+  setupAdmin,
+} from './adminApi';
 import { pageHref, resolvePage, type PageId } from './navigation';
 
 type NavItem = {
@@ -41,6 +61,15 @@ type NavItem = {
 };
 
 type HealthState = 'checking' | 'reachable' | 'unreachable';
+
+type AuthState =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'setup' }
+  | { status: 'anonymous'; notice?: string }
+  | { status: 'authenticated'; session: AuthSession; notice?: string };
+
+type DashboardPage = Exclude<PageId, 'overview' | 'setup' | 'login'>;
 
 const primaryNavigation: NavItem[] = [
   { id: 'overview', label: '运行总览', icon: Gauge },
@@ -57,7 +86,7 @@ const operationNavigation: NavItem[] = [
 ];
 
 const pageMeta: Record<
-  Exclude<PageId, 'overview' | 'setup'>,
+  DashboardPage,
   {
     title: string;
     eyebrow: string;
@@ -150,7 +179,15 @@ function useHashPage(): PageId {
   return page;
 }
 
-function useGatewayHealth() {
+function replacePage(page: PageId) {
+  if (typeof window === 'undefined') return;
+  const nextHash = pageHref(page);
+  if (window.location.hash === nextHash) return;
+  window.history.replaceState(null, '', nextHash);
+  window.dispatchEvent(new Event('hashchange'));
+}
+
+function useGatewayHealth(enabled: boolean) {
   const [health, setHealth] = useState<HealthState>('checking');
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
 
@@ -176,8 +213,9 @@ function useGatewayHealth() {
   }, []);
 
   useEffect(() => {
+    if (!enabled) return;
     void check();
-  }, [check]);
+  }, [check, enabled]);
 
   return { health, checkedAt, check };
 }
@@ -306,12 +344,12 @@ function Sidebar({
           <div className="release-card">
             <div className="release-card__topline">
               <span>构建进度</span>
-              <strong>阶段 0 / 8</strong>
+              <strong>阶段 1 / 8</strong>
             </div>
-            <div className="release-card__track" aria-label="阶段 0，共 8 个阶段">
+            <div className="release-card__track" aria-label="阶段 1，共 8 个阶段">
               <span />
             </div>
-            <small>工程骨架与风险验证</small>
+            <small>管理员边界已建立</small>
           </div>
         </div>
       </aside>
@@ -325,15 +363,27 @@ function Header({
   checkedAt,
   onRefresh,
   onOpenNav,
+  session,
+  onLogout,
+  logoutPending,
 }: {
   page: PageId;
   health: HealthState;
   checkedAt: Date | null;
   onRefresh: () => void;
   onOpenNav: () => void;
+  session: AuthSession;
+  onLogout: () => void;
+  logoutPending: boolean;
 }) {
   const title =
-    page === 'overview' ? '运行总览' : page === 'setup' ? '首次初始化' : pageMeta[page].title;
+    page === 'overview'
+      ? '运行总览'
+      : page === 'setup'
+        ? '首次初始化'
+        : page === 'login'
+          ? '管理员登录'
+          : pageMeta[page].title;
 
   return (
     <header className="topbar">
@@ -359,10 +409,19 @@ function Header({
           </span>
           <RefreshCw className={health === 'checking' ? 'spin' : ''} size={15} aria-hidden="true" />
         </button>
-        <a className="button button--primary topbar__primary" href={pageHref('setup')}>
-          <UserRoundCog size={17} />
-          设置管理员
-        </a>
+        <div className="account-chip" aria-label="当前管理员">
+          <span>{session.user.display_name || session.user.username}</span>
+          <small>{session.user.role === 'owner' ? 'Owner' : session.user.role}</small>
+        </div>
+        <button
+          className="button button--secondary topbar__logout"
+          type="button"
+          onClick={onLogout}
+          disabled={logoutPending}
+        >
+          <LogOut size={16} aria-hidden="true" />
+          {logoutPending ? '退出中…' : '退出'}
+        </button>
       </div>
     </header>
   );
@@ -460,8 +519,8 @@ function TrafficFlow() {
 
 const readinessItems = [
   { label: '管理控制台', detail: 'React 管理面骨架', state: 'done' },
-  { label: 'Owner 管理员', detail: '一次性 setup token', state: 'next' },
-  { label: '推理后端', detail: 'llama.cpp / vLLM', state: 'pending' },
+  { label: 'Owner 管理员', detail: '账户与安全会话', state: 'done' },
+  { label: '推理后端', detail: 'llama.cpp / vLLM', state: 'next' },
   { label: '对外 API', detail: 'OpenAI / Claude', state: 'pending' },
 ] as const;
 
@@ -471,9 +530,9 @@ function ReadinessPanel() {
       <div className="panel__heading">
         <div>
           <span className="eyebrow">上线清单</span>
-          <h2>从安全初始化开始</h2>
+          <h2>继续接入推理后端</h2>
         </div>
-        <span className="progress-value">1 / 4</span>
+        <span className="progress-value">2 / 4</span>
       </div>
       <div className="progress-track progress-track--wide" aria-hidden="true">
         <span />
@@ -494,8 +553,8 @@ function ReadinessPanel() {
           </div>
         ))}
       </div>
-      <a className="button button--secondary button--full" href={pageHref('setup')}>
-        查看初始化说明
+      <a className="button button--secondary button--full" href={pageHref('backends')}>
+        查看后端接入规划
         <ArrowRight size={17} />
       </a>
     </section>
@@ -519,13 +578,13 @@ function EmptyEvents() {
           <Activity size={22} />
         </span>
         <strong>等待第一条运行事件</strong>
-        <p>完成管理员初始化并接入后端后，健康变化、路由和告警会出现在这里。</p>
+        <p>接入推理后端后，健康变化、路由和告警会出现在这里。</p>
       </div>
     </section>
   );
 }
 
-function OverviewPage({ health }: { health: HealthState }) {
+function OverviewPage({ health, session }: { health: HealthState; session: AuthSession }) {
   return (
     <div className="page page--overview">
       <section className="hero">
@@ -542,9 +601,9 @@ function OverviewPage({ health }: { health: HealthState }) {
             统一接管 llama.cpp 与 vLLM，通过一个管理面完成模型发现、智能路由、访问控制和用量追踪。
           </p>
           <div className="hero__actions">
-            <a className="button button--light" href={pageHref('setup')}>
-              <ShieldCheck size={18} />
-              开始安全初始化
+            <a className="button button--light" href={pageHref('backends')}>
+              <Server size={18} />
+              查看后端接入
             </a>
             <a className="button button--ghost" href="#getting-started">
               查看接入清单
@@ -570,7 +629,7 @@ function OverviewPage({ health }: { health: HealthState }) {
             </div>
             <div>
               <span>当前阶段</span>
-              <strong>Bootstrap</strong>
+              <strong>Admin ready</strong>
             </div>
           </div>
           <div className="signal-lines" aria-hidden="true">
@@ -591,17 +650,18 @@ function OverviewPage({ health }: { health: HealthState }) {
       </section>
 
       <div className="notice" role="status">
-        <span className="notice__icon">
-          <AlertTriangle size={18} />
+        <span className="notice__icon notice__icon--success">
+          <ShieldCheck size={18} />
         </span>
         <div>
-          <strong>系统尚未初始化</strong>
+          <strong>管理边界已建立</strong>
           <p>
-            当前处于工程骨架阶段。Owner 创建与安全登录将在阶段 1 接入，现阶段不会接受管理员凭据。
+            {session.user.display_name || session.user.username}{' '}
+            已通过安全会话登录。下一步可接入本地或内网推理后端。
           </p>
         </div>
-        <a href={pageHref('setup')}>
-          了解初始化流程
+        <a href={pageHref('backends')}>
+          查看接入规划
           <ArrowRight size={15} />
         </a>
       </div>
@@ -616,93 +676,368 @@ function OverviewPage({ health }: { health: HealthState }) {
   );
 }
 
-function SetupPage() {
+function AuthBrand() {
   return (
-    <div className="page page--setup">
-      <section className="setup-intro">
-        <div>
-          <span className="eyebrow">首次运行 · 规划</span>
-          <h2>创建系统唯一的初始 Owner</h2>
-          <p>
-            TokenManager 不提供默认账户。正式初始化将要求本机生成的一次性 setup
-            token，并在成功后永久关闭初始化入口。
-          </p>
-        </div>
-        <span className="stage-badge stage-badge--accent">阶段 1 接入</span>
-      </section>
-
-      <div className="setup-grid">
-        <section className="panel setup-steps">
-          <div className="panel__heading">
-            <div>
-              <span className="eyebrow">初始化流程</span>
-              <h2>三步建立管理边界</h2>
-            </div>
-          </div>
-          <ol>
-            <li>
-              <span>01</span>
-              <div>
-                <strong>读取一次性令牌</strong>
-                <p>令牌仅保存在部署主机的受限文件中，不通过管理页面或日志展示。</p>
-              </div>
-            </li>
-            <li>
-              <span>02</span>
-              <div>
-                <strong>创建 Owner 账户</strong>
-                <p>提交管理员名称与高强度密码；服务端使用 Argon2id 存储摘要。</p>
-              </div>
-            </li>
-            <li>
-              <span>03</span>
-              <div>
-                <strong>关闭初始化入口</strong>
-                <p>并发请求只能成功一次，创建完成后令牌立即失效并进入 ACTIVE 状态。</p>
-              </div>
-            </li>
-          </ol>
-          <button className="button button--primary button--full" type="button" disabled>
-            安全初始化尚未开放 · 阶段 1
-          </button>
-          <p className="form-note">此页面当前仅说明规划，不会采集、缓存或提交任何凭据。</p>
-        </section>
-
-        <aside className="panel security-panel">
-          <span className="security-panel__icon">
-            <ShieldCheck size={27} />
-          </span>
-          <span className="eyebrow">安全默认值</span>
-          <h2>先建立边界，再接入模型</h2>
-          <ul>
-            <li>
-              <Check size={16} />
-              管理面默认仅监听 127.0.0.1
-            </li>
-            <li>
-              <Check size={16} />
-              管理 Cookie 与推理 API Key 完全隔离
-            </li>
-            <li>
-              <Check size={16} />
-              默认不记录 Prompt 和响应正文
-            </li>
-            <li>
-              <Check size={16} />
-              日志不包含完整凭据与敏感字段
-            </li>
-          </ul>
-          <a className="back-link" href={pageHref('overview')}>
-            返回运行总览
-            <ArrowRight size={16} />
-          </a>
-        </aside>
-      </div>
+    <div className="auth-brand" aria-label="TokenManager">
+      <span className="brand__mark" aria-hidden="true">
+        T
+      </span>
+      <span>
+        <strong>TokenManager</strong>
+        <small>Inference control plane</small>
+      </span>
     </div>
   );
 }
 
-function PlannedPage({ page }: { page: Exclude<PageId, 'overview' | 'setup'> }) {
+function AuthFrame({ children }: { children: ReactNode }) {
+  return (
+    <div className="auth-shell">
+      <a className="skip-link" href="#main-content">
+        跳到主要内容
+      </a>
+      <header className="auth-shell__header">
+        <AuthBrand />
+        <span>本机管理面 · :9090</span>
+      </header>
+      <main id="main-content" className="auth-shell__main">
+        {children}
+      </main>
+      <footer className="auth-shell__footer">
+        管理会话与推理 API Key 相互隔离 · 不在 localStorage 保存密码或令牌
+      </footer>
+    </div>
+  );
+}
+
+function FormAlert({ message }: { message: string }) {
+  const alertRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    alertRef.current?.focus();
+  }, [message]);
+
+  return (
+    <div className="form-alert" role="alert" ref={alertRef} tabIndex={-1}>
+      <AlertTriangle size={18} aria-hidden="true" />
+      <span>{message}</span>
+    </div>
+  );
+}
+
+function SetupPage({
+  onComplete,
+  onRecheck,
+}: {
+  onComplete: (session: AuthSession) => void;
+  onRecheck: () => void;
+}) {
+  const [setupToken, setSetupToken] = useState('');
+  const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [password, setPassword] = useState('');
+  const [passwordConfirmation, setPasswordConfirmation] = useState('');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError('');
+
+    if (!setupToken.trim() || !username.trim() || !displayName.trim() || !password) {
+      setError('请填写所有必填项。');
+      return;
+    }
+    if (password.length < 12) {
+      setError('Owner 密码至少需要 12 个字符。');
+      return;
+    }
+    if (password !== passwordConfirmation) {
+      setError('两次输入的密码不一致。');
+      return;
+    }
+
+    setPending(true);
+    try {
+      const session = await setupAdmin({
+        setup_token: setupToken.trim(),
+        username: username.trim(),
+        display_name: displayName.trim(),
+        password,
+      });
+      setSetupToken('');
+      setPassword('');
+      setPasswordConfirmation('');
+      onComplete(session);
+    } catch (cause) {
+      setError(adminErrorMessage(cause));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <AuthFrame>
+      <div className="auth-layout auth-layout--wide">
+        <section className="auth-copy" aria-labelledby="setup-title">
+          <span className="auth-copy__icon">
+            <UserRoundCog size={29} aria-hidden="true" />
+          </span>
+          <span className="eyebrow">首次安全初始化</span>
+          <h1 id="setup-title">创建系统唯一的初始 Owner</h1>
+          <p>
+            TokenManager 不提供默认账户。输入部署时生成的一次性 setup
+            token，成功后初始化入口会永久关闭。
+          </p>
+          <ul className="security-list">
+            <li>
+              <Check size={16} aria-hidden="true" /> 密码使用 Argon2id 摘要保存
+            </li>
+            <li>
+              <Check size={16} aria-hidden="true" /> 管理会话使用 HttpOnly Cookie
+            </li>
+            <li>
+              <Check size={16} aria-hidden="true" /> 不记录密码或 setup token
+            </li>
+          </ul>
+        </section>
+
+        <section className="panel auth-card" aria-label="Owner 初始化表单">
+          <div className="auth-card__heading">
+            <span className="eyebrow">Owner 账户</span>
+            <h2>建立管理边界</h2>
+            <p>所有字段仅提交给当前地址下的 TokenManager 管理 API。</p>
+          </div>
+          {error && <FormAlert message={error} />}
+          <form className="auth-form" onSubmit={(event) => void submit(event)} noValidate>
+            <div className="form-field">
+              <label htmlFor="setup-token">一次性 setup token</label>
+              <input
+                id="setup-token"
+                name="setup_token"
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={setupToken}
+                onChange={(event) => setSetupToken(event.target.value)}
+                disabled={pending}
+                required
+                aria-describedby="setup-token-help"
+              />
+              <small id="setup-token-help">从部署终端或权限为 0600 的 token 文件中获取。</small>
+            </div>
+            <div className="form-row">
+              <div className="form-field">
+                <label htmlFor="setup-username">用户名</label>
+                <input
+                  id="setup-username"
+                  name="username"
+                  autoComplete="username"
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  disabled={pending}
+                  required
+                />
+              </div>
+              <div className="form-field">
+                <label htmlFor="setup-display-name">显示名称</label>
+                <input
+                  id="setup-display-name"
+                  name="display_name"
+                  autoComplete="name"
+                  value={displayName}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                  disabled={pending}
+                  required
+                />
+              </div>
+            </div>
+            <div className="form-field">
+              <label htmlFor="setup-password">密码</label>
+              <input
+                id="setup-password"
+                name="password"
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                disabled={pending}
+                required
+                minLength={12}
+                aria-describedby="setup-password-help"
+              />
+              <small id="setup-password-help">至少 12 个字符，建议使用密码管理器生成。</small>
+            </div>
+            <div className="form-field">
+              <label htmlFor="setup-password-confirmation">确认密码</label>
+              <input
+                id="setup-password-confirmation"
+                name="password_confirmation"
+                type="password"
+                autoComplete="new-password"
+                value={passwordConfirmation}
+                onChange={(event) => setPasswordConfirmation(event.target.value)}
+                disabled={pending}
+                required
+              />
+            </div>
+            <button
+              className="button button--primary button--full"
+              type="submit"
+              disabled={pending}
+            >
+              <ShieldCheck size={17} aria-hidden="true" />
+              {pending ? '正在安全初始化…' : '创建 Owner 并进入控制台'}
+            </button>
+          </form>
+          <button className="text-button auth-card__recheck" type="button" onClick={onRecheck}>
+            其他管理员已完成设置？重新检测状态
+          </button>
+        </section>
+      </div>
+    </AuthFrame>
+  );
+}
+
+function LoginPage({
+  notice,
+  onComplete,
+}: {
+  notice?: string;
+  onComplete: (session: AuthSession) => void;
+}) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError('');
+    if (!username.trim() || !password) {
+      setError('请输入用户名和密码。');
+      return;
+    }
+
+    setPending(true);
+    try {
+      const session = await loginAdmin({ username: username.trim(), password });
+      setPassword('');
+      onComplete(session);
+    } catch (cause) {
+      setPassword('');
+      setError(adminErrorMessage(cause));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <AuthFrame>
+      <div className="auth-layout">
+        <section className="auth-copy" aria-labelledby="login-title">
+          <span className="auth-copy__icon">
+            <LogIn size={29} aria-hidden="true" />
+          </span>
+          <span className="eyebrow">管理控制台</span>
+          <h1 id="login-title">登录 TokenManager</h1>
+          <p>使用 Owner 管理员账户进入控制平面。推理 API Key 不能用于此处登录。</p>
+          <div className="auth-boundary">
+            <ShieldCheck size={20} aria-hidden="true" />
+            <span>
+              <strong>独立管理鉴权</strong>
+              <small>会话凭据不会提供给推理端点</small>
+            </span>
+          </div>
+        </section>
+
+        <section className="panel auth-card" aria-label="管理员登录表单">
+          <div className="auth-card__heading">
+            <span className="eyebrow">安全会话</span>
+            <h2>管理员登录</h2>
+            <p>登录状态由安全 Cookie 维护，本页面不会持久化密码。</p>
+          </div>
+          {notice && (
+            <div className="form-notice" role="status">
+              <Check size={17} aria-hidden="true" />
+              <span>{notice}</span>
+            </div>
+          )}
+          {error && <FormAlert message={error} />}
+          <form className="auth-form" onSubmit={(event) => void submit(event)} noValidate>
+            <div className="form-field">
+              <label htmlFor="login-username">用户名</label>
+              <input
+                id="login-username"
+                name="username"
+                autoComplete="username"
+                autoFocus
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                disabled={pending}
+                required
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="login-password">密码</label>
+              <input
+                id="login-password"
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                disabled={pending}
+                required
+              />
+            </div>
+            <button
+              className="button button--primary button--full"
+              type="submit"
+              disabled={pending}
+            >
+              <LogIn size={17} aria-hidden="true" />
+              {pending ? '正在验证…' : '登录管理控制台'}
+            </button>
+          </form>
+        </section>
+      </div>
+    </AuthFrame>
+  );
+}
+
+function StartupPage({ error, onRetry }: { error?: string; onRetry: () => void }) {
+  return (
+    <AuthFrame>
+      <section className="panel startup-card" aria-busy={!error}>
+        {error ? (
+          <>
+            <span className="startup-card__icon startup-card__icon--error">
+              <AlertTriangle size={25} aria-hidden="true" />
+            </span>
+            <span className="eyebrow">启动检查失败</span>
+            <h1>无法确认系统状态</h1>
+            <p role="alert">{error}</p>
+            <button className="button button--primary" type="button" onClick={onRetry}>
+              <RefreshCw size={17} aria-hidden="true" /> 重新检测
+            </button>
+          </>
+        ) : (
+          <div role="status" aria-live="polite">
+            <span className="startup-card__icon">
+              <RefreshCw className="spin" size={25} aria-hidden="true" />
+            </span>
+            <span className="eyebrow">安全启动检查</span>
+            <h1>正在确认初始化与会话状态</h1>
+            <p>正在连接本机 TokenManager 管理服务…</p>
+          </div>
+        )}
+      </section>
+    </AuthFrame>
+  );
+}
+
+function PlannedPage({ page }: { page: DashboardPage }) {
   const meta = pageMeta[page];
   const Icon = meta.icon;
 
@@ -742,16 +1077,75 @@ function PlannedPage({ page }: { page: Exclude<PageId, 'overview' | 'setup'> }) 
   );
 }
 
-function PageContent({ page, health }: { page: PageId; health: HealthState }) {
-  if (page === 'overview') return <OverviewPage health={health} />;
-  if (page === 'setup') return <SetupPage />;
+function PageContent({
+  page,
+  health,
+  session,
+}: {
+  page: 'overview' | DashboardPage;
+  health: HealthState;
+  session: AuthSession;
+}) {
+  if (page === 'overview') return <OverviewPage health={health} session={session} />;
   return <PlannedPage page={page} />;
 }
 
 export default function App() {
   const page = useHashPage();
+  const [auth, setAuth] = useState<AuthState>({ status: 'loading' });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const { health, checkedAt, check } = useGatewayHealth();
+  const [logoutPending, setLogoutPending] = useState(false);
+  const [dashboardError, setDashboardError] = useState('');
+  const bootstrapAttempt = useRef(0);
+  const { health, checkedAt, check } = useGatewayHealth(auth.status === 'authenticated');
+
+  const bootstrap = useCallback(async () => {
+    const attempt = bootstrapAttempt.current + 1;
+    bootstrapAttempt.current = attempt;
+    setAuth({ status: 'loading' });
+
+    try {
+      const setupStatus = await getSetupStatus();
+      if (bootstrapAttempt.current !== attempt) return;
+      if (setupStatus.required) {
+        setAuth({ status: 'setup' });
+        return;
+      }
+
+      try {
+        const session = await getAdminSession();
+        if (bootstrapAttempt.current === attempt) {
+          setAuth({ status: 'authenticated', session });
+        }
+      } catch (cause) {
+        if (bootstrapAttempt.current !== attempt) return;
+        if (cause instanceof AdminApiError && cause.status === 401) {
+          setAuth({ status: 'anonymous' });
+          return;
+        }
+        setAuth({ status: 'error', message: adminErrorMessage(cause) });
+      }
+    } catch (cause) {
+      if (bootstrapAttempt.current === attempt) {
+        setAuth({ status: 'error', message: adminErrorMessage(cause) });
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void bootstrap();
+    return () => {
+      bootstrapAttempt.current += 1;
+    };
+  }, [bootstrap]);
+
+  useEffect(() => {
+    if (auth.status === 'setup') replacePage('setup');
+    if (auth.status === 'anonymous') replacePage('login');
+    if (auth.status === 'authenticated' && (page === 'setup' || page === 'login')) {
+      replacePage('overview');
+    }
+  }, [auth.status, page]);
 
   useEffect(() => {
     setMobileNavOpen(false);
@@ -769,8 +1163,63 @@ export default function App() {
   const pageLabel = useMemo(() => {
     if (page === 'overview') return '运行总览';
     if (page === 'setup') return '首次初始化';
+    if (page === 'login') return '管理员登录';
     return pageMeta[page].title;
   }, [page]);
+
+  if (auth.status === 'loading') {
+    return <StartupPage onRetry={() => void bootstrap()} />;
+  }
+
+  if (auth.status === 'error') {
+    return <StartupPage error={auth.message} onRetry={() => void bootstrap()} />;
+  }
+
+  if (auth.status === 'setup') {
+    return (
+      <SetupPage
+        onComplete={(session) => {
+          setAuth({ status: 'authenticated', session, notice: 'Owner 已创建并安全登录。' });
+          replacePage('overview');
+        }}
+        onRecheck={() => void bootstrap()}
+      />
+    );
+  }
+
+  if (auth.status === 'anonymous') {
+    return (
+      <LoginPage
+        notice={auth.notice}
+        onComplete={(session) => {
+          setAuth({ status: 'authenticated', session });
+          replacePage('overview');
+        }}
+      />
+    );
+  }
+
+  const activePage: 'overview' | DashboardPage =
+    page === 'setup' || page === 'login' ? 'overview' : page;
+
+  const logout = async () => {
+    setDashboardError('');
+    setLogoutPending(true);
+    try {
+      await logoutAdmin();
+      setAuth({ status: 'anonymous', notice: '你已安全退出管理控制台。' });
+      replacePage('login');
+    } catch (cause) {
+      if (cause instanceof AdminApiError && cause.status === 401) {
+        setAuth({ status: 'anonymous', notice: '管理会话已结束，请重新登录。' });
+        replacePage('login');
+      } else {
+        setDashboardError(adminErrorMessage(cause));
+      }
+    } finally {
+      setLogoutPending(false);
+    }
+  };
 
   return (
     <div className="app-shell">
@@ -778,26 +1227,43 @@ export default function App() {
         跳到主要内容
       </a>
       <Sidebar
-        activePage={page}
+        activePage={activePage}
         open={mobileNavOpen}
         onClose={() => setMobileNavOpen(false)}
         health={health}
       />
       <div className="app-main">
         <Header
-          page={page}
+          page={activePage}
           health={health}
           checkedAt={checkedAt}
           onRefresh={() => void check()}
           onOpenNav={() => setMobileNavOpen(true)}
+          session={auth.session}
+          onLogout={() => void logout()}
+          logoutPending={logoutPending}
         />
         <main id="main-content" aria-label={pageLabel}>
-          <PageContent page={page} health={health} />
+          {dashboardError && (
+            <div className="dashboard-alert" role="alert">
+              <AlertTriangle size={18} aria-hidden="true" />
+              <span>{dashboardError}</span>
+              <button type="button" onClick={() => setDashboardError('')} aria-label="关闭错误提示">
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+          {auth.notice && (
+            <div className="dashboard-notice" role="status">
+              <Check size={17} aria-hidden="true" /> {auth.notice}
+            </div>
+          )}
+          <PageContent page={activePage} health={health} session={auth.session} />
         </main>
         <footer className="app-footer">
           <span>TokenManager · Local inference gateway</span>
           <span>
-            <Database size={14} /> SQLite WAL · 单实例规划
+            <Database size={14} /> SQLite WAL · 单实例
           </span>
         </footer>
       </div>

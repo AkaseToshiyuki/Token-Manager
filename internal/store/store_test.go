@@ -42,8 +42,8 @@ func TestOpenEnablesWALAndRunsMigrationsIdempotently(t *testing.T) {
 	if err := store.DB().QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("migration count = %d, want 1", count)
+	if count != 2 {
+		t.Fatalf("migration count = %d, want 2", count)
 	}
 
 	info, err := os.Stat(path)
@@ -65,10 +65,11 @@ func TestMigrationFailureRollsBackSchemaAndVersion(t *testing.T) {
 
 	broken := fstest.MapFS{
 		"0001_system_metadata.sql": &fstest.MapFile{Data: mustRead(t, testMigrationFS(t), "0001_system_metadata.sql")},
-		"0002_broken.sql":          &fstest.MapFile{Data: []byte("CREATE TABLE partial(value TEXT); THIS IS NOT SQL;")},
+		"0002_admin_auth.sql":      &fstest.MapFile{Data: mustRead(t, testMigrationFS(t), "0002_admin_auth.sql")},
+		"0003_broken.sql":          &fstest.MapFile{Data: []byte("CREATE TABLE partial(value TEXT); THIS IS NOT SQL;")},
 	}
 	err = Migrate(ctx, store.DB(), broken)
-	if err == nil || !strings.Contains(err.Error(), "0002_broken") {
+	if err == nil || !strings.Contains(err.Error(), "0003_broken") {
 		t.Fatalf("Migrate error = %v, want broken migration name", err)
 	}
 

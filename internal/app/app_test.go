@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,6 +31,7 @@ func TestAppStartsThreeListenersAndServesProbes(t *testing.T) {
 		t.Fatalf("address count = %d, want 3", len(addresses))
 	}
 	assertHTTPStatus(t, "http://"+addresses["admin"]+"/healthz", http.StatusOK)
+	assertHTTPStatus(t, "http://"+addresses["admin"]+"/api/admin/v1/setup/status", http.StatusOK)
 	response := assertHTTPStatus(t, "http://"+addresses["admin"]+"/readyz", http.StatusOK)
 	if response.Header.Get("X-Request-ID") == "" {
 		t.Fatal("ready response has no request ID")
@@ -53,6 +55,50 @@ func TestAppStartsThreeListenersAndServesProbes(t *testing.T) {
 	defer cancel()
 	if err := application.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
+	}
+}
+
+func TestAppRejectsRemoteAdminBindingEvenWithSecureCookie(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Listeners.Admin.Address = "0.0.0.0:0"
+	cfg.Security.SessionCookieSecure = true
+	application, err := New(context.Background(), cfg, discardLogger())
+	if application != nil {
+		application.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("New error = %v, want unconditional loopback refusal", err)
+	}
+}
+
+func TestAppRejectsSetupTokenDatabasePathCollision(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Security.SetupTokenPath = cfg.Database.Path
+	application, err := New(context.Background(), cfg, discardLogger())
+	if application != nil {
+		application.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "must differ") {
+		t.Fatalf("New error = %v, want setup/database path collision", err)
+	}
+}
+
+func TestSameFilePathDetectsHardLinkAliases(t *testing.T) {
+	directory := t.TempDir()
+	left := filepath.Join(directory, "database")
+	right := filepath.Join(directory, "setup-token")
+	if err := os.WriteFile(left, []byte("sentinel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(left, right); err != nil {
+		t.Fatal(err)
+	}
+	collides, err := sameFilePath(left, right)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !collides {
+		t.Fatal("hard-linked paths were not detected as the same file")
 	}
 }
 

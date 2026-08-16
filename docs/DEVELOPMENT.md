@@ -1,8 +1,8 @@
 # TokenManager 开发指南
 
-状态：阶段 0 工程骨架
+状态：阶段 1 首次管理员已完成
 
-本文说明当前工程骨架的本地开发和持续集成流程。管理员账户、后端模型接入、路由、鉴权、计量、计费和告警仍处于后续阶段规划，不能视为已经可用。
+本文说明当前工程的本地开发和持续集成流程。首次 Owner、管理会话与本机密码恢复已经可用；后端模型接入、推理 API Key、路由、计量、计费和告警仍处于后续阶段规划，不能视为已经可用。
 
 ## 环境要求
 
@@ -64,9 +64,33 @@ make dev
 | `TOKENMANAGER_IDLE_TIMEOUT` | `server.idle_timeout` |
 | `TOKENMANAGER_SHUTDOWN_TIMEOUT` | `server.shutdown_timeout` |
 | `TOKENMANAGER_MAX_HEADER_BYTES` | `server.max_header_bytes` |
+| `TOKENMANAGER_SETUP_TOKEN_PATH` | `security.setup_token_path` |
+| `TOKENMANAGER_SESSION_COOKIE_SECURE` | `security.session_cookie_secure` |
+| `TOKENMANAGER_SESSION_ABSOLUTE_TTL` | `security.session_absolute_ttl` |
+| `TOKENMANAGER_SESSION_IDLE_TTL` | `security.session_idle_ttl` |
+| `TOKENMANAGER_LOGIN_MAX_FAILURES` | `security.login_max_failures` |
+| `TOKENMANAGER_LOGIN_BASE_DELAY` | `security.login_base_delay` |
+| `TOKENMANAGER_LOGIN_LOCKOUT` | `security.login_lockout` |
+| `TOKENMANAGER_MAX_JSON_BODY_BYTES` | `security.max_json_body_bytes` |
 | `TOKENMANAGER_LOG_LEVEL` | `logging.level` |
 
 仓库中的 `.env.example` 只用于列出变量，不含也不应加入真实秘密。业务凭据的安全加载方式属于后续阶段规划。
+
+## 管理员初始化与恢复
+
+开发配置的 setup token 位于 `./data/setup-token`。该目录必须只允许当前服务用户访问，token 文件必须保持 `0600`；文件或数据库摘要不一致时服务会失败关闭，不会自动覆盖。初始化完成后文件会删除，后续启动不会重新开放 setup。
+
+管理员 API 使用 `tm_admin_session` HttpOnly Cookie 与绑定会话的 `tm_admin_csrf` token。所有响应禁用缓存，登出等写操作要求同源检查和 `X-CSRF-Token`。不要通过 OpenAI/Claude 监听器转发管理 Cookie。
+
+阶段 1 拒绝任何非回环管理监听地址。远程访问必须由同一主机的 HTTPS 反向代理连接回环监听器，并把 `session_cookie_secure` 设为 `true`；Secure Cookie 只保护浏览器 Cookie，不能把明文 HTTP 监听本身变成 TLS。
+
+构建二进制后可执行本机恢复：
+
+```bash
+./bin/tokenmanager admin reset-owner-password --config ./configs/tokenmanager.example.yaml --username owner
+```
+
+交互式终端会隐藏输入；非 TTY 自动化只能从标准输入提供两行完全相同的密码。不要把密码放入 argv、环境变量或日志。
 
 示例中的推理监听器绑定 `0.0.0.0`，便于局域网客户端接入。在实现 API Key 鉴权前，不应在不受信网络或公网暴露这些端口；部署时还应使用主机防火墙限制来源。
 

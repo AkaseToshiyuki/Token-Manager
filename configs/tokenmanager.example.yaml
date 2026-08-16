@@ -21,5 +21,17 @@ server:
   shutdown_timeout: 30s
   max_header_bytes: 1048576
 
+security:
+  # 留空时与数据库同目录，文件仅以 0600 权限保存一次性明文。
+  setup_token_path: ./data/setup-token
+  # 本机使用 HTTPS 访问管理面时设为 true；阶段 1 管理监听器仅允许回环地址。
+  session_cookie_secure: false
+  session_absolute_ttl: 12h
+  session_idle_ttl: 30m
+  login_max_failures: 5
+  login_base_delay: 100ms
+  login_lockout: 15m
+  max_json_body_bytes: 65536
+
 logging:
   level: info

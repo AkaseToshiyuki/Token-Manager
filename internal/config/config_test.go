@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,15 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if got, want := cfg.Server.ShutdownTimeout, 15*time.Second; got != want {
 		t.Fatalf("shutdown timeout = %v, want %v", got, want)
+	}
+	if got, want := cfg.Security.SessionAbsoluteTTL, 12*time.Hour; got != want {
+		t.Fatalf("session absolute TTL = %v, want %v", got, want)
+	}
+	if got, want := cfg.Security.SessionIdleTTL, 30*time.Minute; got != want {
+		t.Fatalf("session idle TTL = %v, want %v", got, want)
+	}
+	if cfg.Security.SessionCookieSecure {
+		t.Fatal("Secure cookie must require explicit configuration")
 	}
 }
 
@@ -76,8 +86,9 @@ logging:
 
 func TestLoadRejectsUnknownFieldsAndExtraDocuments(t *testing.T) {
 	for name, contents := range map[string]string{
-		"unknown":  "database:\n  typo: value\n",
-		"multiple": "logging:\n  level: info\n---\nlogging:\n  level: debug\n",
+		"unknown":              "database:\n  typo: value\n",
+		"removed remote setup": "security:\n  allow_remote_setup: true\n",
+		"multiple":             "logging:\n  level: info\n---\nlogging:\n  level: debug\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")
@@ -108,6 +119,40 @@ func TestValidateRejectsDuplicateEnabledListeners(t *testing.T) {
 	cfg.Listeners.OpenAI.Address = cfg.Listeners.Admin.Address
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "duplicates") {
 		t.Fatalf("Validate() error = %v, want duplicate error", err)
+	}
+}
+
+func TestValidateRejectsEveryNonLoopbackAdminListener(t *testing.T) {
+	for _, address := range []string{"0.0.0.0:9090", "192.168.1.20:9090", "[::]:9090"} {
+		for _, secure := range []bool{false, true} {
+			t.Run(address+"/secure="+strconv.FormatBool(secure), func(t *testing.T) {
+				cfg := Default()
+				cfg.Listeners.Admin.Address = address
+				cfg.Security.SessionCookieSecure = secure
+				if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "loopback") {
+					t.Fatalf("Validate error = %v, want unconditional loopback requirement", err)
+				}
+			})
+		}
+	}
+}
+
+func TestValidateAcceptsLoopbackAdminHosts(t *testing.T) {
+	for _, address := range []string{"127.0.0.1:9090", "127.0.0.2:9090", "localhost:9090", "[::1]:9090"} {
+		cfg := Default()
+		cfg.Listeners.Admin.Address = address
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Validate(%q): %v", address, err)
+		}
+	}
+}
+
+func TestValidateRejectsSetupTokenDatabasePathCollision(t *testing.T) {
+	cfg := Default()
+	cfg.Database.Path = filepath.Join(t.TempDir(), "shared")
+	cfg.Security.SetupTokenPath = cfg.Database.Path
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "must differ") {
+		t.Fatalf("Validate error = %v, want path collision", err)
 	}
 }
 
