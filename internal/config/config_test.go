@@ -32,6 +32,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Security.SessionCookieSecure {
 		t.Fatal("Secure cookie must require explicit configuration")
 	}
+	if cfg.Security.MasterKeyPath != "" {
+		t.Fatalf("default master key path = %q, want database-relative path", cfg.Security.MasterKeyPath)
+	}
 }
 
 func TestLoadYAMLAndEnvironmentOverrides(t *testing.T) {
@@ -46,6 +49,8 @@ listeners:
     enabled: false
 server:
   shutdown_timeout: 30s
+security:
+  master_key_path: /var/lib/tokenmanager/master-key
 logging:
   level: warn
 `)
@@ -53,9 +58,10 @@ logging:
 		t.Fatal(err)
 	}
 	environment := map[string]string{
-		"TOKENMANAGER_DATABASE_PATH":  "/tmp/overridden.db",
-		"TOKENMANAGER_OPENAI_ADDRESS": "127.0.0.1:19091",
-		"TOKENMANAGER_LOG_LEVEL":      "debug",
+		"TOKENMANAGER_DATABASE_PATH":   "/tmp/overridden.db",
+		"TOKENMANAGER_OPENAI_ADDRESS":  "127.0.0.1:19091",
+		"TOKENMANAGER_LOG_LEVEL":       "debug",
+		"TOKENMANAGER_MASTER_KEY_PATH": "/run/tokenmanager/master-key",
 	}
 	cfg, err := load(path, func(name string) (string, bool) {
 		value, ok := environment[name]
@@ -81,6 +87,9 @@ logging:
 	}
 	if got, want := cfg.Server.ShutdownTimeout, 30*time.Second; got != want {
 		t.Fatalf("shutdown timeout = %v, want %v", got, want)
+	}
+	if got, want := cfg.Security.MasterKeyPath, "/run/tokenmanager/master-key"; got != want {
+		t.Fatalf("master key path = %q, want %q", got, want)
 	}
 }
 
@@ -153,6 +162,79 @@ func TestValidateRejectsSetupTokenDatabasePathCollision(t *testing.T) {
 	cfg.Security.SetupTokenPath = cfg.Database.Path
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "must differ") {
 		t.Fatalf("Validate error = %v, want path collision", err)
+	}
+}
+
+func TestValidateRequiresExplicitMasterKeyPathForMemoryDatabase(t *testing.T) {
+	cfg := Default()
+	cfg.Database.Path = ":memory:"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "master_key_path is required") {
+		t.Fatalf("Validate error = %v, want explicit master key path requirement", err)
+	}
+	cfg.Security.MasterKeyPath = filepath.Join(t.TempDir(), "master-key")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "setup_token_path is required") {
+		t.Fatalf("Validate error = %v, want explicit setup token path requirement", err)
+	}
+	cfg.Security.SetupTokenPath = filepath.Join(t.TempDir(), "setup-token")
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate with explicit security paths: %v", err)
+	}
+}
+
+func TestValidateRejectsMasterKeyPathCollisions(t *testing.T) {
+	directory := t.TempDir()
+	tests := []struct {
+		name   string
+		mutate func(*Config)
+		want   string
+	}{
+		{
+			name: "database",
+			mutate: func(cfg *Config) {
+				cfg.Security.MasterKeyPath = cfg.Database.Path
+			},
+			want: "database.path",
+		},
+		{
+			name: "setup token",
+			mutate: func(cfg *Config) {
+				cfg.Security.SetupTokenPath = filepath.Join(directory, "shared")
+				cfg.Security.MasterKeyPath = cfg.Security.SetupTokenPath
+			},
+			want: "setup_token_path",
+		},
+		{
+			name: "implicit setup token",
+			mutate: func(cfg *Config) {
+				cfg.Security.MasterKeyPath = filepath.Join(filepath.Dir(cfg.Database.Path), "setup-token")
+			},
+			want: "setup_token_path",
+		},
+		{
+			name: "implicit master key",
+			mutate: func(cfg *Config) {
+				cfg.Security.SetupTokenPath = filepath.Join(filepath.Dir(cfg.Database.Path), "master-key")
+			},
+			want: "setup_token_path",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.Database.Path = filepath.Join(directory, test.name, "tokenmanager.db")
+			test.mutate(&cfg)
+			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Validate error = %v, want collision mentioning %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestValidateRejectsMasterKeyPathWhitespace(t *testing.T) {
+	cfg := Default()
+	cfg.Security.MasterKeyPath = " ./master-key"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "surrounding whitespace") {
+		t.Fatalf("Validate error = %v, want surrounding whitespace error", err)
 	}
 }
 

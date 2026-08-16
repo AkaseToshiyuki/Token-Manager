@@ -17,7 +17,9 @@ import (
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/admin"
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/config"
+	"github.com/AkaseToshiyuki/TokenManager/internal/security/masterkey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 	"github.com/AkaseToshiyuki/TokenManager/internal/store"
 	"github.com/AkaseToshiyuki/TokenManager/internal/webui"
@@ -27,10 +29,11 @@ const readinessTimeout = time.Second
 
 // App owns the database and all enabled HTTP listeners.
 type App struct {
-	config config.Config
-	logger *slog.Logger
-	store  *store.Store
-	auth   *auth.Service
+	config  config.Config
+	logger  *slog.Logger
+	store   *store.Store
+	auth    *auth.Service
+	catalog *catalog.Repository
 
 	listeners []*server.Listener
 	serveErr  chan error
@@ -56,6 +59,34 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if err != nil {
 		return nil, err
 	}
+	setupTokenPath, err := effectiveSetupTokenPath(cfg, database)
+	if err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
+	masterKeyPath, err := effectiveMasterKeyPath(cfg, database)
+	if err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
+	if err := validateSecurityPathCollisions(database.Path(), setupTokenPath, masterKeyPath); err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
+	key, err := masterkey.LoadOrCreate(ctx, database.DB(), masterKeyPath)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize master key: %w", err), database.Close())
+	}
+	// Re-check after O_EXCL creation so paths aliased through an existing
+	// ancestor symlink cannot converge only when the final file appears.
+	if err := validateSecurityPathCollisions(database.Path(), setupTokenPath, masterKeyPath); err != nil {
+		key.Destroy()
+		return nil, errors.Join(err, database.Close())
+	}
+	keyMaterial := key.Bytes()
+	catalogRepository, catalogErr := catalog.NewRepository(database.DB(), keyMaterial)
+	clear(keyMaterial)
+	key.Destroy()
+	if catalogErr != nil {
+		return nil, errors.Join(fmt.Errorf("initialize Backend catalog: %w", catalogErr), database.Close())
+	}
 	authService, err := newAuthService(ctx, cfg, database)
 	if err != nil {
 		return nil, errors.Join(err, database.Close())
@@ -75,6 +106,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		logger:   logger,
 		store:    database,
 		auth:     authService,
+		catalog:  catalogRepository,
 		serveErr: make(chan error, 1),
 	}
 	if err := application.buildListeners(); err != nil {
@@ -129,12 +161,9 @@ func (a *App) buildListeners() error {
 }
 
 func newAuthService(ctx context.Context, cfg config.Config, database *store.Store) (*auth.Service, error) {
-	setupTokenPath := cfg.Security.SetupTokenPath
-	if setupTokenPath == "" {
-		if database.Path() == ":memory:" {
-			return nil, errors.New("security.setup_token_path is required for an in-memory database")
-		}
-		setupTokenPath = filepath.Join(filepath.Dir(database.Path()), "setup-token")
+	setupTokenPath, err := effectiveSetupTokenPath(cfg, database)
+	if err != nil {
+		return nil, err
 	}
 	collides, err := sameFilePath(setupTokenPath, database.Path())
 	if err != nil {
@@ -151,6 +180,54 @@ func newAuthService(ctx context.Context, cfg config.Config, database *store.Stor
 		LoginBaseDelay:     cfg.Security.LoginBaseDelay,
 		Lockout:            cfg.Security.LoginLockout,
 	})
+}
+
+func effectiveSetupTokenPath(cfg config.Config, database *store.Store) (string, error) {
+	if cfg.Security.SetupTokenPath != "" {
+		return cfg.Security.SetupTokenPath, nil
+	}
+	if database.Path() == ":memory:" {
+		return "", errors.New("security.setup_token_path is required for an in-memory database")
+	}
+	return filepath.Join(filepath.Dir(database.Path()), "setup-token"), nil
+}
+
+func effectiveMasterKeyPath(cfg config.Config, database *store.Store) (string, error) {
+	if cfg.Security.MasterKeyPath != "" {
+		return cfg.Security.MasterKeyPath, nil
+	}
+	if database.Path() == ":memory:" {
+		return "", errors.New("security.master_key_path is required for an in-memory database")
+	}
+	return filepath.Join(filepath.Dir(database.Path()), "master-key"), nil
+}
+
+func validateSecurityPathCollisions(databasePath, setupTokenPath, masterKeyPath string) error {
+	type pathPair struct {
+		leftName  string
+		leftPath  string
+		rightName string
+		rightPath string
+	}
+	pairs := []pathPair{
+		{"security.master_key_path", masterKeyPath, "security.setup_token_path", setupTokenPath},
+	}
+	if databasePath != ":memory:" {
+		pairs = append(pairs,
+			pathPair{"security.setup_token_path", setupTokenPath, "database.path", databasePath},
+			pathPair{"security.master_key_path", masterKeyPath, "database.path", databasePath},
+		)
+	}
+	for _, pair := range pairs {
+		collides, err := sameFilePath(pair.leftPath, pair.rightPath)
+		if err != nil {
+			return fmt.Errorf("compare %s and %s: %w", pair.leftName, pair.rightName, err)
+		}
+		if collides {
+			return fmt.Errorf("%s must differ from %s", pair.leftName, pair.rightName)
+		}
+	}
+	return nil
 }
 
 func sameFilePath(left, right string) (bool, error) {

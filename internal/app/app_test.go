@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/config"
+	"github.com/AkaseToshiyuki/TokenManager/internal/security/masterkey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/store"
 )
 
 func TestAppStartsThreeListenersAndServesProbes(t *testing.T) {
@@ -81,6 +83,89 @@ func TestAppRejectsSetupTokenDatabasePathCollision(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "must differ") {
 		t.Fatalf("New error = %v, want setup/database path collision", err)
 	}
+}
+
+func TestAppInitializesDefaultMasterKeyAndCatalog(t *testing.T) {
+	cfg := testConfig(t)
+	application, err := New(context.Background(), cfg, discardLogger())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer application.Close()
+	if application.catalog == nil {
+		t.Fatal("New did not retain a Backend catalog repository")
+	}
+	path := filepath.Join(filepath.Dir(application.store.Path()), "master-key")
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read default master key: %v", err)
+	}
+	if len(contents) != masterkey.Size {
+		t.Fatalf("master key length = %d, want %d", len(contents), masterkey.Size)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("master key mode = %04o, want 0600", info.Mode().Perm())
+	}
+	var keyID string
+	if err := application.store.DB().QueryRow("SELECT value FROM system_metadata WHERE key = ?", masterkey.MetadataKey).Scan(&keyID); err != nil {
+		t.Fatalf("read master key id: %v", err)
+	}
+	if len(keyID) != 32 {
+		t.Fatalf("master key id length = %d, want 32", len(keyID))
+	}
+}
+
+func TestAppRejectsMasterKeyHardLinkCollisions(t *testing.T) {
+	t.Run("setup token", func(t *testing.T) {
+		cfg := testConfig(t)
+		directory := t.TempDir()
+		cfg.Security.SetupTokenPath = filepath.Join(directory, "setup-token")
+		cfg.Security.MasterKeyPath = filepath.Join(directory, "master-key")
+		if err := os.WriteFile(cfg.Security.SetupTokenPath, make([]byte, masterkey.Size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(cfg.Security.SetupTokenPath, cfg.Security.MasterKeyPath); err != nil {
+			t.Fatal(err)
+		}
+		application, err := New(context.Background(), cfg, discardLogger())
+		if application != nil {
+			application.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "master_key_path must differ from security.setup_token_path") {
+			t.Fatalf("New error = %v, want master/setup hard-link collision", err)
+		}
+	})
+
+	t.Run("database", func(t *testing.T) {
+		directory := t.TempDir()
+		databasePath := filepath.Join(directory, "tokenmanager.db")
+		database, err := store.Open(context.Background(), databasePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := database.Close(); err != nil {
+			t.Fatal(err)
+		}
+		masterKeyPath := filepath.Join(directory, "master-key")
+		if err := os.Link(databasePath, masterKeyPath); err != nil {
+			t.Fatal(err)
+		}
+		cfg := testConfig(t)
+		cfg.Database.Path = databasePath
+		cfg.Security.MasterKeyPath = masterKeyPath
+		cfg.Security.SetupTokenPath = filepath.Join(directory, "setup-token")
+		application, err := New(context.Background(), cfg, discardLogger())
+		if application != nil {
+			application.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "master_key_path must differ from database.path") {
+			t.Fatalf("New error = %v, want master/database hard-link collision", err)
+		}
+	})
 }
 
 func TestSameFilePathDetectsHardLinkAliases(t *testing.T) {

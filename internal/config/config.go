@@ -55,10 +55,12 @@ type ServerConfig struct {
 	MaxHeaderBytes    int           `yaml:"max_header_bytes"`
 }
 
-// SecurityConfig controls the local management authentication boundary. An
-// empty SetupTokenPath places the token beside the configured database.
+// SecurityConfig controls local authentication and at-rest secret protection.
+// Empty setup-token and master-key paths place those files beside a file-backed
+// database. In-memory databases require both paths to be explicit.
 type SecurityConfig struct {
 	SetupTokenPath      string        `yaml:"setup_token_path"`
+	MasterKeyPath       string        `yaml:"master_key_path"`
 	SessionCookieSecure bool          `yaml:"session_cookie_secure"`
 	SessionAbsoluteTTL  time.Duration `yaml:"session_absolute_ttl"`
 	SessionIdleTTL      time.Duration `yaml:"session_idle_ttl"`
@@ -170,6 +172,7 @@ func applyEnvironment(cfg *Config, lookup envLookup) error {
 		{"TOKENMANAGER_ANTHROPIC_ADDRESS", &cfg.Listeners.Anthropic.Address},
 		{"TOKENMANAGER_LOG_LEVEL", &cfg.Logging.Level},
 		{"TOKENMANAGER_SETUP_TOKEN_PATH", &cfg.Security.SetupTokenPath},
+		{"TOKENMANAGER_MASTER_KEY_PATH", &cfg.Security.MasterKeyPath},
 	}
 	for _, override := range stringOverrides {
 		if value, ok := lookup(override.name); ok {
@@ -285,12 +288,17 @@ func (c Config) Validate() error {
 	if c.Security.SetupTokenPath != strings.TrimSpace(c.Security.SetupTokenPath) {
 		return errors.New("security.setup_token_path must not contain surrounding whitespace")
 	}
-	if c.Security.SetupTokenPath != "" {
-		databasePath, databaseErr := filepath.Abs(c.Database.Path)
-		setupPath, setupErr := filepath.Abs(c.Security.SetupTokenPath)
-		if databaseErr == nil && setupErr == nil && filepath.Clean(databasePath) == filepath.Clean(setupPath) {
-			return errors.New("security.setup_token_path must differ from database.path")
-		}
+	if c.Security.MasterKeyPath != strings.TrimSpace(c.Security.MasterKeyPath) {
+		return errors.New("security.master_key_path must not contain surrounding whitespace")
+	}
+	if c.Database.Path == ":memory:" && c.Security.MasterKeyPath == "" {
+		return errors.New("security.master_key_path is required for an in-memory database")
+	}
+	if c.Database.Path == ":memory:" && c.Security.SetupTokenPath == "" {
+		return errors.New("security.setup_token_path is required for an in-memory database")
+	}
+	if err := validateSecurityPaths(c.Database.Path, c.Security.SetupTokenPath, c.Security.MasterKeyPath); err != nil {
+		return err
 	}
 
 	switch strings.ToLower(c.Logging.Level) {
@@ -328,6 +336,49 @@ func (c Config) Validate() error {
 	}
 	if c.Listeners.Admin.Enabled && !loopbackListener(c.Listeners.Admin.Address) {
 		return errors.New("listeners.admin.address must use a loopback host in stage 1")
+	}
+	return nil
+}
+
+func validateSecurityPaths(databasePath, setupTokenPath, masterKeyPath string) error {
+	if databasePath == ":memory:" {
+		if setupTokenPath == "" || masterKeyPath == "" {
+			return nil
+		}
+		return requireDifferentPaths("security.master_key_path", masterKeyPath, "security.setup_token_path", setupTokenPath)
+	}
+
+	databaseAbsolute, err := filepath.Abs(databasePath)
+	if err != nil {
+		return fmt.Errorf("resolve database.path: %w", err)
+	}
+	directory := filepath.Dir(databaseAbsolute)
+	if setupTokenPath == "" {
+		setupTokenPath = filepath.Join(directory, "setup-token")
+	}
+	if masterKeyPath == "" {
+		masterKeyPath = filepath.Join(directory, "master-key")
+	}
+	if err := requireDifferentPaths("security.setup_token_path", setupTokenPath, "database.path", databaseAbsolute); err != nil {
+		return err
+	}
+	if err := requireDifferentPaths("security.master_key_path", masterKeyPath, "database.path", databaseAbsolute); err != nil {
+		return err
+	}
+	return requireDifferentPaths("security.master_key_path", masterKeyPath, "security.setup_token_path", setupTokenPath)
+}
+
+func requireDifferentPaths(leftName, leftPath, rightName, rightPath string) error {
+	leftAbsolute, err := filepath.Abs(leftPath)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", leftName, err)
+	}
+	rightAbsolute, err := filepath.Abs(rightPath)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", rightName, err)
+	}
+	if filepath.Clean(leftAbsolute) == filepath.Clean(rightAbsolute) {
+		return fmt.Errorf("%s must differ from %s", leftName, rightName)
 	}
 	return nil
 }

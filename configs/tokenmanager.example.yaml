@@ -24,6 +24,8 @@ server:
 security:
   # 留空时与数据库同目录，文件仅以 0600 权限保存一次性明文。
   setup_token_path: ./data/setup-token
+  # 32-byte 主密钥位于数据库之外；文件必须为 0600，父目录不得宽于 0700。
+  master_key_path: ./data/master-key
   # 本机使用 HTTPS 访问管理面时设为 true；阶段 1 管理监听器仅允许回环地址。
   session_cookie_secure: false
   session_absolute_ttl: 12h
