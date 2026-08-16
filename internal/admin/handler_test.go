@@ -65,8 +65,15 @@ func TestSetupLoginSessionAndCSRFSafeLogoutContract(t *testing.T) {
 	if session.Code != http.StatusOK || !strings.Contains(session.Body.String(), `"authenticated":true`) {
 		t.Fatalf("session = %d %s", session.Code, session.Body.String())
 	}
+	duplicateSession := serve(t, handler, http.MethodGet, "/api/admin/v1/auth/session", "", nil,
+		sessionCookie, &http.Cookie{Name: SessionCookieName, Value: "ambiguous"})
+	assertErrorCode(t, duplicateSession, http.StatusUnauthorized, "unauthorized")
 	missingCSRF := serve(t, handler, http.MethodPost, "/api/admin/v1/auth/logout", `{}`, map[string]string{"Content-Type": "application/json"}, sessionCookie, csrfCookie)
 	assertErrorCode(t, missingCSRF, http.StatusForbidden, "csrf_invalid")
+	duplicateCSRF := serve(t, handler, http.MethodPost, "/api/admin/v1/auth/logout", `{}`, map[string]string{
+		"Content-Type": "application/json", CSRFHeaderName: csrfCookie.Value,
+	}, sessionCookie, csrfCookie, &http.Cookie{Name: CSRFCookieName, Value: "ambiguous"})
+	assertErrorCode(t, duplicateCSRF, http.StatusForbidden, "csrf_invalid")
 
 	crossSite := serve(t, handler, http.MethodPost, "/api/admin/v1/auth/logout", `{}`, map[string]string{
 		"Content-Type": "application/json", CSRFHeaderName: csrfCookie.Value,

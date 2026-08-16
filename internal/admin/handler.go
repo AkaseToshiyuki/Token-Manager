@@ -126,12 +126,7 @@ func (handler *handler) login(response http.ResponseWriter, request *http.Reques
 }
 
 func (handler *handler) session(response http.ResponseWriter, request *http.Request) {
-	rawSession, ok := uniqueCookie(request, SessionCookieName)
-	if !ok {
-		writeError(response, http.StatusUnauthorized, "unauthorized", "需要管理员登录")
-		return
-	}
-	user, err := handler.auth.Authenticate(request.Context(), rawSession)
+	user, _, err := handler.authenticateRequest(request)
 	if err != nil {
 		handler.writeAuthError(response, err)
 		return
@@ -140,8 +135,9 @@ func (handler *handler) session(response http.ResponseWriter, request *http.Requ
 }
 
 func (handler *handler) logout(response http.ResponseWriter, request *http.Request) {
-	if !validRequestOrigin(request, handler.options.CookieSecure) {
-		writeError(response, http.StatusForbidden, "csrf_invalid", "跨站请求被拒绝")
+	user, rawSession, err := handler.authorizeMutation(request)
+	if err != nil {
+		handler.writeAuthError(response, err)
 		return
 	}
 	if request.ContentLength != 0 {
@@ -150,26 +146,6 @@ func (handler *handler) logout(response http.ResponseWriter, request *http.Reque
 			return
 		}
 	}
-	rawSession, ok := uniqueCookie(request, SessionCookieName)
-	if !ok {
-		writeError(response, http.StatusUnauthorized, "unauthorized", "需要管理员登录")
-		return
-	}
-	user, err := handler.auth.Authenticate(request.Context(), rawSession)
-	if err != nil {
-		handler.writeAuthError(response, err)
-		return
-	}
-	rawCSRF, ok := uniqueCookie(request, CSRFCookieName)
-	headerCSRF := request.Header.Get(CSRFHeaderName)
-	if !ok || headerCSRF == "" || len(rawCSRF) != len(headerCSRF) || subtle.ConstantTimeCompare([]byte(rawCSRF), []byte(headerCSRF)) != 1 {
-		writeError(response, http.StatusForbidden, "csrf_invalid", "CSRF 校验失败")
-		return
-	}
-	if err := handler.auth.ValidateCSRF(request.Context(), rawSession, rawCSRF); err != nil {
-		handler.writeAuthError(response, err)
-		return
-	}
 	if err := handler.auth.Logout(request.Context(), rawSession, user, requestMeta(request)); err != nil {
 		handler.writeAuthError(response, err)
 		return
@@ -177,6 +153,47 @@ func (handler *handler) logout(response http.ResponseWriter, request *http.Reque
 	handler.clearSessionCookies(response)
 	response.Header().Set("Cache-Control", "no-store")
 	response.WriteHeader(http.StatusNoContent)
+}
+
+// authenticateRequest is the single management-plane session boundary. It
+// deliberately rejects duplicate cookies instead of accepting whichever one
+// net/http happens to return first.
+func (handler *handler) authenticateRequest(request *http.Request) (auth.User, string, error) {
+	if handler == nil || handler.auth == nil || request == nil {
+		return auth.User{}, "", auth.ErrUnauthorized
+	}
+	rawSession, ok := uniqueCookie(request, SessionCookieName)
+	if !ok {
+		return auth.User{}, "", auth.ErrUnauthorized
+	}
+	user, err := handler.auth.Authenticate(request.Context(), rawSession)
+	if err != nil {
+		return auth.User{}, "", err
+	}
+	return user, rawSession, nil
+}
+
+// authorizeMutation adds same-origin and double-submit CSRF validation to the
+// authenticated session boundary. Every state-changing management route must
+// call this method before invoking its service.
+func (handler *handler) authorizeMutation(request *http.Request) (auth.User, string, error) {
+	if handler == nil || request == nil || !validRequestOrigin(request, handler.options.CookieSecure) {
+		return auth.User{}, "", auth.ErrInvalidCSRF
+	}
+	user, rawSession, err := handler.authenticateRequest(request)
+	if err != nil {
+		return auth.User{}, "", err
+	}
+	rawCSRF, ok := uniqueCookie(request, CSRFCookieName)
+	headerCSRF := request.Header.Get(CSRFHeaderName)
+	if !ok || headerCSRF == "" || len(rawCSRF) != len(headerCSRF) ||
+		subtle.ConstantTimeCompare([]byte(rawCSRF), []byte(headerCSRF)) != 1 {
+		return auth.User{}, "", auth.ErrInvalidCSRF
+	}
+	if err := handler.auth.ValidateCSRF(request.Context(), rawSession, rawCSRF); err != nil {
+		return auth.User{}, "", err
+	}
+	return user, rawSession, nil
 }
 
 func (handler *handler) decodeJSON(response http.ResponseWriter, request *http.Request, target any) bool {
