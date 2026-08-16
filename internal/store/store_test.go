@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -42,8 +44,9 @@ func TestOpenEnablesWALAndRunsMigrationsIdempotently(t *testing.T) {
 	if err := store.DB().QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 2 {
-		t.Fatalf("migration count = %d, want 2", count)
+	expectedMigrations := len(testMigrationMap(t))
+	if count != expectedMigrations {
+		t.Fatalf("migration count = %d, want %d", count, expectedMigrations)
 	}
 
 	info, err := os.Stat(path)
@@ -63,13 +66,11 @@ func TestMigrationFailureRollsBackSchemaAndVersion(t *testing.T) {
 	}
 	defer store.Close()
 
-	broken := fstest.MapFS{
-		"0001_system_metadata.sql": &fstest.MapFile{Data: mustRead(t, testMigrationFS(t), "0001_system_metadata.sql")},
-		"0002_admin_auth.sql":      &fstest.MapFile{Data: mustRead(t, testMigrationFS(t), "0002_admin_auth.sql")},
-		"0003_broken.sql":          &fstest.MapFile{Data: []byte("CREATE TABLE partial(value TEXT); THIS IS NOT SQL;")},
-	}
+	broken := testMigrationMap(t)
+	brokenName := fmt.Sprintf("%04d_broken.sql", nextMigrationVersion(t, broken))
+	broken[brokenName] = &fstest.MapFile{Data: []byte("CREATE TABLE partial(value TEXT); THIS IS NOT SQL;")}
 	err = Migrate(ctx, store.DB(), broken)
-	if err == nil || !strings.Contains(err.Error(), "0003_broken") {
+	if err == nil || !strings.Contains(err.Error(), strings.TrimSuffix(brokenName, ".sql")) {
 		t.Fatalf("Migrate error = %v, want broken migration name", err)
 	}
 
@@ -92,9 +93,8 @@ func TestMigrateRejectsChangedAppliedMigration(t *testing.T) {
 	}
 	defer store.Close()
 
-	changed := fstest.MapFS{
-		"0001_system_metadata.sql": &fstest.MapFile{Data: []byte("CREATE TABLE system_metadata_changed(value TEXT);")},
-	}
+	changed := testMigrationMap(t)
+	changed["0001_system_metadata.sql"] = &fstest.MapFile{Data: []byte("CREATE TABLE system_metadata_changed(value TEXT);")}
 	err = Migrate(ctx, store.DB(), changed)
 	if err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("Migrate error = %v, want checksum error", err)
@@ -113,4 +113,40 @@ func mustRead(t *testing.T, source fs.FS, name string) []byte {
 		t.Fatal(err)
 	}
 	return contents
+}
+
+func testMigrationMap(t *testing.T) fstest.MapFS {
+	t.Helper()
+	source := testMigrationFS(t)
+	entries, err := fs.ReadDir(source, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(fstest.MapFS)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		result[entry.Name()] = &fstest.MapFile{Data: mustRead(t, source, entry.Name())}
+	}
+	return result
+}
+
+func nextMigrationVersion(t *testing.T, files fstest.MapFS) int64 {
+	t.Helper()
+	var maximum int64
+	for name := range files {
+		matches := migrationName.FindStringSubmatch(name)
+		if matches == nil {
+			continue
+		}
+		version, err := strconv.ParseInt(matches[1], 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if version > maximum {
+			maximum = version
+		}
+	}
+	return maximum + 1
 }
