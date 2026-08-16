@@ -23,6 +23,8 @@ const (
 	defaultIdleConnTimeout       = 30 * time.Second
 	defaultMaxResponseHeaders    = 64 << 10
 	maximumProbeBodyBytes        = 2 << 20
+	maximumBearerTokenBytes      = 4096
+	probeUserAgent               = "TokenManager/1"
 )
 
 // Resolver is deliberately expressed in netip addresses so callers cannot
@@ -56,11 +58,11 @@ type Options struct {
 	rootCAs *x509.CertPool
 }
 
-// Request is a bounded same-origin GET. Header is cloned before use. Host and
-// hop-by-hop headers cannot be overridden by a provider adapter.
+// Request is a bounded same-origin GET. Callers can supply only the supported
+// Bearer credential; all non-authentication headers are owned by this package.
 type Request struct {
 	Path         string
-	Header       http.Header
+	BearerToken  []byte
 	MaxBodyBytes int64
 }
 
@@ -118,6 +120,7 @@ func New(ctx context.Context, rawBaseURL string, options Options) (*Client, erro
 	transport := &http.Transport{
 		Proxy:                  nil,
 		DialContext:            client.dialContext,
+		DisableCompression:     true,
 		ForceAttemptHTTP2:      true,
 		TLSClientConfig:        tlsConfig,
 		TLSHandshakeTimeout:    options.TLSHandshakeTimeout,
@@ -162,8 +165,7 @@ func (client *Client) Get(ctx context.Context, input Request) (Response, error) 
 	if err != nil {
 		return Response{}, err
 	}
-	header, err := safeHeaders(input.Header)
-	if err != nil {
+	if err := validateBearerToken(input.BearerToken); err != nil {
 		return Response{}, err
 	}
 
@@ -177,7 +179,11 @@ func (client *Client) Get(ctx context.Context, input Request) (Response, error) 
 	if err != nil {
 		return Response{}, newError(CodeInvalidRequest)
 	}
-	request.Header = header
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", probeUserAgent)
+	if len(input.BearerToken) != 0 {
+		request.Header.Set("Authorization", "Bearer "+string(input.BearerToken))
+	}
 
 	response, err := client.http.Do(request)
 	if err != nil {
@@ -324,55 +330,16 @@ func parseEndpoint(raw string) (*url.URL, error) {
 	return parsed, nil
 }
 
-func safeHeaders(source http.Header) (http.Header, error) {
-	result := make(http.Header, len(source))
-	for name, values := range source {
-		if !validHeaderName(name) {
-			return nil, newError(CodeInvalidRequest)
-		}
-		canonical := http.CanonicalHeaderKey(name)
-		switch canonical {
-		case "", "Host", "Connection", "Content-Length", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Transfer-Encoding", "Upgrade", "Trailer", "Keep-Alive", "Te":
-			return nil, newError(CodeInvalidRequest)
-		}
-		for _, value := range values {
-			if containsHeaderControl(value) {
-				return nil, newError(CodeInvalidRequest)
-			}
-			result.Add(canonical, value)
+func validateBearerToken(token []byte) error {
+	if len(token) > maximumBearerTokenBytes {
+		return newError(CodeInvalidRequest)
+	}
+	for _, value := range token {
+		if value <= 0x20 || value == 0x7f {
+			return newError(CodeInvalidRequest)
 		}
 	}
-	return result, nil
-}
-
-func validHeaderName(value string) bool {
-	if value == "" {
-		return false
-	}
-	for index := range len(value) {
-		character := value[index]
-		if (character >= 'a' && character <= 'z') ||
-			(character >= 'A' && character <= 'Z') ||
-			(character >= '0' && character <= '9') {
-			continue
-		}
-		switch character {
-		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
-			continue
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func containsHeaderControl(value string) bool {
-	for index := range len(value) {
-		if value[index] == '\r' || value[index] == '\n' || value[index] == 0 {
-			return true
-		}
-	}
-	return false
+	return nil
 }
 
 func classifyRequestError(err error) error {

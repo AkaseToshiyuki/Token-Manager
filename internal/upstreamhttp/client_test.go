@@ -297,16 +297,20 @@ func TestGetDialsValidatedIPAndPreservesHost(t *testing.T) {
 	t.Parallel()
 
 	type observation struct {
-		host       string
-		requestURI string
-		header     string
+		host          string
+		requestURI    string
+		authorization string
+		accept        string
+		userAgent     string
 	}
 	observed := make(chan observation, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		observed <- observation{
-			host:       request.Host,
-			requestURI: request.URL.RequestURI(),
-			header:     request.Header.Get("X-Probe"),
+			host:          request.Host,
+			requestURI:    request.URL.RequestURI(),
+			authorization: request.Header.Get("Authorization"),
+			accept:        request.Header.Get("Accept"),
+			userAgent:     request.Header.Get("User-Agent"),
 		}
 		writer.Header().Set("X-Upstream", "ready")
 		writer.WriteHeader(http.StatusOK)
@@ -338,7 +342,7 @@ func TestGetDialsValidatedIPAndPreservesHost(t *testing.T) {
 
 	response, err := client.Get(context.Background(), Request{
 		Path:         "/v1/models?limit=1",
-		Header:       http.Header{"X-Probe": {"catalog"}},
+		BearerToken:  []byte("catalog-token"),
 		MaxBodyBytes: 1024,
 	})
 	if err != nil {
@@ -348,7 +352,13 @@ func TestGetDialsValidatedIPAndPreservesHost(t *testing.T) {
 		t.Fatalf("Get() response = %#v", response)
 	}
 	wantHost := "backend.test:" + port
-	if got := <-observed; got != (observation{host: wantHost, requestURI: "/v1/models?limit=1", header: "catalog"}) {
+	if got := <-observed; got != (observation{
+		host:          wantHost,
+		requestURI:    "/v1/models?limit=1",
+		authorization: "Bearer catalog-token",
+		accept:        "application/json",
+		userAgent:     probeUserAgent,
+	}) {
 		t.Fatalf("upstream observation = %#v", got)
 	}
 	dialMu.Lock()
@@ -475,12 +485,10 @@ func TestGetRejectsUnsafeEndpointAndHeadersBeforeDial(t *testing.T) {
 		{Path: `/v1\models`, MaxBodyBytes: 1},
 		{Path: "/v1/models", MaxBodyBytes: 0},
 		{Path: "/v1/models", MaxBodyBytes: maximumProbeBodyBytes + 1},
-		{Path: "/v1/models", Header: http.Header{"Host": {"other.internal"}}, MaxBodyBytes: 1},
-		{Path: "/v1/models", Header: http.Header{"Connection": {"keep-alive"}}, MaxBodyBytes: 1},
-		{Path: "/v1/models", Header: http.Header{"Proxy-Authorization": {"secret"}}, MaxBodyBytes: 1},
-		{Path: "/v1/models", Header: http.Header{"Content-Length": {"12"}}, MaxBodyBytes: 1},
-		{Path: "/v1/models", Header: http.Header{"Bad Header": {"value"}}, MaxBodyBytes: 1},
-		{Path: "/v1/models", Header: http.Header{"X-Test": {"safe\r\ninjected: yes"}}, MaxBodyBytes: 1},
+		{Path: "/v1/models", BearerToken: []byte(" leading-space"), MaxBodyBytes: 1},
+		{Path: "/v1/models", BearerToken: []byte("embedded\ttab"), MaxBodyBytes: 1},
+		{Path: "/v1/models", BearerToken: []byte("line\rbreak"), MaxBodyBytes: 1},
+		{Path: "/v1/models", BearerToken: []byte(strings.Repeat("x", maximumBearerTokenBytes+1)), MaxBodyBytes: 1},
 	}
 
 	for index, request := range tests {
