@@ -2,7 +2,7 @@
 
 TokenManager 规划为一个面向 llama.cpp、vLLM 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
 
-> 当前状态：仅完成项目规划和 Git 基线，尚无可运行代码。
+> 当前状态：阶段 0 工程骨架已经可构建运行；管理员、后端接入、代理、调度、计量和计费仍在后续阶段实现。
 
 ## V1 目标
 
@@ -35,6 +35,8 @@ TokenManager 规划为一个面向 llama.cpp、vLLM 和通用 OpenAI-compatible 
 
 ## 规划文档
 
+- [当前构建清单](TODO.md)
+- [开发与检查指南](docs/DEVELOPMENT.md)
 - [产品需求](docs/PRODUCT_REQUIREMENTS.md)
 - [系统架构](docs/ARCHITECTURE.md)
 - [实施路线](docs/IMPLEMENTATION_PLAN.md)

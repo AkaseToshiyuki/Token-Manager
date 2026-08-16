@@ -1,0 +1,274 @@
+// Package config loads and validates TokenManager's static process
+// configuration. Business configuration belongs in the database instead.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const maxConfigBytes = 1 << 20
+
+// Config is the complete static configuration for one TokenManager process.
+type Config struct {
+	Database  DatabaseConfig  `yaml:"database"`
+	Listeners ListenersConfig `yaml:"listeners"`
+	Server    ServerConfig    `yaml:"server"`
+	Logging   LoggingConfig   `yaml:"logging"`
+}
+
+// DatabaseConfig controls the local SQLite database.
+type DatabaseConfig struct {
+	Path string `yaml:"path"`
+}
+
+// ListenersConfig contains the three independently configurable security
+// domains exposed by TokenManager.
+type ListenersConfig struct {
+	Admin     ListenerConfig `yaml:"admin"`
+	OpenAI    ListenerConfig `yaml:"openai"`
+	Anthropic ListenerConfig `yaml:"anthropic"`
+}
+
+// ListenerConfig controls one TCP HTTP listener.
+type ListenerConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Address string `yaml:"address"`
+}
+
+// ServerConfig contains HTTP lifecycle limits shared by all listeners.
+type ServerConfig struct {
+	ReadHeaderTimeout time.Duration `yaml:"read_header_timeout"`
+	IdleTimeout       time.Duration `yaml:"idle_timeout"`
+	ShutdownTimeout   time.Duration `yaml:"shutdown_timeout"`
+	MaxHeaderBytes    int           `yaml:"max_header_bytes"`
+}
+
+// LoggingConfig controls the process-wide structured logger.
+type LoggingConfig struct {
+	Level string `yaml:"level"`
+}
+
+// Default returns a safe local administration configuration and the planned
+// public inference listener defaults.
+func Default() Config {
+	return Config{
+		Database: DatabaseConfig{Path: "./data/tokenmanager.db"},
+		Listeners: ListenersConfig{
+			Admin:     ListenerConfig{Enabled: true, Address: "127.0.0.1:9090"},
+			OpenAI:    ListenerConfig{Enabled: true, Address: "0.0.0.0:9091"},
+			Anthropic: ListenerConfig{Enabled: true, Address: "0.0.0.0:9092"},
+		},
+		Server: ServerConfig{
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+			ShutdownTimeout:   15 * time.Second,
+			MaxHeaderBytes:    1 << 20,
+		},
+		Logging: LoggingConfig{Level: "info"},
+	}
+}
+
+// Load loads an optional strict YAML file over the defaults, applies supported
+// TOKENMANAGER_* environment overrides, and validates the result. An empty
+// path intentionally means "use defaults".
+func Load(path string) (Config, error) {
+	return load(path, os.LookupEnv)
+}
+
+type envLookup func(string) (string, bool)
+
+func load(path string, lookup envLookup) (Config, error) {
+	cfg := Default()
+
+	if path != "" {
+		contents, err := readConfig(path)
+		if err != nil {
+			return Config{}, err
+		}
+
+		decoder := yaml.NewDecoder(bytes.NewReader(contents))
+		decoder.KnownFields(true)
+		if err := decoder.Decode(&cfg); err != nil {
+			return Config{}, fmt.Errorf("decode config %q: %w", path, err)
+		}
+		var extra any
+		if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+			if err == nil {
+				err = errors.New("multiple YAML documents are not supported")
+			}
+			return Config{}, fmt.Errorf("decode config %q: %w", path, err)
+		}
+	}
+
+	if err := applyEnvironment(&cfg, lookup); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, fmt.Errorf("validate config: %w", err)
+	}
+	return cfg, nil
+}
+
+func readConfig(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open config %q: %w", path, err)
+	}
+	defer file.Close()
+
+	contents, err := io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read config %q: %w", path, err)
+	}
+	if len(contents) > maxConfigBytes {
+		return nil, fmt.Errorf("read config %q: file exceeds %d bytes", path, maxConfigBytes)
+	}
+	return contents, nil
+}
+
+func applyEnvironment(cfg *Config, lookup envLookup) error {
+	stringOverrides := []struct {
+		name   string
+		target *string
+	}{
+		{"TOKENMANAGER_DATABASE_PATH", &cfg.Database.Path},
+		{"TOKENMANAGER_ADMIN_ADDRESS", &cfg.Listeners.Admin.Address},
+		{"TOKENMANAGER_OPENAI_ADDRESS", &cfg.Listeners.OpenAI.Address},
+		{"TOKENMANAGER_ANTHROPIC_ADDRESS", &cfg.Listeners.Anthropic.Address},
+		{"TOKENMANAGER_LOG_LEVEL", &cfg.Logging.Level},
+	}
+	for _, override := range stringOverrides {
+		if value, ok := lookup(override.name); ok {
+			*override.target = value
+		}
+	}
+
+	boolOverrides := []struct {
+		name   string
+		target *bool
+	}{
+		{"TOKENMANAGER_ADMIN_ENABLED", &cfg.Listeners.Admin.Enabled},
+		{"TOKENMANAGER_OPENAI_ENABLED", &cfg.Listeners.OpenAI.Enabled},
+		{"TOKENMANAGER_ANTHROPIC_ENABLED", &cfg.Listeners.Anthropic.Enabled},
+	}
+	for _, override := range boolOverrides {
+		value, ok := lookup(override.name)
+		if !ok {
+			continue
+		}
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", override.name, err)
+		}
+		*override.target = parsed
+	}
+
+	durationOverrides := []struct {
+		name   string
+		target *time.Duration
+	}{
+		{"TOKENMANAGER_READ_HEADER_TIMEOUT", &cfg.Server.ReadHeaderTimeout},
+		{"TOKENMANAGER_IDLE_TIMEOUT", &cfg.Server.IdleTimeout},
+		{"TOKENMANAGER_SHUTDOWN_TIMEOUT", &cfg.Server.ShutdownTimeout},
+	}
+	for _, override := range durationOverrides {
+		value, ok := lookup(override.name)
+		if !ok {
+			continue
+		}
+		parsed, err := time.ParseDuration(value)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", override.name, err)
+		}
+		*override.target = parsed
+	}
+
+	if value, ok := lookup("TOKENMANAGER_MAX_HEADER_BYTES"); ok {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("parse TOKENMANAGER_MAX_HEADER_BYTES: %w", err)
+		}
+		cfg.Server.MaxHeaderBytes = parsed
+	}
+	return nil
+}
+
+// Validate rejects configuration that would otherwise fail ambiguously during
+// startup.
+func (c Config) Validate() error {
+	if strings.TrimSpace(c.Database.Path) == "" {
+		return errors.New("database.path must not be empty")
+	}
+	if c.Server.ReadHeaderTimeout <= 0 {
+		return errors.New("server.read_header_timeout must be positive")
+	}
+	if c.Server.IdleTimeout <= 0 {
+		return errors.New("server.idle_timeout must be positive")
+	}
+	if c.Server.ShutdownTimeout <= 0 {
+		return errors.New("server.shutdown_timeout must be positive")
+	}
+	if c.Server.MaxHeaderBytes <= 0 {
+		return errors.New("server.max_header_bytes must be positive")
+	}
+
+	switch strings.ToLower(c.Logging.Level) {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("logging.level %q must be debug, info, warn, or error", c.Logging.Level)
+	}
+
+	listeners := []struct {
+		name string
+		cfg  ListenerConfig
+	}{
+		{"admin", c.Listeners.Admin},
+		{"openai", c.Listeners.OpenAI},
+		{"anthropic", c.Listeners.Anthropic},
+	}
+	enabled := 0
+	addresses := make(map[string]string, len(listeners))
+	for _, listener := range listeners {
+		if !listener.cfg.Enabled {
+			continue
+		}
+		enabled++
+		if err := validateAddress(listener.cfg.Address); err != nil {
+			return fmt.Errorf("listeners.%s.address: %w", listener.name, err)
+		}
+		_, port, _ := net.SplitHostPort(listener.cfg.Address)
+		if previous, ok := addresses[listener.cfg.Address]; ok && port != "0" {
+			return fmt.Errorf("listeners.%s.address duplicates enabled listener %s", listener.name, previous)
+		}
+		addresses[listener.cfg.Address] = listener.name
+	}
+	if enabled == 0 {
+		return errors.New("at least one listener must be enabled")
+	}
+	return nil
+}
+
+func validateAddress(address string) error {
+	if address != strings.TrimSpace(address) || address == "" {
+		return errors.New("must be a non-empty host:port without surrounding whitespace")
+	}
+	_, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("must be host:port: %w", err)
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 0 || portNumber > 65535 {
+		return fmt.Errorf("port %q must be between 0 and 65535", port)
+	}
+	return nil
+}

@@ -1,0 +1,94 @@
+# TokenManager 构建清单
+
+目标：交付可本地安装、可运行、可验证的 TokenManager V1。
+
+状态说明：
+
+- [ ] 未开始
+- [~] 进行中
+- [x] 已完成
+
+## 阶段 0：工程骨架
+
+- [x] Go module、模块化目录和 tokenmanager 入口
+- [x] YAML/环境变量配置、校验和示例配置
+- [x] admin、OpenAI、Claude 三监听器
+- [x] healthz、readyz、request id、结构化日志和优雅关闭
+- [x] SQLite WAL、schema migration 和存储测试
+- [x] React/TypeScript/Vite 管理端骨架
+- [~] fake upstream、流式/取消测试基础
+- [x] Makefile、开发脚本和 GitHub Actions
+- [x] 阶段 0 全量检查并提交 Git
+
+## 阶段 1：首次管理员
+
+- [ ] 一次性 setup token 和初始化状态机
+- [ ] Owner 创建的并发唯一性
+- [ ] Argon2id 密码、管理会话、CSRF、限速和锁定
+- [ ] 登录/退出/本机恢复
+- [ ] 追加式审计日志
+- [ ] 首次设置与登录页面
+
+## 阶段 2：后端与健康
+
+- [ ] Backend CRUD、凭据加密和 URL 安全策略
+- [ ] llama.cpp、vLLM、generic provider adapters
+- [ ] /v1/models 自动发现和逻辑模型映射
+- [ ] capability 三态、证据和手工覆盖
+- [ ] 主动/被动健康、状态机、熔断和恢复
+
+## 阶段 3：OpenAI 与 API Key
+
+- [ ] API Key 创建、轮换、撤销、过期和摘要存储
+- [ ] scope、模型 ACL、优先级和基础限额
+- [ ] GET /v1/models 权限过滤
+- [ ] POST /v1/chat/completions JSON/SSE
+- [ ] 上游取消、超时、错误映射和首 Token 后不重试
+
+## 阶段 4：调度与路由
+
+- [ ] 模型池中央有界队列
+- [ ] 0–10 优先级、DRR 公平和等待老化
+- [ ] 容量租约、工作量估算和 per-key 限制
+- [ ] 声明式规则、静态校验和 route explain
+- [ ] 预测完成时间负载均衡和故障改投
+
+## 阶段 5：计量与仪表盘
+
+- [ ] LogicalRequest、BackendAttempt、UsageRecord
+- [ ] input/output/total Token 来源和精确度
+- [ ] queue、TTFT、TPS 和错误统计
+- [ ] 1m/1h/1d 聚合与保留策略
+- [ ] 管理总览、筛选、图表和导出
+
+## 阶段 6：Claude Messages
+
+- [ ] POST /v1/messages JSON/SSE
+- [ ] x-api-key 与统一 principal
+- [ ] 内容块、工具、stop reason 和 usage 映射
+- [ ] Claude SDK contract tests
+
+## 阶段 7：计费与告警
+
+- [ ] 版本化输入/输出 Token 定价
+- [ ] Key 价格绑定、额度预占与结算
+- [ ] append-only ledger、adjustment 和幂等账单
+- [ ] Web/CSV 账单和对账
+- [ ] SMTP、incident、outbox、退避、去重和恢复
+
+## 阶段 8：部署与发布
+
+- [ ] install.sh 端口/目录选择
+- [ ] systemd 自动启动和手工 start/stop/status
+- [ ] 专用用户、权限、主密钥和 setup token 生命周期
+- [ ] 备份、恢复和升级演练
+- [ ] llama.cpp/vLLM 兼容、负载、故障和安全验收
+- [ ] V1 发布说明
+
+## 持续约束
+
+- 每个逻辑改动都必须有 Git 提交。
+- 每个阶段都必须包含测试、文档和可重复验收证据。
+- 不提交或记录 Prompt、响应正文、完整 API Key、SMTP/后端凭据。
+- 不在首 Token 已发送后透明重试生成请求。
+- 一个客户端逻辑请求最多产生一次计费结算。

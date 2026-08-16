@@ -1,0 +1,25 @@
+# TokenManager 阶段 0 示例配置。
+# 这里不包含凭据；敏感配置不得提交到 Git。
+
+database:
+  path: ./data/tokenmanager.db
+
+listeners:
+  admin:
+    enabled: true
+    address: 127.0.0.1:9090
+  openai:
+    enabled: true
+    address: 0.0.0.0:9091
+  anthropic:
+    enabled: true
+    address: 0.0.0.0:9092
+
+server:
+  read_header_timeout: 5s
+  idle_timeout: 120s
+  shutdown_timeout: 30s
+  max_header_bytes: 1048576
+
+logging:
+  level: info

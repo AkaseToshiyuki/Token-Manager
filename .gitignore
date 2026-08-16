@@ -2,6 +2,7 @@
 /bin/
 /dist/
 /web/dist/
+/internal/webui/dist/
 /coverage/
 *.test
 *.out
