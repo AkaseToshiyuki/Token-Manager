@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,6 +26,7 @@ type Config struct {
 	Listeners ListenersConfig `yaml:"listeners"`
 	Server    ServerConfig    `yaml:"server"`
 	Security  SecurityConfig  `yaml:"security"`
+	Upstream  UpstreamConfig  `yaml:"upstream"`
 	Logging   LoggingConfig   `yaml:"logging"`
 }
 
@@ -68,6 +70,12 @@ type SecurityConfig struct {
 	LoginBaseDelay      time.Duration `yaml:"login_base_delay"`
 	LoginLockout        time.Duration `yaml:"login_lockout"`
 	MaxJSONBodyBytes    int64         `yaml:"max_json_body_bytes"`
+}
+
+// UpstreamConfig contains process-wide outbound policy. It is deliberately
+// static: Backend records cannot expand the SSRF allowlist.
+type UpstreamConfig struct {
+	AdditionalAllowedCIDRs []string `yaml:"additional_allowed_cidrs"`
 }
 
 // LoggingConfig controls the process-wide structured logger.
@@ -246,6 +254,13 @@ func applyEnvironment(cfg *Config, lookup envLookup) error {
 		}
 		cfg.Security.MaxJSONBodyBytes = parsed
 	}
+	if value, ok := lookup("TOKENMANAGER_ADDITIONAL_ALLOWED_CIDRS"); ok {
+		if value == "" {
+			cfg.Upstream.AdditionalAllowedCIDRs = nil
+		} else {
+			cfg.Upstream.AdditionalAllowedCIDRs = strings.Split(value, ",")
+		}
+	}
 	return nil
 }
 
@@ -300,6 +315,9 @@ func (c Config) Validate() error {
 	if err := validateSecurityPaths(c.Database.Path, c.Security.SetupTokenPath, c.Security.MasterKeyPath); err != nil {
 		return err
 	}
+	if _, err := c.AdditionalAllowedPrefixes(); err != nil {
+		return err
+	}
 
 	switch strings.ToLower(c.Logging.Level) {
 	case "debug", "info", "warn", "error":
@@ -338,6 +356,34 @@ func (c Config) Validate() error {
 		return errors.New("listeners.admin.address must use a loopback host in stage 1")
 	}
 	return nil
+}
+
+// AdditionalAllowedPrefixes parses the static outbound allowlist into the
+// representation consumed by upstreamhttp. Requiring canonical CIDR strings
+// keeps reviews and configuration diffs unambiguous.
+func (c Config) AdditionalAllowedPrefixes() ([]netip.Prefix, error) {
+	const maximumAdditionalCIDRs = 128
+	values := c.Upstream.AdditionalAllowedCIDRs
+	if len(values) > maximumAdditionalCIDRs {
+		return nil, fmt.Errorf("upstream.additional_allowed_cidrs must contain at most %d entries", maximumAdditionalCIDRs)
+	}
+	prefixes := make([]netip.Prefix, 0, len(values))
+	seen := make(map[netip.Prefix]struct{}, len(values))
+	for index, value := range values {
+		if value == "" || value != strings.TrimSpace(value) {
+			return nil, fmt.Errorf("upstream.additional_allowed_cidrs[%d] must be a non-empty canonical CIDR without surrounding whitespace", index)
+		}
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil || !prefix.IsValid() || prefix.Addr().Is4In6() || prefix != prefix.Masked() || value != prefix.String() {
+			return nil, fmt.Errorf("upstream.additional_allowed_cidrs[%d] must be a canonical IPv4 or IPv6 CIDR", index)
+		}
+		if _, duplicate := seen[prefix]; duplicate {
+			return nil, fmt.Errorf("upstream.additional_allowed_cidrs[%d] duplicates an earlier entry", index)
+		}
+		seen[prefix] = struct{}{}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
 }
 
 func validateSecurityPaths(databasePath, setupTokenPath, masterKeyPath string) error {

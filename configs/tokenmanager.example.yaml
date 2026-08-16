@@ -35,5 +35,10 @@ security:
   login_lockout: 15m
   max_json_body_bytes: 65536
 
+upstream:
+  # 仅在必须访问默认私网范围之外的模型服务时增加；修改后需重启。
+  # 使用规范 CIDR，且永久拒绝的 metadata、link-local、multicast 范围无法覆盖。
+  additional_allowed_cidrs: []
+
 logging:
   level: info

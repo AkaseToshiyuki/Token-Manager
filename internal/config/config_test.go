@@ -1,6 +1,8 @@
 package config
 
 import (
+	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -51,6 +53,9 @@ server:
   shutdown_timeout: 30s
 security:
   master_key_path: /var/lib/tokenmanager/master-key
+upstream:
+  additional_allowed_cidrs:
+    - 203.0.113.0/24
 logging:
   level: warn
 `)
@@ -58,10 +63,11 @@ logging:
 		t.Fatal(err)
 	}
 	environment := map[string]string{
-		"TOKENMANAGER_DATABASE_PATH":   "/tmp/overridden.db",
-		"TOKENMANAGER_OPENAI_ADDRESS":  "127.0.0.1:19091",
-		"TOKENMANAGER_LOG_LEVEL":       "debug",
-		"TOKENMANAGER_MASTER_KEY_PATH": "/run/tokenmanager/master-key",
+		"TOKENMANAGER_DATABASE_PATH":            "/tmp/overridden.db",
+		"TOKENMANAGER_OPENAI_ADDRESS":           "127.0.0.1:19091",
+		"TOKENMANAGER_LOG_LEVEL":                "debug",
+		"TOKENMANAGER_MASTER_KEY_PATH":          "/run/tokenmanager/master-key",
+		"TOKENMANAGER_ADDITIONAL_ALLOWED_CIDRS": "198.51.100.0/24,2001:db8::/32",
 	}
 	cfg, err := load(path, func(name string) (string, bool) {
 		value, ok := environment[name]
@@ -90,6 +96,17 @@ logging:
 	}
 	if got, want := cfg.Security.MasterKeyPath, "/run/tokenmanager/master-key"; got != want {
 		t.Fatalf("master key path = %q, want %q", got, want)
+	}
+	prefixes, err := cfg.AdditionalAllowedPrefixes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPrefixes := []netip.Prefix{
+		netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("2001:db8::/32"),
+	}
+	if len(prefixes) != len(wantPrefixes) || prefixes[0] != wantPrefixes[0] || prefixes[1] != wantPrefixes[1] {
+		t.Fatalf("additional allowed prefixes = %v, want %v", prefixes, wantPrefixes)
 	}
 }
 
@@ -235,6 +252,53 @@ func TestValidateRejectsMasterKeyPathWhitespace(t *testing.T) {
 	cfg.Security.MasterKeyPath = " ./master-key"
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "surrounding whitespace") {
 		t.Fatalf("Validate error = %v, want surrounding whitespace error", err)
+	}
+}
+
+func TestAdditionalAllowedPrefixesValidation(t *testing.T) {
+	tests := []struct {
+		name   string
+		values []string
+	}{
+		{name: "empty entry", values: []string{""}},
+		{name: "surrounding whitespace", values: []string{" 203.0.113.0/24"}},
+		{name: "host bits", values: []string{"203.0.113.1/24"}},
+		{name: "noncanonical ipv6", values: []string{"2001:0db8::/32"}},
+		{name: "mapped ipv4", values: []string{"::ffff:192.0.2.0/120"}},
+		{name: "not a prefix", values: []string{"203.0.113.4"}},
+		{name: "duplicate", values: []string{"203.0.113.0/24", "203.0.113.0/24"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.Upstream.AdditionalAllowedCIDRs = test.values
+			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "additional_allowed_cidrs") {
+				t.Fatalf("Validate error = %v, want allowlist validation failure", err)
+			}
+		})
+	}
+}
+
+func TestAdditionalAllowedPrefixesLimitAndCopy(t *testing.T) {
+	cfg := Default()
+	for index := 0; index < 128; index++ {
+		cfg.Upstream.AdditionalAllowedCIDRs = append(
+			cfg.Upstream.AdditionalAllowedCIDRs,
+			fmt.Sprintf("198.18.%d.0/24", index),
+		)
+	}
+	prefixes, err := cfg.AdditionalAllowedPrefixes()
+	if err != nil || len(prefixes) != 128 {
+		t.Fatalf("128 prefixes = %d, %v", len(prefixes), err)
+	}
+	prefixes[0] = netip.Prefix{}
+	second, err := cfg.AdditionalAllowedPrefixes()
+	if err != nil || !second[0].IsValid() {
+		t.Fatalf("returned slice aliases configuration: %v, %v", second[0], err)
+	}
+	cfg.Upstream.AdditionalAllowedCIDRs = append(cfg.Upstream.AdditionalAllowedCIDRs, "203.0.113.0/24")
+	if _, err := cfg.AdditionalAllowedPrefixes(); err == nil || !strings.Contains(err.Error(), "at most 128") {
+		t.Fatalf("129 prefixes error = %v, want bounded-list failure", err)
 	}
 }
 
