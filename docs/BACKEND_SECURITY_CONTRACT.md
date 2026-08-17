@@ -223,6 +223,14 @@ secret 不得出现在读取响应、错误、日志、指标、审计、provide
 
 provider 枚举为 `auto`、`llama_cpp`、`vllm`、`generic_openai`；confidence 枚举为 `high`、`medium`、`low`。active name 和 active canonical URL 分别使用 partial unique index，条件为 `archived_at IS NULL`。
 
+启用状态还必须保存当前 revision 的持久化验证证明：
+
+- `verified_revision` 只允许等于已启用 Backend 的当前 `revision`。
+- 启用采用同一短事务内的“禁用暂存 -> 写入健康、完整模型快照和 provider evidence -> 最终启用”两阶段写入；单条直接 INSERT/UPDATE 不能制造已验证的启用记录。
+- probe 模式的最终启用要求同 revision 的 `healthy`/`degraded`、`closed`、成功探测时间、模型发现水位，以及 `auto` 模式下与 effective provider/confidence 相符的类型化证据。
+- 已验证 Backend 只修改名称时允许 carry 模式：配置、凭据、健康与模型水位保持不变，旧 revision 的有效 provider evidence 在事务内复制到新 revision；其他字段不得借 carry 绕过新探测。
+- 从旧版本升级时，所有缺少上述证明的启用记录一律隔离为 disabled、revision 加一，并追加稳定 reason 的健康事件和审计记录；不能根据旧 provider 字段猜测其已验证。
+
 ### 5.2 `backend_credentials`
 
 以 `backend_id` 为主键并外键关联 Backend，包含 4.3 节定义的 credential type 和 envelope 字段。归档不删除密文；只有显式清除或未来物理清理流程才能删除。
@@ -253,6 +261,8 @@ provider 枚举为 `auto`、`llama_cpp`、`vllm`、`generic_openai`；confidence
 
 配置 revision 与 probe 捕获值不一致时不得更新当前状态。
 
+`last_discovery_at` 是单调不减的完整模型快照水位。配置、凭据、禁用或归档不会清除或回退该水位；新连接边界可以接受与旧水位相同毫秒的完整快照，但不能接受更早快照。从旧 schema 升级时，以该 Backend 已有 PhysicalModel 的最大 `last_seen_at` 回填水位。
+
 ### 5.5 `backend_health_events`
 
 只在 health 或 circuit 状态变化时追加，包含旧/新状态、旧/新 circuit、稳定 reason code 和 observed time。不得保存响应正文或异常原文。
@@ -260,6 +270,8 @@ provider 枚举为 `auto`、`llama_cpp`、`vllm`、`generic_openai`；confidence
 ### 5.6 `provider_evidence`
 
 保存 provider、证据 source/code、confidence、observed/expiry time 和最大 4 KiB 的脱敏 summary。不得保存 `/props`、`/version` 或 `/v1/models` 原始 body。
+
+source/code 使用闭合集合，summary 由受信 adapter 生成并限制为 256 bytes。时间必须为 UTC Unix 毫秒，expiry 若存在必须晚于 observed time。自动识别至少需要一条与 effective provider、confidence 和当前 Backend revision 相符的 canonical evidence；手工 provider 可以保存 mismatch evidence 供展示，但证据不得覆盖管理员选择。
 
 ## 6. CRUD 与并发契约
 
@@ -271,6 +283,8 @@ PATCH 必须携带调用方最后读取的 revision。数据库 UPDATE 使用 `W
 
 后台 probe 捕获 revision 后再执行网络 I/O。持久化结果时必须重新比较 revision；若已变化，丢弃结果并返回/记录 `stale_probe_result`，不能将其计为健康失败。
 
+读取探测凭据也必须绑定捕获的 revision。管理面的“测试修改并启用”可以读取同 revision 的 disabled Backend；后台 monitor 和业务转发只能读取同 revision 且仍为 enabled 的 Backend。数据库读取完成后才调用借用凭据的 callback，callback 返回后立即清零明文；callback 错误必须折叠为稳定错误，不能把 secret 带入日志或响应。
+
 ### 6.2 创建和连接测试
 
 - `POST /backends/test` 对未保存配置执行 URL、SSRF、provider、health 和 discovery 检查，不持久化 Backend 或凭据。
@@ -279,6 +293,8 @@ PATCH 必须携带调用方最后读取的 revision。数据库 UPDATE 使用 `W
 - URL、configured provider 或 credential 发生变化时，如果结果仍为 enabled，PATCH 必须先 probe 再提交。
 - 从 disabled 变为 enabled 时必须先 probe。
 - 只修改 name 不需要网络请求。
+- 将目标状态改为 disabled 时，name、URL、provider 和 credential 的组合修改必须在一次 revision 和一个事务内完成，不得先修改启用记录再另行禁用。
+- 对已经启用且配置、凭据和 enabled 均无变化的 verified update 返回 `no_changes`；周期健康/发现刷新走独立的 revision/state CAS，不借配置更新接口伪造变更。
 
 如果 probe 成功但数据库事务失败，只能留下无状态的远端读取，不能留下部分 Backend。任何 DNS、TLS 或 HTTP 操作都不能位于 SQLite 事务内。
 
@@ -290,7 +306,7 @@ PATCH 必须携带调用方最后读取的 revision。数据库 UPDATE 使用 `W
 - 归档同时禁用 Backend、增加 revision、设置 `archived_at`、停止 monitor 并关闭 idle connections。
 - 默认列表不返回归档 Backend；首切片不提供恢复 API。
 
-配置写入和对应成功 audit 必须位于同一事务。audit 只记录 actor、Backend id、变更字段名、结果和 reason code，不记录 secret 或完整 URL。
+配置写入和对应成功 audit 必须位于同一事务。目录仓库自身始终追加内置 audit；可选扩展 hook 只能在其后追加，不能替换或关闭内置 audit。任一 audit 写入失败必须回滚整个配置事务。audit 只记录 actor、Backend id、revision、变更字段名、结果和 reason code，不记录 secret 或完整 URL。
 
 ## 7. Provider 与模型发现
 
