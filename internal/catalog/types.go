@@ -318,6 +318,26 @@ type RoutableLogicalModel struct {
 	CreatedAt int64
 }
 
+// DispatchModel is an inference-internal snapshot. Unlike management or
+// protocol resources it includes the routing topology needed to contact an
+// upstream, but never includes a Backend credential.
+type DispatchModel struct {
+	ID       string
+	Name     string
+	Revision int64
+	Targets  []DispatchTarget
+}
+
+type DispatchTarget struct {
+	PhysicalModelID string
+	BackendID       string
+	BackendRevision int64
+	BaseURL         string
+	UpstreamModelID string
+	Weight          int
+	MaxConcurrency  int
+}
+
 type RouteTarget struct {
 	PhysicalModelID string
 	BackendID       string
@@ -387,4 +407,5 @@ var (
 	ErrProbeLeaseExpired       = errors.New("backend health probe lease expired")
 	ErrLogicalModelNotFound    = errors.New("logical model not found")
 	ErrLogicalModelConflict    = errors.New("logical model conflict")
+	ErrLogicalModelUnavailable = errors.New("logical model unavailable")
 )

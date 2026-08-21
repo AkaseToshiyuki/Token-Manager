@@ -36,6 +36,8 @@
 
 Catalog 负责排除逻辑模型/目标/后端禁用、物理模型 unavailable、未验证 revision、unhealthy 和非 closed circuit。调度器不缓存“仍然健康”的结论，也不把排队请求预绑定到后端。
 
+派发快照是推理面内部结构，可以包含 Backend id/revision、规范化 base URL 和真实上游 model id，但不得包含凭据；这些字段禁止进入调用方响应、普通日志或管理端安全投影。上游凭据只允许在最终选定目标后按精确 Backend revision 临时借用。
+
 同一 RouteTarget 的 LogicalModel revision 或 Backend revision 变化会建立新容量世代。旧请求持有的租约可以正常完成和释放，但不会影响新 revision 的计数，也不能被新请求复用。
 
 ## 3. 工作量与评分

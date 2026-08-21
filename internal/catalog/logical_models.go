@@ -253,13 +253,8 @@ WHERE id = ? AND revision = ? AND archived_at IS NULL`,
 }
 
 func validateLogicalModelFields(name, description string, enabled bool, targets []RouteTargetInput) error {
-	if len(name) < 1 || len(name) > 128 || name != strings.TrimSpace(name) || !logicalModelNameByte(name[0], true) || strings.Contains(name, "..") {
-		return fmt.Errorf("%w: LogicalModel name is invalid", ErrInvalidInput)
-	}
-	for index := 1; index < len(name); index++ {
-		if !logicalModelNameByte(name[index], false) {
-			return fmt.Errorf("%w: LogicalModel name is invalid", ErrInvalidInput)
-		}
+	if err := validateLogicalModelName(name); err != nil {
+		return err
 	}
 	if len(description) > 512 {
 		return fmt.Errorf("%w: LogicalModel description exceeds 512 bytes", ErrInvalidInput)
@@ -269,6 +264,19 @@ func validateLogicalModelFields(name, description string, enabled bool, targets 
 	}
 	if enabled && !hasEnabledTargetInput(targets) {
 		return fmt.Errorf("%w: enabled LogicalModel requires an enabled target", ErrInvalidInput)
+	}
+	return nil
+}
+
+func validateLogicalModelName(name string) error {
+	if len(name) < 1 || len(name) > 128 || name != strings.TrimSpace(name) ||
+		!logicalModelNameByte(name[0], true) || strings.Contains(name, "..") {
+		return fmt.Errorf("%w: LogicalModel name is invalid", ErrInvalidInput)
+	}
+	for index := 1; index < len(name); index++ {
+		if !logicalModelNameByte(name[index], false) {
+			return fmt.Errorf("%w: LogicalModel name is invalid", ErrInvalidInput)
+		}
 	}
 	return nil
 }
