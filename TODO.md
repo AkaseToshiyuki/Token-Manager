@@ -45,7 +45,8 @@
 
 - [x] API Key schema、严格格式、HMAC 摘要与可查看加密封存
 - [x] API Key 创建、按需查看、轮换、撤销、过期和生命周期仓库
-- [ ] scope、模型 ACL、优先级和基础限额
+- [x] Owner API Key 管理 API，包含显式、受 CSRF 保护并受审计的按需查看
+- [~] scope、模型 ACL、优先级和基础限额（配置/principal 已完成，推理端执行规划）
 - [ ] GET /v1/models 权限过滤
 - [ ] POST /v1/chat/completions JSON/SSE
 - [ ] 上游取消、超时、错误映射和首 Token 后不重试

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/admin"
+	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
 	"github.com/AkaseToshiyuki/TokenManager/internal/backendservice"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
@@ -35,6 +36,7 @@ type App struct {
 	store             *store.Store
 	auth              *auth.Service
 	catalog           *catalog.Repository
+	apiKeys           *apikey.Repository
 	backendManagement *backendservice.ManagementService
 	healthMonitor     *backendservice.Monitor
 	discoveryMonitor  *backendservice.DiscoveryMonitor
@@ -86,10 +88,14 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	}
 	keyMaterial := key.Bytes()
 	catalogRepository, catalogErr := catalog.NewRepository(database.DB(), keyMaterial)
+	apiKeyRepository, apiKeyErr := apikey.NewRepository(database.DB(), keyMaterial)
 	clear(keyMaterial)
 	key.Destroy()
 	if catalogErr != nil {
 		return nil, errors.Join(fmt.Errorf("initialize Backend catalog: %w", catalogErr), database.Close())
+	}
+	if apiKeyErr != nil {
+		return nil, errors.Join(fmt.Errorf("initialize API Key repository: %w", apiKeyErr), database.Close())
 	}
 	allowedPrefixes, err := cfg.AdditionalAllowedPrefixes()
 	if err != nil {
@@ -151,6 +157,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		store:             database,
 		auth:              authService,
 		catalog:           catalogRepository,
+		apiKeys:           apiKeyRepository,
 		backendManagement: backendManagement,
 		healthMonitor:     healthMonitor,
 		discoveryMonitor:  discoveryMonitor,
@@ -176,6 +183,7 @@ func (a *App) buildListeners() error {
 		CookieSecure:     a.config.Security.SessionCookieSecure,
 		MaxJSONBodyBytes: a.config.Security.MaxJSONBodyBytes,
 		Backends:         a.backendManagement,
+		APIKeys:          a.apiKeys,
 	})
 	definitions := []struct {
 		name    string

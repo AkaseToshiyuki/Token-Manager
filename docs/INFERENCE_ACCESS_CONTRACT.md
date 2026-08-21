@@ -6,7 +6,7 @@
 
 本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
 
-当前实现状态：LogicalModel 的 SQLite schema、事务仓库和安全投影，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库和推理 principal 鉴权已实现；LogicalModel/API Key 管理 API/Web 与 `GET /v1/models` 均为规划。
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库和安全投影，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权和 Owner 管理 API 已实现；LogicalModel 管理 API/Web、API Key Web 与 `GET /v1/models` 均为规划。
 
 ## 1. 本切片范围
 
@@ -132,7 +132,7 @@ api_keys       1 --- N api_key_scopes
 
 ## 6. 管理 API
 
-管理路由继续要求 Owner/admin session；GET 校验 session，POST/PATCH/DELETE 同时执行 same-origin 与 Cookie-CSRF。推理 API Key 不能调用管理路由。
+管理路由继续要求管理 session；GET 校验 session，POST/PATCH/DELETE 同时执行 same-origin 与 Cookie-CSRF。V1 的 API Key 管理路由全部要求 Owner，后续 RBAC 可单独下放非明文管理权；reveal 必须始终保留显式的秘密查看权限。推理 API Key 不能调用管理路由。
 
 ```text
 GET    /api/admin/v1/logical-models
@@ -212,6 +212,8 @@ PATCH 额外要求 `revision`；其他字段可以省略，但 `targets` 一旦�
 创建、rotate 和 reveal 成功响应可以包含 `api_key`，并必须设置 `Cache-Control: no-store`、`Pragma: no-cache` 和 `Referrer-Policy: no-referrer`。任何失败响应、列表、GET、PATCH、DELETE、审计和日志都不能包含 raw key。服务端在 JSON 编码和写出完成后清零可清零的 secret byte slice；Go string 的不可清零副本必须限制在响应组装的最短作用域。
 
 reveal 是 POST 而不是可缓存/预取的 GET；它要求有效 Owner session、same-origin 和 Cookie-CSRF，不接受推理 API Key。成功的解密与 `api_key.reveal` audit 写入在同一个读写事务中；audit 只包含管理员 id、API Key id、credential id、request id 和结果，不含名称、prefix、public-id、digest、密文或 raw key。Web 默认隐藏 Key，仅在管理员点击查看后短暂放入内存，关闭展示时不持久化到 localStorage、sessionStorage 或 URL。
+
+reveal 的请求体严格固定为空 JSON 对象 `{}`，未知字段、query 参数、缺少 JSON Content-Type 或空 body 都必须拒绝。
 
 rotate 要求 `{ "revision": 2, "overlap_seconds": 300 }`，返回新 resource 与新 `api_key`；新 Key 之后仍可通过 reveal 显式查看。DELETE 要求 `{ "revision": 3 }`，成功返回 204。
 
