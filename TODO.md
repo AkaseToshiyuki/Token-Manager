@@ -43,7 +43,8 @@
 
 ## 阶段 3：OpenAI 与 API Key
 
-- [ ] API Key 创建、轮换、撤销、过期和摘要存储
+- [x] API Key schema、严格格式、HMAC 摘要与可查看加密封存
+- [ ] API Key 创建、按需查看、轮换、撤销、过期和生命周期仓库
 - [ ] scope、模型 ACL、优先级和基础限额
 - [ ] GET /v1/models 权限过滤
 - [ ] POST /v1/chat/completions JSON/SSE

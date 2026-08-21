@@ -24,7 +24,7 @@ V1 采用模块化单体，而不是微服务：
 | 前端 | React、TypeScript、Vite | 管理型 SPA；构建产物嵌入 Go |
 | 数据 | SQLite WAL、显式 SQL migration | 单实例零依赖；关键结算使用短事务，指标批量写入 |
 | 密码 | Argon2id | 管理员密码散列 |
-| API Key | CSPRNG secret + HMAC-SHA-256 digest | 高 QPS 定长校验，服务端 pepper 存在数据库外 |
+| API Key | CSPRNG secret + HMAC-SHA-256 digest + AES-256-GCM envelope | 摘要用于高 QPS 定长校验；加密封存用于 Owner 按需查看，两把派生密钥均不进数据库 |
 | 配置 | YAML + 环境变量覆盖 | 静态监听/路径放文件；动态业务配置放数据库 |
 | 可观测性 | JSON 日志、Prometheus、可选 OpenTelemetry | 面板使用内置聚合；同时便于接入现有监控 |
 | 部署 | 单二进制、install/start/stop 脚本、systemd | 保证 localhost 指向宿主机；容器部署作为附加模式 |
@@ -310,8 +310,9 @@ API Key 格式建议：
 
     tm_live_<public-id>.<random-secret>
 
-- 创建时只显示一次。
-- public id 定位，secret 通过数据库外 pepper 做 HMAC-SHA-256 常量时间校验。
+- 创建和轮换响应返回新 Key；Owner 可对未撤销 Key 执行显式、受审计的查看操作。
+- public id 定位，secret 通过数据库外 pepper 做 HMAC-SHA-256 常量时间校验。可查看的 raw key 用独立域派生密钥和 AES-256-GCM 封存，AAD 绑定 Key、credential 和 public id。
+- 列表和普通 GET 仅返回显示前缀；查看必须使用受 CSRF 保护的 POST，响应 `no-store`，且撤销后不允许查看。
 - 支持凭证轮换短暂重叠、即时撤销、过期、scope、模型 ACL、优先级和限额。
 - 撤销缓存传播目标不超过 1 秒，V1 单实例可直接失效内存缓存。
 
@@ -391,7 +392,7 @@ TokenManager 自身暴露存活、就绪和 Prometheus 指标；Prometheus 端�
 | 总览 | 后端健康、容量、队列、请求/Token、TPS、告警 |
 | 后端 | 地址、Provider、凭据、连接测试、模型发现、状态历史 |
 | 模型与路由 | 逻辑模型、能力、target、权重、规则、route explain |
-| API Key | 创建/只显示一次、轮换、撤销、ACL、优先级、限额 |
+| API Key | 创建/显式按需查看、轮换、撤销、ACL、优先级、限额 |
 | 用量 | 按 Key/模型/后端/时间筛选，精确度与导出 |
 | 定价与账单 | 价格版本、Key 绑定、额度、账本、Web/CSV 账单 |
 | 告警 | 规则、incident、确认、SMTP 测试与投递记录 |

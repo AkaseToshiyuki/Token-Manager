@@ -6,7 +6,7 @@
 
 本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
 
-当前实现状态：LogicalModel 的 SQLite schema、事务仓库和安全投影已实现；LogicalModel 管理 API/Web、API Key、推理鉴权和 `GET /v1/models` 均为规划。
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库和安全投影，以及 API Key schema、严格格式/HMAC 摘要和可查看密文封存已实现；LogicalModel/API Key 管理 API/Web、API Key 生命周期仓库与推理鉴权、`GET /v1/models` 均为规划。
 
 ## 1. 本切片范围
 
@@ -14,7 +14,7 @@
 
 1. 管理员把已发现的 PhysicalModel 映射为对调用方稳定的 LogicalModel。
 2. 管理员创建、查看、修改、轮换和撤销 API Key，并配置 0–10 优先级、协议 scope、逻辑模型 ACL 与基础限额。
-3. API Key 明文只在创建或轮换成功响应中出现一次；持久化、列表、日志和审计均不含明文。
+3. API Key 用独立派生密钥加密封存；Owner 可通过显式、受 CSRF 保护且受审计的操作查看未撤销 Key，列表、普通资源响应、日志和审计均不含明文。
 4. OpenAI 与 Claude listener 使用独立于管理会话的推理鉴权器。
 5. `GET /v1/models` 只枚举当前 Key 可访问且存在可用目标的 LogicalModel。
 
@@ -79,7 +79,17 @@ secret 摘要使用 HMAC-SHA-256。HMAC key 由已有数据库外 256-bit master
 tokenmanager/api-key-digest/v1 || 0x00 || public-id || 0x00 || secret
 ```
 
-数据库只保存 32-byte digest。验证使用 `crypto/subtle.ConstantTimeCompare`；相同 public-id 下的轮换凭据必须全部完成摘要比较后再决定结果，不能通过提前返回暴露命中位置。
+数据库保存 32-byte digest 供推理鉴权，鉴权热路径不解密封存。验证使用 `crypto/subtle.ConstantTimeCompare`；相同 public-id 下的轮换凭据必须全部完成摘要比较后再决定结果，不能通过提前返回暴露命中位置。
+
+### 3.3 可查看凭据封存
+
+为满足 Owner 随时查看需求，创建和轮换时同时封存完整 raw key：
+
+- 封存密钥由同一个数据库外 master key 通过独立域 `tokenmanager/api-key-encryption/v1` 派生，与 digest pepper 不复用。
+- 算法固定为 AES-256-GCM，每个 credential 使用新的 96-bit CSPRNG nonce。
+- AAD 用无歧义编码绑定 envelope 版本、API Key id、credential id 和 public-id，防止数据库行之间交换密文。
+- SQLite 只保存派生密钥 id、版本、算法、nonce 和 ciphertext；不保存 master key、派生密钥或 raw key。
+- 解密后必须重新严格解析 raw key，并校验 public-id 与 digest 均和当前行匹配；任一 metadata、AAD、密文或摘要不匹配都拒绝查看。
 
 master key 不可用或 metadata 不匹配时，进程必须像后端凭据解密失败一样拒绝 ready，不能生成临时 pepper 导致所有 Key 失效。
 
@@ -96,7 +106,7 @@ API Key 资源包含：
 - `status`：`active` 或 `revoked`；revoke 是终态。
 - revision、created/updated/revoked 时间。
 
-创建 Key 时同时创建首个 credential。轮换在同一事务中创建新 credential，并把现有 credential 的 `valid_until` 设置为 `now + overlap_seconds`；overlap 范围 0–86400 秒。每个 Key 同时最多两个未过期 credential，重复轮换必须先使更旧 credential 失效。
+创建 Key 时同时创建首个 credential。轮换在同一事务中创建新 credential，并把现有 credential 的 `valid_until` 设置为 `now + overlap_seconds`；overlap 范围 0–86400 秒。每个 Key 同时最多两个未过期 credential，重复轮换必须先使更旧 credential 失效。查看始终返回最新的未撤销 credential；Key 已撤销时必须拒绝查看，不恢复废弃凭据。
 
 修改 name、priority、scope、grant、expiry 或限额需要 revision CAS。撤销 Key 在同一事务中将资源标为 revoked、使全部 credential 失效并使 revision 加 1。没有正向鉴权缓存的首个实现必须保证撤销事务提交后的新请求立即失败；未来若加入缓存，必须在提交前定义并测试跨请求失效上限。
 
@@ -115,7 +125,7 @@ api_keys       1 --- N api_key_scopes
 
 - active LogicalModel name 与 active API Key name 分别唯一。
 - `route_targets(logical_model_id, physical_model_id)` 唯一。
-- `api_key_credentials` 的 digest 长度固定 32 bytes；credential 不允许物理更新 secret/digest，只能设置失效时间或 revoked 时间。
+- `api_key_credentials` 的 digest 长度固定 32 bytes，nonce 长度固定 12 bytes，密文长度与固定 raw key 及 GCM tag 一致；credential 不允许物理更新 digest 或封存，只能单调缩短失效时间或设置 revoked 时间。
 - grant 只能引用未归档 LogicalModel；模型归档不删除 grant，鉴权查询通过模型 active/enabled 状态自动排除。
 - 所有时间使用 UTC Unix 毫秒并由服务端生成。
 - 所有配置写入与成功 audit 位于同一个 SQLite 事务；audit 只记录 id、revision、变更字段和稳定 reason，不记录名称、模型名、raw key、digest、完整 public-id、请求 body 或 Prompt。
@@ -137,6 +147,7 @@ GET    /api/admin/v1/api-keys/{id}
 PATCH  /api/admin/v1/api-keys/{id}
 DELETE /api/admin/v1/api-keys/{id}
 POST   /api/admin/v1/api-keys/{id}/rotate
+POST   /api/admin/v1/api-keys/{id}/reveal
 ```
 
 请求必须是 strict JSON 并遵守管理 body 上限。列表响应不分页的首个实现最多允许 1000 个 active 资源；达到上限后创建返回 409，后续扩展分页前不得静默截断。
@@ -163,7 +174,7 @@ POST   /api/admin/v1/api-keys/{id}/rotate
 
 PATCH 额外要求 `revision`；其他字段可以省略，但 `targets` 一旦出现就是完整替换。响应可以显示 Backend 名称、上游 model id 和当前 availability 的安全投影，但不得显示 Backend URL、凭据或 provider 原始响应。
 
-### 6.2 API Key 创建与只显示一次
+### 6.2 API Key 创建与按需查看
 
 ```json
 {
@@ -198,9 +209,11 @@ PATCH 额外要求 `revision`；其他字段可以省略，但 `targets` 一旦�
 }
 ```
 
-只有创建和 rotate 成功响应包含 `api_key`，并必须设置 `Cache-Control: no-store`。任何失败响应、列表、GET、PATCH、DELETE、审计和日志都不能包含 raw key。服务端在 JSON 编码和写出完成后清零可清零的 secret byte slice；Go string 的不可清零副本必须限制在响应组装的最短作用域。
+创建、rotate 和 reveal 成功响应可以包含 `api_key`，并必须设置 `Cache-Control: no-store`、`Pragma: no-cache` 和 `Referrer-Policy: no-referrer`。任何失败响应、列表、GET、PATCH、DELETE、审计和日志都不能包含 raw key。服务端在 JSON 编码和写出完成后清零可清零的 secret byte slice；Go string 的不可清零副本必须限制在响应组装的最短作用域。
 
-rotate 要求 `{ "revision": 2, "overlap_seconds": 300 }`，返回新 resource 与仅显示一次的新 `api_key`。DELETE 要求 `{ "revision": 3 }`，成功返回 204。
+reveal 是 POST 而不是可缓存/预取的 GET；它要求有效 Owner session、same-origin 和 Cookie-CSRF，不接受推理 API Key。成功的解密与 `api_key.reveal` audit 写入在同一个读写事务中；audit 只包含管理员 id、API Key id、credential id、request id 和结果，不含名称、prefix、public-id、digest、密文或 raw key。Web 默认隐藏 Key，仅在管理员点击查看后短暂放入内存，关闭展示时不持久化到 localStorage、sessionStorage 或 URL。
+
+rotate 要求 `{ "revision": 2, "overlap_seconds": 300 }`，返回新 resource 与新 `api_key`；新 Key 之后仍可通过 reveal 显式查看。DELETE 要求 `{ "revision": 3 }`，成功返回 204。
 
 ## 7. 推理面鉴权
 
@@ -260,7 +273,8 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 - 格式解析拒绝所有长度、分隔符、字符集和重复 header 变体；不存在的 public-id 也执行固定形状摘要工作。
 - 10,000 次生成无 public-id/secret 重复；故障 reader 不产生部分资源。
 - 数据库、WAL、日志、审计、错误和普通资源响应均不含 raw key。
-- 创建/rotate 只显示一次；overlap 为 0 和正数的边界、第三次轮换和 revoke 立即生效。
+- 创建/rotate/reveal 密钥响应禁止缓存；普通资源响应不含明文；reveal 有 CSRF、Owner、完整性和审计测试，撤销后不可查看。
+- overlap 为 0 和正数的边界、第三次轮换和 revoke 立即生效。
 - priority 只接受 0–10；空 grant 无权限；scope 与模型 ACL 矩阵完整覆盖。
 - LogicalModel 目标完整替换原子提交；stale revision 不丢失并发修改。
 - 被禁用、归档、unavailable、unhealthy 或熔断的目标不会出现在 `GET /v1/models`。

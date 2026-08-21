@@ -37,7 +37,7 @@ V1 必须实现唯一初始 Owner；细粒度管理员 RBAC 和 MFA 可随后补
 | FR-007 | 压力均衡 | 综合并发、上游等待、KV/槽位压力、TTFT、吞吐、错误率和配置权重选择后端 |
 | FR-008 | OpenAI 兼容入口 | V1 提供模型列表和 Chat Completions，支持非流式与 SSE 流式；兼容范围有明确测试矩阵 |
 | FR-009 | Claude 兼容入口 | V1 提供 Messages，支持非流式与 SSE 流式；完成双向内容块、工具和结束原因映射 |
-| FR-010 | API Key | Key 只显示一次，可轮换、撤销、过期、启停；配置模型/端点权限、优先级、并发和用量限额 |
+| FR-010 | API Key | Owner 可对未撤销 Key 执行显式查看；Key 可轮换、撤销、过期、启停，并可配置模型/端点权限、优先级、并发和用量限额 |
 | FR-011 | 用量统计 | 按 Key、逻辑模型、物理后端和请求统计 input/output/total Token；区分逻辑请求和后端尝试 |
 | FR-012 | 性能统计 | 统计排队时长、TTFT、总时长、output tokens/s、成功率和错误类型，并提供多时间窗口 |
 | FR-013 | 定价策略 | 每个 Key 可绑定版本化价格方案；按模型分别设置每百万输入/输出 Token 单价和币种 |
@@ -122,7 +122,7 @@ Token 来源优先级：
 
 - 首次设置必须使用至少 256 bit 的一次性 setup token，且默认仅回环访问管理面。
 - 管理密码使用 Argon2id；管理会话使用 HttpOnly、SameSite Cookie、CSRF 防护、限速和锁定。
-- API Key 采用高熵随机 secret，只存 public id、前缀和带服务端 pepper 的摘要。
+- API Key 采用高熵随机 secret；用带服务端 pepper 的摘要执行推理鉴权，同时用数据库外主密钥派生的独立密钥加密封存明文，仅供 Owner 在显式、受审计的查看操作中解密。
 - 后端和 SMTP 凭据加密保存；主密钥位于数据库之外，文件权限为 0600。
 - 日志、指标、邮件和审计默认不包含 Prompt、响应正文或完整秘密。
 - 后端 URL 只允许管理员配置，禁止 URL 内嵌凭据和自动重定向；支持 CIDR allowlist，并阻断云元数据/link-local 地址。
