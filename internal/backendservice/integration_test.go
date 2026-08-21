@@ -3,6 +3,7 @@ package backendservice_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -14,8 +15,134 @@ import (
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/backendservice"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	healthstate "github.com/AkaseToshiyuki/TokenManager/internal/health"
 	"github.com/AkaseToshiyuki/TokenManager/internal/store"
 )
+
+func TestActiveDiscoveryReconcilesCompleteSnapshotsAndHonorsCircuit(t *testing.T) {
+	const bearer = "active-discovery-bearer"
+	var modelDocument atomic.Value
+	modelDocument.Store(`{"data":[{"id":"model-a"}]}`)
+	var modelRequests atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.Header.Get("Authorization") != "Bearer "+bearer {
+			response.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		response.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/version":
+			_, _ = response.Write([]byte(`{"version":"0.27.1"}`))
+		case "/health":
+			response.WriteHeader(http.StatusNoContent)
+		case "/v1/models":
+			modelRequests.Add(1)
+			_, _ = response.Write([]byte(modelDocument.Load().(string)))
+		default:
+			http.NotFound(response, request)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	ctx := context.Background()
+	database, err := store.Open(ctx, filepath.Join(t.TempDir(), "active-discovery.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	repository, err := catalog.NewRepository(database.DB(), bytes.Repeat([]byte{0x4c}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prober, err := backendservice.NewProber(backendservice.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := []byte(bearer)
+	verified, err := prober.Probe(ctx, backendservice.ProbeInput{
+		BaseURL: upstream.URL, ConfiguredProvider: catalog.ProviderAuto, BearerToken: secret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := repository.CreateFromVerifiedProbe(ctx, catalog.CreateVerifiedBackendInput{
+		Name: "active-discovery", BaseURL: upstream.URL, ConfiguredProvider: catalog.ProviderAuto,
+		Credential: catalog.BearerCredential(secret), Probe: verified.Snapshot,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := backendservice.NewActiveDiscoveryService(repository, prober)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeHealth, err := repository.GetBackendHealth(ctx, backend.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	modelDocument.Store(`{"data":[{"id":"model-b","owned_by":"new-owner"}]}`)
+	result, err := service.DiscoverBackendRevision(ctx, backend.ID, backend.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.BackendRevision != backend.Revision || len(result.Models.Models) != 1 {
+		t.Fatalf("active discovery result = %+v", result)
+	}
+	models, err := repository.ListModels(ctx, backend.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 || models[0].Availability != catalog.ModelUnavailable ||
+		models[1].UpstreamModelID != "model-b" || models[1].Availability != catalog.ModelAvailable {
+		t.Fatalf("reconciled models = %+v", models)
+	}
+	afterHealth, err := repository.GetBackendHealth(ctx, backend.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterHealth.StateVersion != beforeHealth.StateVersion || afterHealth.LastDiscoveryAt == nil ||
+		*afterHealth.LastDiscoveryAt != result.ObservedAt.UnixMilli() {
+		t.Fatalf("discovery health metadata = before:%+v after:%+v", beforeHealth, afterHealth)
+	}
+
+	beforeInvalidModels := append([]catalog.PhysicalModel(nil), models...)
+	beforeInvalidHealth := afterHealth
+	modelDocument.Store(`{"data":[{"id":"duplicate"},{"id":"duplicate"}]}`)
+	if _, err := service.DiscoverBackendRevision(ctx, backend.ID, backend.Revision); err == nil {
+		t.Fatal("invalid discovery unexpectedly succeeded")
+	}
+	afterInvalidModels, err := repository.ListModels(ctx, backend.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterInvalidHealth, err := repository.GetBackendHealth(ctx, backend.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(afterInvalidModels, beforeInvalidModels) || !reflect.DeepEqual(afterInvalidHealth, beforeInvalidHealth) {
+		t.Fatalf("invalid discovery changed durable state")
+	}
+
+	policy := healthstate.DefaultPolicy()
+	for range policy.HardFailureThreshold {
+		attempt, err := repository.BeginHealthProbe(ctx, backend.ID, backend.Revision, policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repository.CompleteHealthProbe(ctx, attempt, catalog.HealthProbeObservation{
+			Signal: catalog.ProbeHardFailure, LatencyMillis: 1, ReasonCode: catalog.ReasonTransportFailure,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requestsBeforeOpen := modelRequests.Load()
+	if _, err := service.DiscoverBackendRevision(ctx, backend.ID, backend.Revision); !errors.Is(err, catalog.ErrProbeNotPermitted) {
+		t.Fatalf("open-circuit discovery error = %v", err)
+	}
+	if modelRequests.Load() != requestsBeforeOpen {
+		t.Fatal("open-circuit discovery sent a models request")
+	}
+}
 
 func TestActiveHealthServiceBorrowsCredentialAndSkipsCanceledWrites(t *testing.T) {
 	const bearer = "active-health-bearer"
