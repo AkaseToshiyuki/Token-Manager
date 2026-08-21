@@ -144,6 +144,131 @@ func TestActiveDiscoveryReconcilesCompleteSnapshotsAndHonorsCircuit(t *testing.T
 	}
 }
 
+func TestManagementServiceProbesOnlyRequiredMutationBoundaries(t *testing.T) {
+	const acceptedBearer = "management-new-secret"
+	var requests atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		if request.Header.Get("Authorization") != "Bearer "+acceptedBearer {
+			response.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		response.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/version":
+			_, _ = response.Write([]byte(`{"version":"0.27.1"}`))
+		case "/health":
+			response.WriteHeader(http.StatusNoContent)
+		case "/v1/models":
+			_, _ = response.Write([]byte(`{"data":[{"id":"management-model"}]}`))
+		default:
+			http.NotFound(response, request)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	ctx := context.Background()
+	database, err := store.Open(ctx, filepath.Join(t.TempDir(), "management.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	repository, err := catalog.NewRepository(database.DB(), bytes.Repeat([]byte{0x2d}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prober, err := backendservice.NewProber(backendservice.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := backendservice.NewActiveHealthService(repository, prober, backendservice.ActiveHealthOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	discovery, err := backendservice.NewActiveDiscoveryService(repository, prober)
+	if err != nil {
+		t.Fatal(err)
+	}
+	management, err := backendservice.NewManagementService(repository, prober, health, discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := management.TestConnection(ctx, backendservice.ConnectionInput{
+		BaseURL: upstream.URL, ConfiguredProvider: catalog.ProviderAuto,
+		Credential: catalog.BearerCredential([]byte(acceptedBearer)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if listed, err := management.ListBackends(ctx); err != nil || len(listed) != 0 {
+		t.Fatalf("connection test persisted Backends: %+v / %v", listed, err)
+	}
+	afterTestRequests := requests.Load()
+	if afterTestRequests != 3 {
+		t.Fatalf("connection test requests = %d, want 3", afterTestRequests)
+	}
+
+	draft, err := management.CreateBackend(ctx, backendservice.CreateBackendInput{
+		Name: "management-draft", BaseURL: upstream.URL, ConfiguredProvider: catalog.ProviderAuto,
+		Credential: catalog.BearerCredential([]byte("management-old-secret")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draft.Enabled || requests.Load() != afterTestRequests {
+		t.Fatalf("disabled create performed network work: %+v / %d", draft, requests.Load())
+	}
+	replaced, err := management.UpdateBackend(ctx, draft.ID, draft.Revision, backendservice.UpdateBackendInput{
+		Name: draft.Name, BaseURL: draft.BaseURL, ConfiguredProvider: draft.ConfiguredProvider,
+		Credential: catalog.ReplaceCredential([]byte(acceptedBearer)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replaced.Enabled || replaced.EffectiveProvider != "" || requests.Load() != afterTestRequests {
+		t.Fatalf("disabled credential update = %+v / requests %d", replaced, requests.Load())
+	}
+	enabled, err := management.UpdateBackend(ctx, replaced.ID, replaced.Revision, backendservice.UpdateBackendInput{
+		Name: replaced.Name, BaseURL: replaced.BaseURL, ConfiguredProvider: replaced.ConfiguredProvider,
+		Enabled: true, Credential: catalog.PreserveCredential(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !enabled.Enabled || enabled.EffectiveProvider != catalog.ProviderVLLM || requests.Load() != afterTestRequests+3 {
+		t.Fatalf("verified enable = %+v / requests %d", enabled, requests.Load())
+	}
+	beforeRenameRequests := requests.Load()
+	renamed, err := management.UpdateBackend(ctx, enabled.ID, enabled.Revision, backendservice.UpdateBackendInput{
+		Name: "management-renamed", BaseURL: enabled.BaseURL, ConfiguredProvider: enabled.ConfiguredProvider,
+		Enabled: true, Credential: catalog.PreserveCredential(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed.Name != "management-renamed" || requests.Load() != beforeRenameRequests {
+		t.Fatalf("name carry performed probe: %+v / %d", renamed, requests.Load())
+	}
+	providerChanged, err := management.UpdateBackend(ctx, renamed.ID, renamed.Revision, backendservice.UpdateBackendInput{
+		Name: renamed.Name, BaseURL: renamed.BaseURL, ConfiguredProvider: catalog.ProviderVLLM,
+		Enabled: true, Credential: catalog.PreserveCredential(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if providerChanged.ConfiguredProvider != catalog.ProviderVLLM || requests.Load() != beforeRenameRequests+3 {
+		t.Fatalf("provider verified update = %+v / requests %d", providerChanged, requests.Load())
+	}
+	beforeStaleRequests := requests.Load()
+	if _, err := management.UpdateBackend(ctx, providerChanged.ID, providerChanged.Revision-1, backendservice.UpdateBackendInput{
+		Name: "stale", BaseURL: providerChanged.BaseURL, ConfiguredProvider: providerChanged.ConfiguredProvider,
+		Enabled: true, Credential: catalog.PreserveCredential(),
+	}); !errors.Is(err, catalog.ErrRevisionConflict) {
+		t.Fatalf("stale management update error = %v", err)
+	}
+	if requests.Load() != beforeStaleRequests {
+		t.Fatal("stale management update performed network work")
+	}
+}
+
 func TestActiveHealthServiceBorrowsCredentialAndSkipsCanceledWrites(t *testing.T) {
 	const bearer = "active-health-bearer"
 	var mode atomic.Int64
