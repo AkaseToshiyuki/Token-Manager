@@ -2,7 +2,7 @@
 
 TokenManager 规划为一个面向 llama.cpp、vLLM 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
 
-> 当前状态：工程可构建和本地安装运行，已提供安全的首次 Owner、多个加密后端、provider/模型发现、主动健康监测与熔断、逻辑路由池管理、可按需查看的 API Key、OpenAI/Claude 文本 JSON/SSE、0–10 严格优先队列与容量负载选择、可信 usage/性能统计 Web，以及版本化定价、Key 时段绑定、实时账本、幂等内部账单和 CSV API。工具/多模态、队列公平扩展、预计算聚合、计费 Web、额度执行和邮件告警仍是规划。
+> 当前状态：工程可构建和本地安装运行，已提供安全的首次 Owner、多个加密后端、provider/模型发现、主动健康监测与熔断、逻辑路由池管理、可按需查看的 API Key、OpenAI/Claude 文本 JSON/SSE、0–10 严格优先队列与容量负载选择、可信 usage/性能统计 Web、版本化定价、实时账本、幂等内部账单/CSV，以及可持久恢复的后端 incident 管理 API。工具/多模态、队列公平扩展、预计算聚合、计费/告警 Web、额度执行和 SMTP 邮件投递仍是规划。
 
 ## V1 目标
 
@@ -70,6 +70,7 @@ make dev
 - [逻辑模型与 API Key 安全契约](docs/INFERENCE_ACCESS_CONTRACT.md)
 - [调度与容量租约契约](docs/SCHEDULER_CONTRACT.md)
 - [定价与账单契约](docs/BILLING_CONTRACT.md)
+- [告警与邮件契约](docs/ALERTING_CONTRACT.md)
 - [本地安装与服务管理](docs/DEPLOYMENT.md)
 
 ## 项目边界

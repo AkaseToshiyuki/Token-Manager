@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/admin"
+	"github.com/AkaseToshiyuki/TokenManager/internal/alerts"
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
 	"github.com/AkaseToshiyuki/TokenManager/internal/backendservice"
@@ -44,6 +45,8 @@ type App struct {
 	chat              *inference.Service
 	metering          *metering.Repository
 	billing           *billing.Repository
+	alerts            *alerts.Repository
+	alertWorker       *alerts.Worker
 	backendManagement *backendservice.ManagementService
 	healthMonitor     *backendservice.Monitor
 	discoveryMonitor  *backendservice.DiscoveryMonitor
@@ -116,6 +119,16 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize billing repository: %w", err), database.Close())
 	}
+	alertRepository, err := alerts.NewRepository(database.DB())
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize alert repository: %w", err), database.Close())
+	}
+	alertWorker, err := alerts.NewWorker(alertRepository, func(err error) {
+		logger.Error("reconcile alert incidents", "component", "alerts", "error", err)
+	})
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize alert worker: %w", err), database.Close())
+	}
 	chatService, err := inference.NewService(catalogRepository, scheduler.NewBroker(), inference.Options{
 		AdditionalAllowedCIDRs: allowedPrefixes,
 		Meter:                  meteringRepository,
@@ -186,6 +199,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		chat:              chatService,
 		metering:          meteringRepository,
 		billing:           billingRepository,
+		alerts:            alertRepository,
+		alertWorker:       alertWorker,
 		backendManagement: backendManagement,
 		healthMonitor:     healthMonitor,
 		discoveryMonitor:  discoveryMonitor,
@@ -215,6 +230,7 @@ func (a *App) buildListeners() error {
 		Catalog:          a.catalog,
 		Metering:         a.metering,
 		Billing:          a.billing,
+		Alerts:           a.alerts,
 	})
 	definitions := []struct {
 		name    string
@@ -388,10 +404,17 @@ func (a *App) Start(ctx context.Context) error {
 		a.stopped = true
 		return fmt.Errorf("start Backend discovery monitor: %w", err)
 	}
+	if err := a.alertWorker.Start(monitorContext); err != nil {
+		a.discoveryMonitor.Stop()
+		a.healthMonitor.Stop()
+		a.stopped = true
+		return fmt.Errorf("start alert worker: %w", err)
+	}
 
 	started := make([]*server.Listener, 0, len(a.listeners))
 	for _, listener := range a.listeners {
 		if err := listener.Start(ctx); err != nil {
+			a.alertWorker.Stop()
 			a.discoveryMonitor.Stop()
 			a.healthMonitor.Stop()
 			a.stopped = true
@@ -458,6 +481,7 @@ func (a *App) Shutdown(ctx context.Context) error {
 	var shutdownErrors []error
 	a.discoveryMonitor.Stop()
 	a.healthMonitor.Stop()
+	a.alertWorker.Stop()
 	if started {
 		results := make(chan error, len(a.listeners))
 		for _, listener := range a.listeners {
@@ -491,6 +515,7 @@ func (a *App) Close() error {
 	a.lifecycleMu.Unlock()
 	a.discoveryMonitor.Stop()
 	a.healthMonitor.Stop()
+	a.alertWorker.Stop()
 	var closeErrors []error
 	for _, listener := range a.listeners {
 		closeErrors = append(closeErrors, listener.Close())
