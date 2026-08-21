@@ -6,6 +6,8 @@
 
 本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
 
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库和安全投影已实现；LogicalModel 管理 API/Web、API Key、推理鉴权和 `GET /v1/models` 均为规划。
+
 ## 1. 本切片范围
 
 本切片交付：

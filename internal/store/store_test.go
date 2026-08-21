@@ -117,6 +117,7 @@ func TestCatalogHardeningMigrationQuarantinesLegacyEnabledAndRepairsWatermarks(t
 	legacy := testMigrationMap(t)
 	delete(legacy, "0005_catalog_hardening.sql")
 	delete(legacy, "0006_health_state_version.sql")
+	delete(legacy, "0007_logical_models.sql")
 	if err := Migrate(ctx, database, legacy); err != nil {
 		t.Fatalf("apply legacy migrations: %v", err)
 	}

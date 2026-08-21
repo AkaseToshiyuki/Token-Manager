@@ -295,6 +295,57 @@ type ModelSummary struct {
 	Unavailable int
 }
 
+// LogicalModel is the stable model identifier exposed to inference clients.
+// Targets contain only safe catalog projections and never Backend URLs or
+// credentials.
+type LogicalModel struct {
+	ID          string
+	Name        string
+	Description string
+	Enabled     bool
+	Revision    int64
+	Targets     []RouteTarget
+	CreatedAt   int64
+	UpdatedAt   int64
+	ArchivedAt  *int64
+}
+
+type RouteTarget struct {
+	PhysicalModelID string
+	BackendID       string
+	BackendName     string
+	UpstreamModelID string
+	Availability    ModelAvailability
+	Enabled         bool
+	Weight          int
+	MaxConcurrency  int
+	CreatedAt       int64
+	UpdatedAt       int64
+}
+
+type RouteTargetInput struct {
+	PhysicalModelID string
+	Enabled         bool
+	Weight          int
+	MaxConcurrency  int
+}
+
+type CreateLogicalModelInput struct {
+	Name        string
+	Description string
+	Enabled     bool
+	Targets     []RouteTargetInput
+}
+
+// UpdateLogicalModelInput is a complete replacement of mutable fields. API
+// adapters may implement field-level PATCH by first reading the current value.
+type UpdateLogicalModelInput struct {
+	Name        string
+	Description string
+	Enabled     bool
+	Targets     []RouteTargetInput
+}
+
 type HealthEvent struct {
 	ID                   int64
 	BackendID            string
@@ -326,4 +377,6 @@ var (
 	ErrBackendNotEnabled       = errors.New("backend is not enabled")
 	ErrProbeNotPermitted       = errors.New("backend health probe is not permitted")
 	ErrProbeLeaseExpired       = errors.New("backend health probe lease expired")
+	ErrLogicalModelNotFound    = errors.New("logical model not found")
+	ErrLogicalModelConflict    = errors.New("logical model conflict")
 )
