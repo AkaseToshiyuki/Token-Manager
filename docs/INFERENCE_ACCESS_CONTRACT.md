@@ -266,6 +266,19 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 - 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；首个 SSE 事件之后发生错误只终止流，不拼接 JSON 错误，也不透明重试。
 - 当前切片不保存 Prompt 或响应正文。Token 精确计量、透明故障改投、等待老化、同级 per-Key DRR 和 per-Key 限额仍为规划。
 
+## 8.2 `POST /v1/messages` 首个兼容范围
+
+Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`，并把纯文本 Messages 语义翻译到后端 OpenAI-compatible Chat Completions：
+
+- strict JSON 最大 1 MiB；必需 `model`、1–1,000,000 的 `max_tokens` 和非空 `messages`。
+- `system` 只接受字符串；message 只接受 `user`、`assistant` 的字符串 `content`。文本 content blocks、图片、document、tool_use/tool_result、thinking、citations 和 beta 能力为规划，当前返回 400 而不静默降级。
+- 支持 `stream`、`temperature`、`top_p`、最多四项非空 `stop_sequences` 和受限 `metadata.user_id`；`top_k`、service_tier、container、mcp_servers 等未知或不可可靠翻译的字段返回 400。
+- 请求翻译为上游 `/v1/chat/completions`：system 成为首条 system message，`max_tokens`、采样参数、stop 与 user id 做等义字段映射；真实物理 model id 只存在于受限上游请求。
+- 非流式响应映射为 `type: message`、`role: assistant`、单个 text content block、逻辑 model name、stop reason/sequence 与 input/output usage；只接受一个文本 choice。
+- 流式响应使用命名 SSE，顺序为 `message_start`、`content_block_start`、零或多个 `content_block_delta`、`content_block_stop`、`message_delta`、`message_stop`；上游 `[DONE]` 不暴露。上游 usage 可得时映射累计 output tokens。
+- 与 OpenAI 代理复用实时双重 Catalog 检查、API Key priority 队列、容量租约、精确 Backend revision 凭据借用、SSRF/DNS rebinding 防护以及 10 分钟总 deadline。
+- 错误使用 Claude `type: error` envelope；上游正文、header、物理模型、Backend 拓扑、Prompt 与响应正文不进入错误、普通日志或持久化。
+
 ## 9. 错误与安全响应
 
 管理 API 使用稳定 envelope：
