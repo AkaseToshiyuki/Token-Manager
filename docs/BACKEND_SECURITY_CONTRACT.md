@@ -258,8 +258,9 @@ provider 枚举为 `auto`、`llama_cpp`、`vllm`、`generic_openai`；confidence
 - `last_probe_at`、`last_success_at`、`last_latency_ms`
 - `last_reason_code`、`circuit_open_until`
 - probe 开始时捕获的 `backend_revision`
+- 单调递增的 `state_version`，初值为 1
 
-配置 revision 与 probe 捕获值不一致时不得更新当前状态。
+配置 revision 与 probe 捕获值不一致时不得更新当前状态。`state_version` 是健康状态自己的乐观锁：每次被接受的健康写入（包括状态未变化的成功探测、配置 revision 推进和禁用重置）都必须恰好加 1；只更新模型发现水位不得改变它。
 
 `last_discovery_at` 是单调不减的完整模型快照水位。配置、凭据、禁用或归档不会清除或回退该水位；新连接边界可以接受与旧水位相同毫秒的完整快照，但不能接受更早快照。从旧 schema 升级时，以该 Backend 已有 PhysicalModel 的最大 `last_seen_at` 回填水位。
 
@@ -452,10 +453,23 @@ open cooldown 初始为 15 秒。half-open 同一 Backend 同时只允许一个 
 - degraded 仍按 5 秒探测。
 - open 在 cooldown 到期前不发健康请求。
 - monitor 全局最多 8 个并发 probe；每个 Backend 最多 1 个。
+- 管理测试、创建/更新验证和周期 monitor 共用同一个进程级协调器。获取顺序固定为 per-Backend permit（无持久化 id 的测试跳过）再获取全局 permit；未取得 permit 时不得开始状态事务或网络请求。
 - jitter source 和 clock 必须可注入，测试使用固定 seed/虚拟时钟。
 - monitor 启动失败影响进程 readiness；单个或全部 Backend unhealthy 不影响 `/readyz`。
 - 只在状态/circuit 转换时追加 event；当前 health 行可在每次 probe 后短事务更新。
 - last reason 只能保存稳定枚举，不保存 `error.Error()`、目标 URL 或响应内容。
+
+主动健康探测采用两段短事务，网络 I/O 永远位于事务之外：
+
+1. 协调器取得 permit 后，`BeginProbe` 读取仍 active、enabled 且 `verified_revision=revision` 的 Backend 和健康行，捕获 `backend_revision`、`state_version`、完整状态及精确的 `circuit_open_until`。
+2. open 且 cooldown 未到时不发 HTTP；cooldown 到期后，`BeginProbe` 以完整 compare-and-swap（CAS）将 circuit 改为 half-open 并写入 30 秒租约。已经存在且未过期的 half-open 租约拒绝第二个 probe；过期租约可由下一次 `BeginProbe` 原子续领。
+3. 网络结束后，`CompleteProbe` 必须同时比较 Backend 仍 active/enabled/verified、`backend_revision`、`state_version`、health/circuit/counters 以及精确租约截止时间。任一字段不符均返回 `stale_probe_result`，不计为失败，也不覆盖新结果。
+4. half-open 完成结果只有在租约截止时间之前才可提交；即使期间没有其他 probe 续领，过期结果也必须拒绝。
+5. 每次接受的完成结果将 `state_version` 恰好加 1，并更新 probe time、latency、稳定 reason 和状态机字段；只有 health 或 circuit 实际转换才追加事件。
+
+`BeginProbe` 返回的 probe attempt 是不透明能力对象，其内部绑定 Backend id、revision、state version、捕获状态和租约；调用方不得自行构造或修改。所有持久化时间先截断为 UTC Unix 毫秒，CAS 必须比较数据库中保存的精确毫秒值。读取凭据使用 attempt 捕获的 revision，并且只能通过“仍启用且仍验证”的借用接口完成。
+
+monitor 使用最小堆安排下一次任务：健康探测默认 5 秒 ±20%，完整模型发现默认 60 秒 ±20%。进程重启后从数据库中的 open/half-open 截止时间恢复，不通过内存状态跳过既有 cooldown；open 未到期时仅重新排期，不发网络请求。shutdown 会先取消调度和在途 HTTP，因 context 取消的结果不写健康状态，全部 worker 退出后才允许关闭数据库。
 
 ## 9. 管理 API
 
