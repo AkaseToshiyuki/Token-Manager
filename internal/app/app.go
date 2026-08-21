@@ -30,13 +30,14 @@ const readinessTimeout = time.Second
 
 // App owns the database and all enabled HTTP listeners.
 type App struct {
-	config           config.Config
-	logger           *slog.Logger
-	store            *store.Store
-	auth             *auth.Service
-	catalog          *catalog.Repository
-	healthMonitor    *backendservice.Monitor
-	discoveryMonitor *backendservice.DiscoveryMonitor
+	config            config.Config
+	logger            *slog.Logger
+	store             *store.Store
+	auth              *auth.Service
+	catalog           *catalog.Repository
+	backendManagement *backendservice.ManagementService
+	healthMonitor     *backendservice.Monitor
+	discoveryMonitor  *backendservice.DiscoveryMonitor
 
 	listeners []*server.Listener
 	serveErr  chan error
@@ -124,6 +125,12 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize Backend discovery monitor: %w", err), database.Close())
 	}
+	backendManagement, err := backendservice.NewManagementService(
+		catalogRepository, prober, healthService, discoveryService,
+	)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize Backend management service: %w", err), database.Close())
+	}
 	authService, err := newAuthService(ctx, cfg, database)
 	if err != nil {
 		return nil, errors.Join(err, database.Close())
@@ -139,14 +146,15 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	}
 
 	application := &App{
-		config:           cfg,
-		logger:           logger,
-		store:            database,
-		auth:             authService,
-		catalog:          catalogRepository,
-		healthMonitor:    healthMonitor,
-		discoveryMonitor: discoveryMonitor,
-		serveErr:         make(chan error, 1),
+		config:            cfg,
+		logger:            logger,
+		store:             database,
+		auth:              authService,
+		catalog:           catalogRepository,
+		backendManagement: backendManagement,
+		healthMonitor:     healthMonitor,
+		discoveryMonitor:  discoveryMonitor,
+		serveErr:          make(chan error, 1),
 	}
 	if err := application.buildListeners(); err != nil {
 		return nil, errors.Join(err, database.Close())
@@ -167,6 +175,7 @@ func (a *App) buildListeners() error {
 	adminAPI := admin.NewHandler(a.auth, admin.Options{
 		CookieSecure:     a.config.Security.SessionCookieSecure,
 		MaxJSONBodyBytes: a.config.Security.MaxJSONBodyBytes,
+		Backends:         a.backendManagement,
 	})
 	definitions := []struct {
 		name    string

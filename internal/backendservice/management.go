@@ -200,6 +200,28 @@ func (service *ManagementService) ListModels(ctx context.Context, backendID stri
 	return service.repository.ListModels(ctx, backendID)
 }
 
+func (service *ManagementService) ListModelsPage(
+	ctx context.Context,
+	backendID string,
+	limit int,
+	after *catalog.ModelCursor,
+) (catalog.ModelPage, error) {
+	return service.repository.ListModelsPage(ctx, backendID, limit, after)
+}
+
+func (service *ManagementService) GetModelSummary(ctx context.Context, backendID string) (catalog.ModelSummary, error) {
+	return service.repository.GetModelSummary(ctx, backendID)
+}
+
+func (service *ManagementService) ListHealthEvents(
+	ctx context.Context,
+	backendID string,
+	limit int,
+	beforeID int64,
+) (catalog.HealthEventPage, error) {
+	return service.repository.ListHealthEvents(ctx, backendID, limit, beforeID)
+}
+
 func (service *ManagementService) ArchiveBackend(ctx context.Context, backendID string, revision int64) error {
 	return service.repository.Archive(ctx, backendID, revision)
 }
