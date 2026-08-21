@@ -292,4 +292,6 @@ var (
 	ErrCredentialCallback      = errors.New("credential callback failed")
 	ErrVerifiedProbeRequired   = errors.New("verified probe snapshot required")
 	ErrBackendNotEnabled       = errors.New("backend is not enabled")
+	ErrProbeNotPermitted       = errors.New("backend health probe is not permitted")
+	ErrProbeLeaseExpired       = errors.New("backend health probe lease expired")
 )
