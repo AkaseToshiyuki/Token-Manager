@@ -56,7 +56,7 @@
 
 - [x] 进程内中央有界队列（最多 4096 waiter、累计工作量上限）
 - [~] 0–10 严格优先级与同级 FIFO 已完成；DRR 公平和等待老化规划
-- [~] 容量租约、工作量评分与 Chat 请求估算接线已完成；per-key 限制规划
+- [~] 容量租约、工作量评分与 OpenAI/Claude 请求估算接线已完成；per-key 限制规划
 - [ ] 声明式规则、静态校验和 route explain
 - [~] 预测完成时间负载选择已完成；故障改投规划
 
@@ -70,10 +70,10 @@
 
 ## 阶段 6：Claude Messages
 
-- [ ] POST /v1/messages JSON/SSE
+- [x] POST /v1/messages 纯文本子集 JSON/SSE
 - [x] x-api-key、anthropic-version 与统一 principal 门禁
-- [~] 纯文本请求翻译已完成；响应、内容块、工具、stop reason 和 usage 映射待接线
-- [ ] Claude SDK contract tests
+- [~] 纯文本请求/响应、stop reason 和 usage 映射已完成；结构化内容块与工具规划
+- [~] HTTP JSON/SSE contract tests 已完成；官方 Claude SDK smoke test 规划
 
 ## 阶段 7：计费与告警
 

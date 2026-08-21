@@ -96,6 +96,9 @@ func rewriteClaudeRequest(request claudeRequest, upstreamModel string) ([]byte, 
 		Model: upstreamModel, Stream: request.Stream, Temperature: request.Temperature,
 		TopP: request.TopP, MaxTokens: &maximum,
 	}
+	if request.Stream {
+		translated.StreamOptions = &streamOptions{IncludeUsage: true}
+	}
 	translated.Messages = make([]chatMessage, 0, len(request.Messages)+1)
 	if request.System != nil {
 		translated.Messages = append(translated.Messages, chatMessage{Role: "system", Content: request.System})

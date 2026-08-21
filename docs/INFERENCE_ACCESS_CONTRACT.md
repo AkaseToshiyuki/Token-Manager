@@ -1,12 +1,12 @@
 # TokenManager 逻辑模型与 API Key 安全契约
 
-状态：阶段 3 实现中；本文中标注“规划”的代理、调度和计量能力尚不可用
+状态：阶段 3 实现中；本文中标注“规划”的能力尚不可用
 
 日期：2026-08-21
 
 本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
 
-当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL 勾选器的 Web 管理页、OpenAI `GET /v1/models`、文本子集 `POST /v1/chat/completions` JSON/SSE 代理、进程内严格优先队列及 Claude 独立鉴权/版本门禁已实现；Claude Messages 协议适配、队列公平扩展和精确计量仍为规划。
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL 勾选器的 Web 管理页、OpenAI `GET /v1/models`、文本子集 `POST /v1/chat/completions` JSON/SSE、Claude 纯文本 `POST /v1/messages` JSON/SSE 与进程内严格优先队列已实现；结构化内容块/工具、队列公平扩展和精确计量仍为规划。
 
 ## 1. 本切片范围
 
@@ -20,7 +20,7 @@
 
 以下能力仍为规划，不能因为本切片保存了配置就宣称已经执行：
 
-- Claude `POST /v1/messages` JSON/SSE 代理，以及 OpenAI Chat 的工具、多模态等扩展能力。
+- Claude/OpenAI 的工具、结构化内容块、多模态、thinking/reasoning 等扩展能力。
 - 等待老化、同级 per-Key DRR、RPM/TPM/每 Key 并发/Token 限额执行、引擎压力采集与透明重试。
 - Token 统计、价格、额度、账单和邮件告警。
 - capability 探测与需要能力条件的路由。
@@ -274,8 +274,8 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 - `system` 只接受字符串；message 只接受 `user`、`assistant` 的字符串 `content`。文本 content blocks、图片、document、tool_use/tool_result、thinking、citations 和 beta 能力为规划，当前返回 400 而不静默降级。
 - 支持 `stream`、`temperature`、`top_p`、最多四项非空 `stop_sequences` 和受限 `metadata.user_id`；`top_k`、service_tier、container、mcp_servers 等未知或不可可靠翻译的字段返回 400。
 - 请求翻译为上游 `/v1/chat/completions`：system 成为首条 system message，`max_tokens`、采样参数、stop 与 user id 做等义字段映射；真实物理 model id 只存在于受限上游请求。
-- 非流式响应映射为 `type: message`、`role: assistant`、单个 text content block、逻辑 model name、stop reason/sequence 与 input/output usage；只接受一个文本 choice。
-- 流式响应使用命名 SSE，顺序为 `message_start`、`content_block_start`、零或多个 `content_block_delta`、`content_block_stop`、`message_delta`、`message_stop`；上游 `[DONE]` 不暴露。上游 usage 可得时映射累计 output tokens。
+- 非流式响应映射为 `type: message`、`role: assistant`、单个 text content block、逻辑 model name、stop reason/sequence 与 input/output usage；只接受一个文本 choice。对外 `id` 使用上游 id 的单向摘要派生为 `msg_…`，不原样暴露上游标识。
+- 流式请求强制向兼容上游请求 usage，响应使用命名 SSE，顺序为 `message_start`、`content_block_start`、零或多个 `content_block_delta`、`content_block_stop`、`message_delta`、`message_stop`；上游 `[DONE]` 不暴露。OpenAI usage 通常只在末尾可得，因此首个 `message_start.usage.input_tokens` 暂为 0，末尾累计 output tokens 会进入 `message_delta` 和内部观测；精确客户端流式 input usage 随独立计量层实现。
 - 与 OpenAI 代理复用实时双重 Catalog 检查、API Key priority 队列、容量租约、精确 Backend revision 凭据借用、SSRF/DNS rebinding 防护以及 10 分钟总 deadline。
 - 错误使用 Claude `type: error` envelope；上游正文、header、物理模型、Backend 拓扑、Prompt 与响应正文不进入错误、普通日志或持久化。
 

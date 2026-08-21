@@ -43,6 +43,15 @@ type Service struct {
 	now        func() time.Time
 }
 
+type upstreamBodyBuilder func(string) ([]byte, error)
+type upstreamResponseForwarder func(
+	http.ResponseWriter,
+	upstreamhttp.StreamingResponse,
+	string,
+	func() time.Time,
+) (responseObservation, error)
+type protocolErrorWriter func(http.ResponseWriter, *http.Request, int, string, string)
+
 func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options) (*Service, error) {
 	if modelCatalog == nil || broker == nil {
 		return nil, errors.New("inference dependencies are required")
@@ -79,11 +88,33 @@ func (service *Service) ServeChat(
 		return
 	}
 	defer clear(raw)
+	service.proxyInference(
+		response, request, principal, parsed.Model, estimatedWork,
+		func(upstreamModel string) ([]byte, error) { return rewriteChatModel(parsed, upstreamModel) },
+		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
+			return forwardChatResponse(response, upstream, parsed.Stream, logicalModel, now)
+		},
+		func(response http.ResponseWriter, _ *http.Request, status int, code, message string) {
+			writeChatError(response, status, code, message)
+		},
+	)
+}
+
+func (service *Service) proxyInference(
+	response http.ResponseWriter,
+	request *http.Request,
+	principal apikey.Principal,
+	logicalModel string,
+	estimatedWork float64,
+	buildBody upstreamBodyBuilder,
+	forward upstreamResponseForwarder,
+	writeError protocolErrorWriter,
+) {
 	ctx, cancel := context.WithTimeout(request.Context(), maximumInferenceDuration)
 	defer cancel()
-	dispatch, err := service.catalog.GetDispatchModel(ctx, parsed.Model, principal.ModelGrants)
+	dispatch, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
 	if err != nil {
-		service.writeCatalogError(response, request, err)
+		service.writeCatalogError(response, request, err, writeError)
 		return
 	}
 	candidates := schedulerCandidates(dispatch)
@@ -94,23 +125,23 @@ func (service *Service) ServeChat(
 		if err != nil {
 			if errors.Is(err, scheduler.ErrQueueFull) {
 				response.Header().Set("Retry-After", "1")
-				writeChatError(response, http.StatusTooManyRequests, "queue_full", "The inference queue is currently full.")
+				writeError(response, request, http.StatusTooManyRequests, "queue_full", "The inference queue is currently full.")
 				return
 			}
 			if errors.Is(err, context.Canceled) && request.Context().Err() != nil {
 				return
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
-				writeChatError(response, http.StatusGatewayTimeout, "queue_timeout", "The request did not receive model capacity before the deadline.")
+				writeError(response, request, http.StatusGatewayTimeout, "queue_timeout", "The request did not receive model capacity before the deadline.")
 				return
 			}
-			service.writeDispatchError(response, err)
+			service.writeDispatchError(response, request, err, writeError)
 			return
 		}
-		refreshed, refreshErr := service.catalog.GetDispatchModel(ctx, parsed.Model, principal.ModelGrants)
+		refreshed, refreshErr := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
 		if refreshErr != nil {
 			lease.Release()
-			service.writeCatalogError(response, request, refreshErr)
+			service.writeCatalogError(response, request, refreshErr, writeError)
 			return
 		}
 		candidate := lease.Candidate()
@@ -126,10 +157,10 @@ func (service *Service) ServeChat(
 		dispatch = refreshed
 		candidates = schedulerCandidates(dispatch)
 	}
-	upstreamBody, err := rewriteChatModel(parsed, target.UpstreamModelID)
+	upstreamBody, err := buildBody(target.UpstreamModelID)
 	if err != nil {
 		lease.Release()
-		writeChatError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
+		writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 		return
 	}
 	defer clear(upstreamBody)
@@ -157,7 +188,7 @@ func (service *Service) ServeChat(
 			transportErr := client.PostStream(ctx, upstreamhttp.StreamingRequest{
 				Path: "/v1/chat/completions", BearerToken: bearer, JSONBody: upstreamBody,
 			}, func(upstream upstreamhttp.StreamingResponse) error {
-				forwarded, forwardErr = forwardChatResponse(response, upstream, parsed.Stream, dispatch.Name, service.now)
+				forwarded, forwardErr = forward(response, upstream, dispatch.Name, service.now)
 				return forwardErr
 			})
 			if forwardErr != nil {
@@ -193,18 +224,23 @@ func (service *Service) ServeChat(
 	if forwarded.Started {
 		return
 	}
-	service.writeProxyError(response, request, operationErr)
+	service.writeProxyError(response, request, operationErr, writeError)
 }
 
-func (service *Service) writeCatalogError(response http.ResponseWriter, request *http.Request, err error) {
+func (service *Service) writeCatalogError(
+	response http.ResponseWriter,
+	request *http.Request,
+	err error,
+	writeError protocolErrorWriter,
+) {
 	if errors.Is(err, context.Canceled) && request.Context().Err() != nil {
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		writeChatError(response, http.StatusGatewayTimeout, "request_timeout", "The request did not complete before the deadline.")
+		writeError(response, request, http.StatusGatewayTimeout, "request_timeout", "The request did not complete before the deadline.")
 		return
 	}
-	service.writeDispatchError(response, err)
+	service.writeDispatchError(response, request, err, writeError)
 }
 
 func schedulerCandidates(dispatch catalog.DispatchModel) []scheduler.Candidate {
@@ -230,31 +266,41 @@ func dispatchTargetForLease(targets []catalog.DispatchTarget, candidate schedule
 	return catalog.DispatchTarget{}, false
 }
 
-func (service *Service) writeDispatchError(response http.ResponseWriter, err error) {
+func (service *Service) writeDispatchError(
+	response http.ResponseWriter,
+	request *http.Request,
+	err error,
+	writeError protocolErrorWriter,
+) {
 	switch {
 	case errors.Is(err, catalog.ErrLogicalModelNotFound):
-		writeChatError(response, http.StatusNotFound, "logical_model_not_found", "The requested model does not exist or is not accessible.")
+		writeError(response, request, http.StatusNotFound, "logical_model_not_found", "The requested model does not exist or is not accessible.")
 	case errors.Is(err, catalog.ErrLogicalModelUnavailable), errors.Is(err, catalog.ErrBackendNotEnabled),
 		errors.Is(err, catalog.ErrStaleProbeResult), errors.Is(err, scheduler.ErrNoCandidates):
 		response.Header().Set("Retry-After", "1")
-		writeChatError(response, http.StatusServiceUnavailable, "model_unavailable", "The requested model has no available target.")
+		writeError(response, request, http.StatusServiceUnavailable, "model_unavailable", "The requested model has no available target.")
 	default:
-		writeChatError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
+		writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 	}
 }
 
-func (service *Service) writeProxyError(response http.ResponseWriter, request *http.Request, err error) {
+func (service *Service) writeProxyError(
+	response http.ResponseWriter,
+	request *http.Request,
+	err error,
+	writeError protocolErrorWriter,
+) {
 	if errors.Is(err, errUpstreamOverloaded) {
 		response.Header().Set("Retry-After", "1")
-		writeChatError(response, http.StatusTooManyRequests, "upstream_overloaded", "The selected model target is overloaded.")
+		writeError(response, request, http.StatusTooManyRequests, "upstream_overloaded", "The selected model target is overloaded.")
 		return
 	}
 	if errors.Is(err, errUpstreamRejected) {
-		writeChatError(response, http.StatusBadGateway, "upstream_rejected_request", "The model target rejected the translated request.")
+		writeError(response, request, http.StatusBadGateway, "upstream_rejected_request", "The model target rejected the translated request.")
 		return
 	}
 	if errors.Is(err, errInvalidUpstreamResponse) || errors.Is(err, errUpstreamFailed) {
-		writeChatError(response, http.StatusBadGateway, "upstream_error", "The model target returned an invalid response.")
+		writeError(response, request, http.StatusBadGateway, "upstream_error", "The model target returned an invalid response.")
 		return
 	}
 	if code, ok := upstreamhttp.CodeOf(err); ok {
@@ -263,15 +309,15 @@ func (service *Service) writeProxyError(response http.ResponseWriter, request *h
 			if request.Context().Err() != nil {
 				return
 			}
-			writeChatError(response, http.StatusBadGateway, "upstream_canceled", "The model target canceled the request.")
+			writeError(response, request, http.StatusBadGateway, "upstream_canceled", "The model target canceled the request.")
 		case upstreamhttp.CodeTimeout:
-			writeChatError(response, http.StatusGatewayTimeout, "upstream_timeout", "The model target did not respond before the deadline.")
+			writeError(response, request, http.StatusGatewayTimeout, "upstream_timeout", "The model target did not respond before the deadline.")
 		default:
-			writeChatError(response, http.StatusBadGateway, "upstream_error", "The model target could not complete the request.")
+			writeError(response, request, http.StatusBadGateway, "upstream_error", "The model target could not complete the request.")
 		}
 		return
 	}
-	service.writeDispatchError(response, err)
+	service.writeDispatchError(response, request, err, writeError)
 }
 
 func writeChatError(response http.ResponseWriter, status int, code, message string) {

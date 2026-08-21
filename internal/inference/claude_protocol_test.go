@@ -22,6 +22,7 @@ func TestReadClaudeRequestTranslatesSupportedTextSubset(t *testing.T) {
 	for _, expected := range [][]byte{
 		[]byte(`"model":"physical/model"`), []byte(`"role":"system"`),
 		[]byte(`"max_tokens":2048`), []byte(`"stop":["END"]`), []byte(`"user":"tenant"`),
+		[]byte(`"stream_options":{"include_usage":true}`),
 	} {
 		if !bytes.Contains(translated, expected) {
 			t.Fatalf("translated request missing %s: %s", expected, translated)
