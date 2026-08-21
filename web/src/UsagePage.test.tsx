@@ -169,6 +169,33 @@ describe('usage analytics page', () => {
           ],
         });
       }
+      if (url === '/api/admin/v1/runtime/pressure') {
+        return response({
+          generated_at: now,
+          queue: {
+            waiting: 2,
+            estimated_work_milli: 120500,
+            by_priority: [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0],
+          },
+          targets: [
+            {
+              logical_model_id: 'logical-1',
+              logical_model_revision: 1,
+              physical_model_id: 'physical-1',
+              backend_id: 'backend-1',
+              backend_revision: 1,
+              weight: 100,
+              max_concurrency: 4,
+              inflight: 3,
+              inflight_work_milli: 80000,
+              samples: 9,
+              ewma_ttft_us: 80000,
+              ewma_output_tps_milli: 31250,
+              error_penalty_us: 0,
+            },
+          ],
+        });
+      }
       if (url.startsWith('/api/admin/v1/usage?')) return response(report());
       throw new Error(`unexpected request: ${url}`);
     });
@@ -177,11 +204,15 @@ describe('usage analytics page', () => {
     render(<UsagePage />);
 
     expect(await screen.findByText('API Key 用量')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '实时路由压力' })).toBeTruthy();
+    expect(screen.getByText('3 / 4')).toBeTruthy();
+    expect(screen.getByText('P2 · 2')).toBeTruthy();
+    expect(screen.getByText('31.3 tok/s')).toBeTruthy();
     expect(screen.getByText('17', { selector: '.metric-card__copy strong' })).toBeTruthy();
     expect(screen.getByText('24.5 tok/s', { selector: '.metric-card__copy strong' })).toBeTruthy();
     expect(screen.getByText('Agent Team', { selector: '.usage-table strong' })).toBeTruthy();
     expect(screen.getByText('chat/default', { selector: '.usage-table strong' })).toBeTruthy();
-    expect(screen.getByText('Local vLLM', { selector: '.usage-table strong' })).toBeTruthy();
+    expect(screen.getAllByText('Local vLLM', { selector: '.usage-table strong' })).toHaveLength(2);
     expect(document.body.textContent).not.toContain('private-inference.internal');
     expect(document.body.textContent).not.toContain('bearer');
     expect(window.localStorage.length).toBe(0);

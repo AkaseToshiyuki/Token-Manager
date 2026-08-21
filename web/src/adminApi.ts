@@ -270,6 +270,32 @@ export interface UsageQueryInput {
   backend_id?: string;
 }
 
+export interface RuntimePressureTarget {
+  logical_model_id: string;
+  logical_model_revision: number;
+  physical_model_id: string;
+  backend_id: string;
+  backend_revision: number;
+  weight: number;
+  max_concurrency: number;
+  inflight: number;
+  inflight_work_milli: number;
+  samples: number;
+  ewma_ttft_us: number;
+  ewma_output_tps_milli: number;
+  error_penalty_us: number;
+}
+
+export interface RuntimePressure {
+  generated_at: number;
+  queue: {
+    waiting: number;
+    estimated_work_milli: number;
+    by_priority: number[];
+  };
+  targets: RuntimePressureTarget[];
+}
+
 export interface PricingModelRate {
   logical_model_id: string;
   input_rate: number;
@@ -864,6 +890,46 @@ function parseUsageReport(body: unknown): UsageReport {
   };
 }
 
+function parseRuntimePressure(body: unknown): RuntimePressure {
+  if (
+    !isRecord(body) ||
+    !nonnegativeInteger(body.generated_at) ||
+    !isRecord(body.queue) ||
+    !nonnegativeInteger(body.queue.waiting) ||
+    !nonnegativeInteger(body.queue.estimated_work_milli) ||
+    !Array.isArray(body.queue.by_priority) ||
+    body.queue.by_priority.length !== 11 ||
+    !body.queue.by_priority.every(nonnegativeInteger) ||
+    !Array.isArray(body.targets)
+  ) {
+    return invalidUsageResponse();
+  }
+  const targets = body.targets.map((target) => {
+    if (
+      !isRecord(target) ||
+      ['logical_model_id', 'physical_model_id', 'backend_id'].some(
+        (field) => typeof target[field] !== 'string',
+      ) ||
+      [
+        'logical_model_revision',
+        'backend_revision',
+        'weight',
+        'max_concurrency',
+        'inflight',
+        'inflight_work_milli',
+        'samples',
+        'ewma_ttft_us',
+        'ewma_output_tps_milli',
+        'error_penalty_us',
+      ].some((field) => !nonnegativeInteger(target[field]))
+    ) {
+      return invalidUsageResponse();
+    }
+    return target as unknown as RuntimePressureTarget;
+  });
+  return { ...(body as unknown as RuntimePressure), targets };
+}
+
 function invalidBillingResponse(): never {
   throw new AdminApiError(
     'invalid_response',
@@ -1341,6 +1407,12 @@ export async function getUsageReport(
     fetcher,
   );
   return parseUsageReport(body);
+}
+
+export async function getRuntimePressure(fetcher?: Fetcher): Promise<RuntimePressure> {
+  return parseRuntimePressure(
+    await request('/api/admin/v1/runtime/pressure', { method: 'GET', cache: 'no-store' }, fetcher),
+  );
 }
 
 export async function listPricingPlans(fetcher?: Fetcher): Promise<PricingPlan[]> {

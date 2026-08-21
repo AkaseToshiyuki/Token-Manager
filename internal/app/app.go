@@ -50,6 +50,7 @@ type App struct {
 	backendManagement *backendservice.ManagementService
 	healthMonitor     *backendservice.Monitor
 	discoveryMonitor  *backendservice.DiscoveryMonitor
+	schedulerBroker   *scheduler.Broker
 
 	listeners []*server.Listener
 	serveErr  chan error
@@ -129,7 +130,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize alert worker: %w", err), database.Close())
 	}
-	chatService, err := inference.NewService(catalogRepository, scheduler.NewBroker(), inference.Options{
+	schedulerBroker := scheduler.NewBroker()
+	chatService, err := inference.NewService(catalogRepository, schedulerBroker, inference.Options{
 		AdditionalAllowedCIDRs: allowedPrefixes,
 		Meter:                  meteringRepository,
 		OnMeteringError: func(err error) {
@@ -204,6 +206,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		backendManagement: backendManagement,
 		healthMonitor:     healthMonitor,
 		discoveryMonitor:  discoveryMonitor,
+		schedulerBroker:   schedulerBroker,
 		serveErr:          make(chan error, 1),
 	}
 	if err := application.buildListeners(); err != nil {
@@ -231,6 +234,7 @@ func (a *App) buildListeners() error {
 		Metering:         a.metering,
 		Billing:          a.billing,
 		Alerts:           a.alerts,
+		RuntimePressure:  a.schedulerBroker,
 	})
 	definitions := []struct {
 		name    string

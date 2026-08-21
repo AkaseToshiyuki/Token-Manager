@@ -15,11 +15,13 @@ import {
   type APIKeyResource,
   type BackendResource,
   type LogicalModelResource,
+  type RuntimePressure,
   type UsageBucket,
   type UsageDimension,
   type UsageMetrics,
   type UsageReport,
   adminErrorMessage,
+  getRuntimePressure,
   getUsageReport,
   listAPIKeys,
   listBackends,
@@ -247,6 +249,106 @@ function DimensionTable({
   );
 }
 
+function RuntimePressurePanel({
+  pressure,
+  backends,
+  models,
+}: {
+  pressure: RuntimePressure;
+  backends: BackendResource[];
+  models: LogicalModelResource[];
+}) {
+  const backendNames = new Map(backends.map((backend) => [backend.id, backend.name]));
+  const modelNames = new Map(models.map((model) => [model.id, model.name]));
+  const physicalNames = new Map(
+    models.flatMap((model) =>
+      model.targets.map((target) => [target.physical_model_id, target.upstream_model_id] as const),
+    ),
+  );
+  const waitingPriorities = pressure.queue.by_priority
+    .map((count, priority) => ({ count, priority }))
+    .filter((item) => item.count > 0);
+  return (
+    <section className="panel runtime-pressure" aria-label="实时路由压力">
+      <div className="panel__heading">
+        <div>
+          <span className="eyebrow">进程内即时快照</span>
+          <h2>
+            <Gauge size={16} />
+            实时路由压力
+          </h2>
+        </div>
+        <div className="runtime-pressure__queue">
+          <strong>{pressure.queue.waiting}</strong>
+          <span>等待请求</span>
+          <small>估算工作量 {formatNumber(pressure.queue.estimated_work_milli / 1000)}</small>
+        </div>
+      </div>
+      {waitingPriorities.length > 0 && (
+        <div className="runtime-pressure__priorities">
+          {waitingPriorities.map((item) => (
+            <span key={item.priority}>
+              P{item.priority} · {item.count}
+            </span>
+          ))}
+        </div>
+      )}
+      {pressure.targets.length === 0 ? (
+        <p className="usage-dimension__empty">进程启动后尚未产生调度目标状态。</p>
+      ) : (
+        <div className="usage-table-wrap">
+          <table className="usage-table runtime-pressure__table">
+            <thead>
+              <tr>
+                <th>后端 / 目标</th>
+                <th>并发</th>
+                <th>工作量</th>
+                <th>TTFT EWMA</th>
+                <th>TPS EWMA</th>
+                <th>样本 / 惩罚</th>
+              </tr>
+            </thead>
+            <tbody>
+              {pressure.targets.map((target) => (
+                <tr
+                  key={`${target.logical_model_id}:${target.physical_model_id}:${target.backend_revision}`}
+                >
+                  <td>
+                    <strong>{backendNames.get(target.backend_id) ?? target.backend_id}</strong>
+                    <small>
+                      {modelNames.get(target.logical_model_id) ?? target.logical_model_id} →{' '}
+                      {physicalNames.get(target.physical_model_id) ?? target.physical_model_id}
+                    </small>
+                  </td>
+                  <td>
+                    {target.inflight} / {target.max_concurrency}
+                  </td>
+                  <td>{formatNumber(target.inflight_work_milli / 1000)}</td>
+                  <td>{formatDuration(target.samples > 0 ? target.ewma_ttft_us : null)}</td>
+                  <td>
+                    {formatTPS(
+                      target.samples > 0 && target.ewma_output_tps_milli > 0
+                        ? target.ewma_output_tps_milli
+                        : null,
+                    )}
+                  </td>
+                  <td>
+                    {target.samples} / {formatDuration(target.error_penalty_us)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <small className="runtime-pressure__updated">
+        快照时间 {new Date(pressure.generated_at).toLocaleString('zh-CN')} ·
+        刷新页面数据可获取新状态
+      </small>
+    </section>
+  );
+}
+
 export default function UsagePage() {
   const [windowID, setWindowID] = useState<WindowID>('day');
   const [apiKeyID, setAPIKeyID] = useState('');
@@ -256,6 +358,7 @@ export default function UsagePage() {
   const [models, setModels] = useState<LogicalModelResource[]>([]);
   const [backends, setBackends] = useState<BackendResource[]>([]);
   const [report, setReport] = useState<UsageReport | null>(null);
+  const [pressure, setPressure] = useState<RuntimePressure | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const loadSequence = useRef(0);
@@ -285,15 +388,21 @@ export default function UsagePage() {
     const selected = windows[windowID];
     const to = Date.now();
     try {
-      const next = await getUsageReport({
-        from: to - selected.duration,
-        to,
-        bucket: selected.bucket,
-        api_key_id: apiKeyID || undefined,
-        logical_model_id: logicalModelID || undefined,
-        backend_id: backendID || undefined,
-      });
-      if (loadSequence.current === sequence) setReport(next);
+      const [next, nextPressure] = await Promise.all([
+        getUsageReport({
+          from: to - selected.duration,
+          to,
+          bucket: selected.bucket,
+          api_key_id: apiKeyID || undefined,
+          logical_model_id: logicalModelID || undefined,
+          backend_id: backendID || undefined,
+        }),
+        getRuntimePressure(),
+      ]);
+      if (loadSequence.current === sequence) {
+        setReport(next);
+        setPressure(nextPressure);
+      }
     } catch (cause) {
       if (loadSequence.current === sequence) setError(adminErrorMessage(cause));
     } finally {
@@ -421,6 +530,9 @@ export default function UsagePage() {
         </div>
       ) : report ? (
         <>
+          {pressure && (
+            <RuntimePressurePanel pressure={pressure} backends={backends} models={models} />
+          )}
           <UsageSummary metrics={report.summary} />
           <section className="usage-secondary" aria-label="计量质量与延迟">
             <span>

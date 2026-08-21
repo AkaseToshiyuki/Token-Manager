@@ -21,6 +21,7 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/billing"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
+	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 )
 
@@ -40,6 +41,7 @@ type Options struct {
 	Metering         *metering.Repository
 	Billing          *billing.Repository
 	Alerts           *alerts.Repository
+	RuntimePressure  *scheduler.Broker
 }
 
 // NewHandler returns the stage-one management API.
@@ -47,7 +49,7 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	handler := &handler{
 		auth: service, options: options, backends: options.Backends,
 		apiKeys: options.APIKeys, catalog: options.Catalog, metering: options.Metering, billing: options.Billing,
-		alerts: options.Alerts,
+		alerts: options.Alerts, runtimePressure: options.RuntimePressure,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/admin/v1/setup/status", handler.setupStatus)
@@ -73,6 +75,9 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	if options.Alerts != nil {
 		handler.registerIncidentRoutes(mux)
 	}
+	if options.RuntimePressure != nil {
+		handler.registerPressureRoutes(mux)
+	}
 	for _, path := range []string{
 		"/api/admin/v1/setup/status", "/api/admin/v1/setup/admin",
 		"/api/admin/v1/auth/login", "/api/admin/v1/auth/logout",
@@ -90,14 +95,15 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 }
 
 type handler struct {
-	auth     *auth.Service
-	options  Options
-	backends *backendservice.ManagementService
-	apiKeys  *apikey.Repository
-	catalog  *catalog.Repository
-	metering *metering.Repository
-	billing  *billing.Repository
-	alerts   *alerts.Repository
+	auth            *auth.Service
+	options         Options
+	backends        *backendservice.ManagementService
+	apiKeys         *apikey.Repository
+	catalog         *catalog.Repository
+	metering        *metering.Repository
+	billing         *billing.Repository
+	alerts          *alerts.Repository
+	runtimePressure *scheduler.Broker
 }
 
 type authResponse struct {

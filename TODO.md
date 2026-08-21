@@ -39,7 +39,7 @@
 - [x] 后端管理页：测试、创建、编辑、启停、探测和归档
 - [x] 逻辑模型映射：schema、事务仓库、管理 API 与 Web 路由池
 - [~] capability 三态、provider/模型列表证据与 Web 展示已完成；手工覆盖和合成探测规划
-- [ ] 被动健康信号和推理压力采集
+- [~] 网关 inflight/queue/TTFT/TPS/错误压力采集、负载评分与 Owner API/Web 已完成；上游 slots/KV/metrics 和被动熔断规划
 
 ## 阶段 3：OpenAI 与 API Key
 
