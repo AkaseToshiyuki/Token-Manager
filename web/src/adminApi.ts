@@ -97,6 +97,58 @@ export interface BackendTestResult {
   }>;
 }
 
+export interface PhysicalModelResource {
+  id: string;
+  upstream_model_id: string;
+  owned_by: string;
+  availability: 'available' | 'unavailable';
+  first_seen_at: number;
+  last_seen_at: number;
+  unavailable_since: number | null;
+}
+
+export interface LogicalModelTarget {
+  physical_model_id: string;
+  backend_id: string;
+  backend_name: string;
+  upstream_model_id: string;
+  availability: 'available' | 'unavailable';
+  enabled: boolean;
+  weight: number;
+  max_concurrency: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface LogicalModelResource {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  revision: number;
+  targets: LogicalModelTarget[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface LogicalModelTargetInput {
+  physical_model_id: string;
+  enabled: boolean;
+  weight: number;
+  max_concurrency: number;
+}
+
+export interface LogicalModelInput {
+  name: string;
+  description: string;
+  enabled: boolean;
+  targets: LogicalModelTargetInput[];
+}
+
+export interface LogicalModelPatch extends Partial<LogicalModelInput> {
+  revision: number;
+}
+
 export type APIKeyScope = 'openai' | 'claude';
 
 export interface APIKeyLimits {
@@ -341,6 +393,69 @@ function parseBackendTest(body: unknown): BackendTestResult {
   return body as unknown as BackendTestResult;
 }
 
+function parsePhysicalModel(body: unknown): PhysicalModelResource {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    typeof body.upstream_model_id !== 'string' ||
+    typeof body.owned_by !== 'string' ||
+    (body.availability !== 'available' && body.availability !== 'unavailable') ||
+    !Number.isSafeInteger(body.first_seen_at) ||
+    !Number.isSafeInteger(body.last_seen_at) ||
+    !(body.unavailable_since === null || Number.isSafeInteger(body.unavailable_since))
+  ) {
+    return invalidBackendResponse();
+  }
+  return body as unknown as PhysicalModelResource;
+}
+
+function invalidLogicalModelResponse(): never {
+  throw new AdminApiError(
+    'invalid_response',
+    '管理服务返回了无效的逻辑模型数据，请检查服务版本。',
+    200,
+  );
+}
+
+function parseLogicalModelTarget(body: unknown): LogicalModelTarget {
+  if (
+    !isRecord(body) ||
+    typeof body.physical_model_id !== 'string' ||
+    typeof body.backend_id !== 'string' ||
+    typeof body.backend_name !== 'string' ||
+    typeof body.upstream_model_id !== 'string' ||
+    (body.availability !== 'available' && body.availability !== 'unavailable') ||
+    typeof body.enabled !== 'boolean' ||
+    !Number.isSafeInteger(body.weight) ||
+    !Number.isSafeInteger(body.max_concurrency) ||
+    !Number.isSafeInteger(body.created_at) ||
+    !Number.isSafeInteger(body.updated_at)
+  ) {
+    return invalidLogicalModelResponse();
+  }
+  return body as unknown as LogicalModelTarget;
+}
+
+function parseLogicalModel(body: unknown): LogicalModelResource {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    typeof body.name !== 'string' ||
+    typeof body.description !== 'string' ||
+    typeof body.enabled !== 'boolean' ||
+    !Number.isSafeInteger(body.revision) ||
+    !Array.isArray(body.targets) ||
+    !Number.isSafeInteger(body.created_at) ||
+    !Number.isSafeInteger(body.updated_at)
+  ) {
+    return invalidLogicalModelResponse();
+  }
+  return {
+    ...(body as unknown as Omit<LogicalModelResource, 'targets'>),
+    targets: body.targets.map(parseLogicalModelTarget),
+  };
+}
+
 function invalidAPIKeyResponse(): never {
   throw new AdminApiError(
     'invalid_response',
@@ -541,6 +656,81 @@ export async function probeBackend(
     fetcher,
   );
   return parseBackend(body);
+}
+
+export async function listBackendModels(
+  backendID: string,
+  fetcher?: Fetcher,
+): Promise<PhysicalModelResource[]> {
+  const result: PhysicalModelResource[] = [];
+  let cursor: string | null = null;
+  do {
+    const query = new URLSearchParams({ limit: '200' });
+    if (cursor) query.set('cursor', cursor);
+    const body = await request(
+      `/api/admin/v1/backends/${encodeURIComponent(backendID)}/models?${query.toString()}`,
+      { method: 'GET', cache: 'no-store' },
+      fetcher,
+    );
+    if (
+      !isRecord(body) ||
+      !Array.isArray(body.items) ||
+      !(body.next_cursor === null || typeof body.next_cursor === 'string')
+    ) {
+      return invalidBackendResponse();
+    }
+    result.push(...body.items.map(parsePhysicalModel));
+    cursor = body.next_cursor;
+    if (result.length > 10_000) return invalidBackendResponse();
+  } while (cursor);
+  return result;
+}
+
+export async function listLogicalModels(fetcher?: Fetcher): Promise<LogicalModelResource[]> {
+  const body = await request(
+    '/api/admin/v1/logical-models',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidLogicalModelResponse();
+  return body.items.map(parseLogicalModel);
+}
+
+export async function createLogicalModel(
+  input: LogicalModelInput,
+  fetcher?: Fetcher,
+): Promise<LogicalModelResource> {
+  const body = await request(
+    '/api/admin/v1/logical-models',
+    { method: 'POST', headers: mutationHeaders(), body: JSON.stringify(input) },
+    fetcher,
+  );
+  return parseLogicalModel(body);
+}
+
+export async function patchLogicalModel(
+  id: string,
+  input: LogicalModelPatch,
+  fetcher?: Fetcher,
+): Promise<LogicalModelResource> {
+  const body = await request(
+    `/api/admin/v1/logical-models/${encodeURIComponent(id)}`,
+    { method: 'PATCH', headers: mutationHeaders(), body: JSON.stringify(input) },
+    fetcher,
+  );
+  return parseLogicalModel(body);
+}
+
+export async function archiveLogicalModel(
+  id: string,
+  revision: number,
+  fetcher?: Fetcher,
+): Promise<void> {
+  await request(
+    `/api/admin/v1/logical-models/${encodeURIComponent(id)}`,
+    { method: 'DELETE', headers: mutationHeaders(), body: JSON.stringify({ revision }) },
+    fetcher,
+  );
 }
 
 export async function listAPIKeys(fetcher?: Fetcher): Promise<APIKeyResource[]> {
