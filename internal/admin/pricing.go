@@ -86,11 +86,18 @@ func (handler *handler) registerPricingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/v1/pricing-plans/{id}/versions", handler.createPricingVersion)
 	mux.HandleFunc("GET /api/admin/v1/pricing-assignments", handler.listPricingAssignments)
 	mux.HandleFunc("POST /api/admin/v1/api-keys/{id}/pricing", handler.setPricingAssignment)
+	mux.HandleFunc("GET /api/admin/v1/invoices", handler.listInvoices)
+	mux.HandleFunc("POST /api/admin/v1/invoices", handler.generateInvoice)
+	mux.HandleFunc("GET /api/admin/v1/invoices/{id}", handler.getInvoice)
+	mux.HandleFunc("GET /api/admin/v1/invoices/{id}/csv", handler.exportInvoiceCSV)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-plans", "GET, POST", http.MethodGet, http.MethodPost)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-plans/{id}", "GET", http.MethodGet)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-plans/{id}/versions", "POST", http.MethodPost)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-assignments", "GET", http.MethodGet)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/api-keys/{id}/pricing", "POST", http.MethodPost)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/invoices", "GET, POST", http.MethodGet, http.MethodPost)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/invoices/{id}", "GET", http.MethodGet)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/invoices/{id}/csv", "GET", http.MethodGet)
 }
 
 func (handler *handler) listPricingPlans(response http.ResponseWriter, request *http.Request) {
@@ -266,7 +273,7 @@ func (handler *handler) writePricingError(response http.ResponseWriter, err erro
 	case errors.Is(err, billing.ErrInvalidInput):
 		writeError(response, http.StatusBadRequest, "validation_failed", "计费请求参数无效")
 	case errors.Is(err, billing.ErrNotFound):
-		writeError(response, http.StatusNotFound, "pricing_not_found", "价格方案、版本或 API Key 不存在")
+		writeError(response, http.StatusNotFound, "pricing_not_found", "价格方案、版本、账单或 API Key 不存在")
 	case errors.Is(err, billing.ErrConflict):
 		writeError(response, http.StatusConflict, "resource_conflict", "价格方案名称冲突或达到资源上限")
 	case errors.Is(err, billing.ErrRevisionConflict):

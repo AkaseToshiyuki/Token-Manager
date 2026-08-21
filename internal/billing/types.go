@@ -67,6 +67,57 @@ type Assignment struct {
 	ValidFrom        int64  `json:"valid_from"`
 }
 
+type InvoiceStatus string
+
+const InvoiceStatusFinalized InvoiceStatus = "finalized"
+
+type InvoiceLine struct {
+	LogicalModelID     string `json:"logical_model_id"`
+	LogicalModelName   string `json:"logical_model_name"`
+	PricingVersionID   string `json:"pricing_version_id"`
+	PricingPlanName    string `json:"pricing_plan_name"`
+	PricingPlanVersion int64  `json:"pricing_plan_version"`
+	UsageAccuracy      string `json:"usage_accuracy"`
+	RequestCount       int64  `json:"request_count"`
+	InputTokens        int64  `json:"input_tokens"`
+	OutputTokens       int64  `json:"output_tokens"`
+	TotalTokens        int64  `json:"total_tokens"`
+	InputRate          int64  `json:"input_rate"`
+	OutputRate         int64  `json:"output_rate"`
+	InputAmount        int64  `json:"input_amount"`
+	OutputAmount       int64  `json:"output_amount"`
+	TotalAmount        int64  `json:"total_amount"`
+}
+
+type Invoice struct {
+	ID               string        `json:"id"`
+	APIKeyID         string        `json:"api_key_id"`
+	APIKeyName       string        `json:"api_key_name"`
+	APIKeyPrefix     string        `json:"api_key_prefix"`
+	Currency         string        `json:"currency"`
+	PeriodStart      int64         `json:"period_start"`
+	PeriodEnd        int64         `json:"period_end"`
+	Status           InvoiceStatus `json:"status"`
+	RequestCount     int64         `json:"request_count"`
+	InputTokens      int64         `json:"input_tokens"`
+	OutputTokens     int64         `json:"output_tokens"`
+	TotalTokens      int64         `json:"total_tokens"`
+	InputAmount      int64         `json:"input_amount"`
+	OutputAmount     int64         `json:"output_amount"`
+	TotalAmount      int64         `json:"total_amount"`
+	CreatedByAdminID string        `json:"created_by_admin_id"`
+	CreatedAt        int64         `json:"created_at"`
+	FinalizedAt      int64         `json:"finalized_at"`
+	Lines            []InvoiceLine `json:"lines,omitempty"`
+}
+
+type GenerateInvoiceInput struct {
+	APIKeyID    string
+	Currency    string
+	PeriodStart int64
+	PeriodEnd   int64
+}
+
 type AuditMetadata struct {
 	ActorAdminID string
 	RequestID    string

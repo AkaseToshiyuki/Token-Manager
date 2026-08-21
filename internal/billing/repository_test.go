@@ -38,6 +38,10 @@ func newBillingFixture(t *testing.T) billingFixture {
 	statements := []string{
 		`INSERT INTO admin_users(id, username, display_name, role, password_hash, active, password_changed_at, created_at, updated_at)
          VALUES ('owner-1', 'owner', 'Owner', 'owner', 'hash', 1, 1, 1, 1)`,
+		`INSERT INTO backends(id, name, base_url, configured_provider, enabled, revision, created_at, updated_at)
+         VALUES ('backend-1', 'Backend One', 'http://127.0.0.1:8000', 'auto', 0, 1, 1, 1)`,
+		`INSERT INTO physical_models(id, backend_id, upstream_model_id, availability, first_seen_at, last_seen_at)
+         VALUES ('physical-1', 'backend-1', 'model-1', 'available', 1, 1)`,
 		`INSERT INTO logical_models(id, name, enabled, revision, created_at, updated_at)
          VALUES ('logical-1', 'logical/chat', 1, 1, 1, 1)`,
 		`INSERT INTO api_keys(id, name, public_id, priority, status, revision, created_at, updated_at)
@@ -165,6 +169,112 @@ func TestRepositoryRejectsInvalidPricingInputs(t *testing.T) {
 	for _, input := range tests {
 		if _, err := fixture.repository.CreatePlan(fixture.ctx, input); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("input=%+v err=%v", input, err)
+		}
+	}
+}
+
+func TestRepositoryGeneratesIdempotentImmutableInvoices(t *testing.T) {
+	fixture := newBillingFixture(t)
+	plan, err := fixture.repository.CreatePlan(fixture.ctx, CreatePlanInput{
+		Name: "Invoice Plan", Currency: "CNY",
+		Version: VersionInput{DefaultInputRate: 1_000_000, DefaultOutputRate: 2_000_000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignment, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", "", plan.Versions[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pricedAt := fixture.now.UnixMilli() - 1_000
+	seedInvoiceLedger(t, fixture.database.DB(), plan.Versions[0].ID, assignment.ID, pricedAt)
+
+	input := GenerateInvoiceInput{
+		APIKeyID: "key-1", Currency: "CNY",
+		PeriodStart: fixture.now.Add(-time.Hour).UnixMilli(), PeriodEnd: fixture.now.UnixMilli(),
+	}
+	invoice, err := fixture.repository.GenerateInvoice(fixture.ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if invoice.Status != InvoiceStatusFinalized || invoice.RequestCount != 1 ||
+		invoice.InputTokens != 10 || invoice.OutputTokens != 2 || invoice.TotalAmount != 14 ||
+		len(invoice.Lines) != 1 || invoice.Lines[0].PricingPlanVersion != 1 || invoice.Lines[0].RequestCount != 1 {
+		t.Fatalf("invoice=%+v", invoice)
+	}
+	repeated, err := fixture.repository.GenerateInvoice(fixture.ctx, input)
+	if err != nil || repeated.ID != invoice.ID {
+		t.Fatalf("repeated invoice=%+v err=%v", repeated, err)
+	}
+	var auditCount int
+	if err := fixture.database.DB().QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE event_type = 'invoice.generate'`).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("invoice audit count=%d err=%v", auditCount, err)
+	}
+	if _, err := fixture.database.DB().Exec(`UPDATE invoices SET total_amount = 99 WHERE id = ?`, invoice.ID); err == nil {
+		t.Fatal("finalized invoice was updated")
+	}
+	if _, err := fixture.database.DB().Exec(`DELETE FROM invoice_items WHERE invoice_id = ?`, invoice.ID); err == nil {
+		t.Fatal("invoice item was deleted")
+	}
+
+	overlap, err := fixture.repository.GenerateInvoice(fixture.ctx, GenerateInvoiceInput{
+		APIKeyID: "key-1", Currency: "CNY",
+		PeriodStart: fixture.now.Add(-2 * time.Hour).UnixMilli(), PeriodEnd: fixture.now.UnixMilli(),
+	})
+	if err != nil || overlap.RequestCount != 0 || overlap.TotalAmount != 0 {
+		t.Fatalf("overlap invoice=%+v err=%v", overlap, err)
+	}
+	listed, err := fixture.repository.ListInvoices(context.Background())
+	if err != nil || len(listed) != 2 || listed[0].Lines != nil {
+		t.Fatalf("listed invoices=%+v err=%v", listed, err)
+	}
+}
+
+func TestRepositoryRejectsInvalidInvoiceInputs(t *testing.T) {
+	fixture := newBillingFixture(t)
+	now := fixture.now.UnixMilli()
+	inputs := []GenerateInvoiceInput{
+		{},
+		{APIKeyID: "missing", Currency: "cny", PeriodStart: now - 1, PeriodEnd: now},
+		{APIKeyID: "key-1", Currency: "CNY", PeriodStart: now, PeriodEnd: now},
+		{APIKeyID: "key-1", Currency: "CNY", PeriodStart: now - 1, PeriodEnd: now + 1},
+		{APIKeyID: "key-1", Currency: "CNY", PeriodStart: now - maximumInvoicePeriod - 1, PeriodEnd: now},
+	}
+	for _, input := range inputs {
+		if _, err := fixture.repository.GenerateInvoice(fixture.ctx, input); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("input=%+v err=%v", input, err)
+		}
+	}
+}
+
+func seedInvoiceLedger(t *testing.T, database *sql.DB, versionID, assignmentID string, pricedAt int64) {
+	t.Helper()
+	statements := []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO logical_requests(
+            id, api_key_id, api_key_revision, protocol, endpoint, logical_model_id,
+            priority, status, accepted_at, queued_at, completed_at, http_status,
+            attempt_count, input_tokens, output_tokens, total_tokens,
+            usage_source, usage_accuracy, finalization_digest
+         ) VALUES ('request-invoice-1', 'key-1', 1, 'openai', 'chat_completions', 'logical-1',
+            3, 'succeeded', ?, ?, ?, 200, 0, 10, 2, 12, 'upstream', 'exact', zeroblob(32))`, []any{pricedAt, pricedAt, pricedAt}},
+		{`INSERT INTO usage_records(
+            request_id, api_key_id, logical_model_id, backend_id, physical_model_id,
+            input_tokens, output_tokens, total_tokens, source, accuracy, recorded_at
+         ) VALUES ('request-invoice-1', 'key-1', 'logical-1', 'backend-1', 'physical-1',
+            10, 2, 12, 'upstream', 'exact', ?)`, []any{pricedAt}},
+		{`INSERT INTO billing_ledger(
+            request_id, api_key_id, logical_model_id, pricing_version_id, price_assignment_id,
+            currency, usage_accuracy, input_tokens, output_tokens, total_tokens,
+            input_rate, output_rate, input_amount, output_amount, total_amount, priced_at
+         ) VALUES ('request-invoice-1', 'key-1', 'logical-1', ?, ?, 'CNY', 'exact',
+            10, 2, 12, 1000000, 2000000, 10, 4, 14, ?)`, []any{versionID, assignmentID, pricedAt}},
+	}
+	for _, statement := range statements {
+		if _, err := database.Exec(statement.query, statement.args...); err != nil {
+			t.Fatalf("seed invoice ledger: %v", err)
 		}
 	}
 }

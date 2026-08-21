@@ -1,6 +1,6 @@
 # TokenManager 定价与账单契约
 
-状态：阶段 7 数据、实时结算与 Owner 管理 API；Web、额度、账单和调整仍为规划
+状态：阶段 7 数据、实时结算与 Owner 管理 API；内部账单/CSV 本切片实现中，Web、额度和调整仍为规划
 
 日期：2026-08-21
 
@@ -47,10 +47,12 @@ amount_microunits = floor((tokens * rate_microunits_per_million + 500,000) / 1,0
 
 ## 4. 账单
 
-账单按 API Key、币种和 UTC 半开账期从未归属账单的 ledger 与 adjustment 生成。以下规则先冻结，实现在后续切片：
+账单按 API Key、币种和 UTC 半开账期从未归属账单的 ledger 生成：
 
 - 相同 Key/币种/账期重复生成必须返回同一账单，不重复吸收 ledger。
-- draft 可重新计算；finalized 的金额和明细不可编辑，只能追加 adjustment 或作废。
+- V1 只允许为已经结束且不超过 366 天的账期生成账单，并在单个事务中建立 draft、吸收尚未归属任何账单且 `priced_at` 位于账期内的 ledger、核对汇总，然后立即 finalized；API 不暴露可编辑 draft。
+- finalized 的金额和明细不可更新或删除。退款、补差、人工 adjustment 和作废仍为规划，不能直接改写账单。
+- 空账期允许生成金额为 0 的幂等账单，用于明确证明该 Key/币种/账期没有已定价用量。
 - Web 与 CSV 都显示币种、microunits 换算后的十进制定点金额、费率版本、输入/输出 Token 和金额。
 - 不同币种不得合并为一张账单；V1 不提供支付、税务发票、汇率、催收或 PDF。
 
@@ -71,6 +73,10 @@ GET  /api/admin/v1/pricing-plans/{id}
 POST /api/admin/v1/pricing-plans/{id}/versions
 GET  /api/admin/v1/pricing-assignments
 POST /api/admin/v1/api-keys/{id}/pricing
+GET  /api/admin/v1/invoices
+POST /api/admin/v1/invoices
+GET  /api/admin/v1/invoices/{id}
+GET  /api/admin/v1/invoices/{id}/csv
 ```
 
 - 创建 plan 时同时创建 version 1；后续调价要求 plan `revision` CAS 并追加 version，不能修改已有 version。
@@ -79,3 +85,4 @@ POST /api/admin/v1/api-keys/{id}/pricing
 - 绑定/解绑采用服务端当前 UTC 时间；若同一毫秒内连续变更，下一边界单调推进至少 1 ms。
 - GET 只要求 Owner session；POST 同时要求 same-origin、Cookie-CSRF 和显式 Owner。所有成功写入与 `pricing_plan.create`、`pricing_plan.version`、`pricing_assignment.set` audit 位于同一事务。
 - 普通响应设置 `Cache-Control: no-store`，只返回内部资源 id、管理员名称、Key 安全 prefix、币种、整数费率/金额和时间，不返回任何完整凭据。
+- 生成账单请求包含 `api_key_id`、`currency`、`period_start` 和 `period_end`（UTC Unix 毫秒）。列表返回汇总，详情和 CSV 按 LogicalModel、价格版本、费率与 usage 精确度聚合行项目；CSV 金额从 microunits 格式化为固定 6 位十进制定点字符串，不使用浮点数。

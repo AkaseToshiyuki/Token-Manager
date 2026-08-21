@@ -80,15 +80,15 @@
 
 - [~] 不可变价格版本、LogicalModel 覆盖费率、定点金额与 Owner 管理 API 已完成；Web 规划
 - [~] Key 时段绑定、CAS 管理 API 与 accepted-at 实际结算已完成；额度预占规划
-- [~] usage 同事务 append-only ledger 已完成；adjustment 和幂等账单规划
-- [ ] Web/CSV 账单和对账
+- [~] usage 同事务 append-only ledger 与幂等 finalized 内部账单已完成；adjustment/作废规划
+- [~] Owner 账单管理 API 与 CSV 对账已完成；计费 Web 规划
 - [ ] SMTP、incident、outbox、退避、去重和恢复
 
 ## 阶段 8：部署与发布
 
-- [ ] install.sh 端口/目录选择
-- [ ] systemd 自动启动和手工 start/stop/status
-- [ ] 专用用户、权限、主密钥和 setup token 生命周期
+- [x] install.sh 端口/目录选择
+- [x] systemd 自动启动和手工 start/stop/status
+- [x] 专用用户、权限、主密钥和 setup token 生命周期
 - [ ] 备份、恢复和升级演练
 - [ ] llama.cpp/vLLM 兼容、负载、故障和安全验收
 - [ ] V1 发布说明
