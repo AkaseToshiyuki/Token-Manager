@@ -17,6 +17,7 @@ import (
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/admin"
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
+	"github.com/AkaseToshiyuki/TokenManager/internal/backendservice"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/config"
 	"github.com/AkaseToshiyuki/TokenManager/internal/security/masterkey"
@@ -29,11 +30,13 @@ const readinessTimeout = time.Second
 
 // App owns the database and all enabled HTTP listeners.
 type App struct {
-	config  config.Config
-	logger  *slog.Logger
-	store   *store.Store
-	auth    *auth.Service
-	catalog *catalog.Repository
+	config           config.Config
+	logger           *slog.Logger
+	store            *store.Store
+	auth             *auth.Service
+	catalog          *catalog.Repository
+	healthMonitor    *backendservice.Monitor
+	discoveryMonitor *backendservice.DiscoveryMonitor
 
 	listeners []*server.Listener
 	serveErr  chan error
@@ -87,6 +90,40 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if catalogErr != nil {
 		return nil, errors.Join(fmt.Errorf("initialize Backend catalog: %w", catalogErr), database.Close())
 	}
+	allowedPrefixes, err := cfg.AdditionalAllowedPrefixes()
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize upstream policy: %w", err), database.Close())
+	}
+	coordinator := backendservice.ProcessCoordinator()
+	prober, err := backendservice.NewProber(backendservice.Options{
+		AdditionalAllowedCIDRs: allowedPrefixes,
+		Coordinator:            coordinator,
+	})
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize Backend prober: %w", err), database.Close())
+	}
+	healthService, err := backendservice.NewActiveHealthService(
+		catalogRepository, prober, backendservice.ActiveHealthOptions{},
+	)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize Backend health service: %w", err), database.Close())
+	}
+	discoveryService, err := backendservice.NewActiveDiscoveryService(catalogRepository, prober)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize Backend discovery service: %w", err), database.Close())
+	}
+	healthMonitor, err := backendservice.NewMonitor(
+		catalogRepository, healthService, backendservice.MonitorOptions{},
+	)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize Backend health monitor: %w", err), database.Close())
+	}
+	discoveryMonitor, err := backendservice.NewDiscoveryMonitor(
+		catalogRepository, discoveryService, backendservice.DiscoveryMonitorOptions{},
+	)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize Backend discovery monitor: %w", err), database.Close())
+	}
 	authService, err := newAuthService(ctx, cfg, database)
 	if err != nil {
 		return nil, errors.Join(err, database.Close())
@@ -102,12 +139,14 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	}
 
 	application := &App{
-		config:   cfg,
-		logger:   logger,
-		store:    database,
-		auth:     authService,
-		catalog:  catalogRepository,
-		serveErr: make(chan error, 1),
+		config:           cfg,
+		logger:           logger,
+		store:            database,
+		auth:             authService,
+		catalog:          catalogRepository,
+		healthMonitor:    healthMonitor,
+		discoveryMonitor: discoveryMonitor,
+		serveErr:         make(chan error, 1),
 	}
 	if err := application.buildListeners(); err != nil {
 		return nil, errors.Join(err, database.Close())
@@ -279,16 +318,34 @@ func ResetOwnerPassword(ctx context.Context, cfg config.Config, username, passwo
 func (a *App) Start(ctx context.Context) error {
 	a.lifecycleMu.Lock()
 	defer a.lifecycleMu.Unlock()
+	if ctx == nil {
+		return errors.New("application start context is required")
+	}
 	if a.started {
 		return errors.New("application already started")
 	}
 	if a.stopped {
 		return errors.New("application already stopped")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	monitorContext := context.Background()
+	if err := a.healthMonitor.Start(monitorContext); err != nil {
+		a.stopped = true
+		return fmt.Errorf("start Backend health monitor: %w", err)
+	}
+	if err := a.discoveryMonitor.Start(monitorContext); err != nil {
+		a.healthMonitor.Stop()
+		a.stopped = true
+		return fmt.Errorf("start Backend discovery monitor: %w", err)
+	}
 
 	started := make([]*server.Listener, 0, len(a.listeners))
 	for _, listener := range a.listeners {
 		if err := listener.Start(ctx); err != nil {
+			a.discoveryMonitor.Stop()
+			a.healthMonitor.Stop()
 			a.stopped = true
 			var rollbackErrors []error
 			for _, active := range started {
@@ -351,6 +408,8 @@ func (a *App) Shutdown(ctx context.Context) error {
 	a.lifecycleMu.Unlock()
 
 	var shutdownErrors []error
+	a.discoveryMonitor.Stop()
+	a.healthMonitor.Stop()
 	if started {
 		results := make(chan error, len(a.listeners))
 		for _, listener := range a.listeners {
@@ -382,6 +441,8 @@ func (a *App) Close() error {
 	a.lifecycleMu.Lock()
 	a.stopped = true
 	a.lifecycleMu.Unlock()
+	a.discoveryMonitor.Stop()
+	a.healthMonitor.Stop()
 	var closeErrors []error
 	for _, listener := range a.listeners {
 		closeErrors = append(closeErrors, listener.Close())

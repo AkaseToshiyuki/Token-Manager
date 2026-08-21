@@ -27,6 +27,16 @@ func TestAppStartsThreeListenersAndServesProbes(t *testing.T) {
 	if err := application.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	select {
+	case <-application.healthMonitor.Done():
+		t.Fatal("health monitor stopped during startup")
+	default:
+	}
+	select {
+	case <-application.discoveryMonitor.Done():
+		t.Fatal("discovery monitor stopped during startup")
+	default:
+	}
 
 	addresses := application.Addresses()
 	if len(addresses) != 3 {
@@ -57,6 +67,16 @@ func TestAppStartsThreeListenersAndServesProbes(t *testing.T) {
 	defer cancel()
 	if err := application.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
+	}
+	select {
+	case <-application.healthMonitor.Done():
+	default:
+		t.Fatal("Shutdown returned before health monitor stopped")
+	}
+	select {
+	case <-application.discoveryMonitor.Done():
+	default:
+		t.Fatal("Shutdown returned before discovery monitor stopped")
 	}
 }
 
@@ -92,8 +112,8 @@ func TestAppInitializesDefaultMasterKeyAndCatalog(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	defer application.Close()
-	if application.catalog == nil {
-		t.Fatal("New did not retain a Backend catalog repository")
+	if application.catalog == nil || application.healthMonitor == nil || application.discoveryMonitor == nil {
+		t.Fatal("New did not retain Backend catalog and monitor services")
 	}
 	path := filepath.Join(filepath.Dir(application.store.Path()), "master-key")
 	contents, err := os.ReadFile(path)
@@ -116,6 +136,32 @@ func TestAppInitializesDefaultMasterKeyAndCatalog(t *testing.T) {
 	}
 	if len(keyID) != 32 {
 		t.Fatalf("master key id length = %d, want 32", len(keyID))
+	}
+}
+
+func TestAppMonitorStartupFailureKeepsReadinessFalseAndBindsNoListeners(t *testing.T) {
+	cfg := testConfig(t)
+	application, err := New(context.Background(), cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer application.Close()
+	if err := application.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err = application.Start(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "start Backend health monitor") {
+		t.Fatalf("Start error = %v, want monitor startup failure", err)
+	}
+	if application.Ready() {
+		t.Fatal("application became ready after monitor startup failure")
+	}
+	for name, address := range application.Addresses() {
+		connection, dialErr := net.DialTimeout("tcp", address, 25*time.Millisecond)
+		if dialErr == nil {
+			connection.Close()
+			t.Fatalf("listener %s remained bound at %s", name, address)
+		}
 	}
 }
 
