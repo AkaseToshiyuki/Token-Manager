@@ -69,6 +69,7 @@ make dev
 - [实施路线](docs/IMPLEMENTATION_PLAN.md)
 - [逻辑模型与 API Key 安全契约](docs/INFERENCE_ACCESS_CONTRACT.md)
 - [调度与容量租约契约](docs/SCHEDULER_CONTRACT.md)
+- [定价与账单契约](docs/BILLING_CONTRACT.md)
 
 ## 项目边界
 

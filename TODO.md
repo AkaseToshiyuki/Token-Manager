@@ -78,9 +78,9 @@
 
 ## 阶段 7：计费与告警
 
-- [ ] 版本化输入/输出 Token 定价
-- [ ] Key 价格绑定、额度预占与结算
-- [ ] append-only ledger、adjustment 和幂等账单
+- [~] 不可变价格版本、LogicalModel 覆盖费率与定点金额 schema 已完成；管理 API/Web 规划
+- [~] Key 时段绑定 schema 与 accepted-at 实际结算已完成；额度预占规划
+- [~] usage 同事务 append-only ledger 已完成；adjustment 和幂等账单规划
 - [ ] Web/CSV 账单和对账
 - [ ] SMTP、incident、outbox、退避、去重和恢复
 
