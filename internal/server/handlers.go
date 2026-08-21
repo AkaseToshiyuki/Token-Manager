@@ -33,24 +33,6 @@ func NewAdminHandler(readiness ReadinessCheck, frontend http.Handler, management
 	return mux
 }
 
-// NewOpenAIHandler exposes explicit stage-zero placeholders at the planned
-// OpenAI-compatible endpoints.
-func NewOpenAIHandler() http.Handler {
-	mux := http.NewServeMux()
-	notImplemented := func(response http.ResponseWriter, _ *http.Request) {
-		writeJSON(response, http.StatusNotImplemented, map[string]any{
-			"error": map[string]string{
-				"message": "OpenAI-compatible inference is not implemented in stage 0",
-				"type":    "not_implemented",
-				"code":    "not_implemented",
-			},
-		})
-	}
-	mux.HandleFunc("GET /v1/models", notImplemented)
-	mux.HandleFunc("POST /v1/chat/completions", notImplemented)
-	return mux
-}
-
 // NewAnthropicHandler exposes an explicit stage-zero placeholder at the
 // planned Claude Messages endpoint.
 func NewAnthropicHandler() http.Handler {

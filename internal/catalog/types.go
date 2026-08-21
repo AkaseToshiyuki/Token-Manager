@@ -310,6 +310,14 @@ type LogicalModel struct {
 	ArchivedAt  *int64
 }
 
+// RoutableLogicalModel is the minimal inference-safe projection. It omits the
+// internal target and Backend topology that must not cross the inference API.
+type RoutableLogicalModel struct {
+	ID        string
+	Name      string
+	CreatedAt int64
+}
+
 type RouteTarget struct {
 	PhysicalModelID string
 	BackendID       string

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/config"
 	"github.com/AkaseToshiyuki/TokenManager/internal/security/masterkey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/store"
@@ -48,7 +50,10 @@ func TestAppStartsThreeListenersAndServesProbes(t *testing.T) {
 	if response.Header.Get("X-Request-ID") == "" {
 		t.Fatal("ready response has no request ID")
 	}
-	assertHTTPStatus(t, "http://"+addresses["openai"]+"/v1/models", http.StatusNotImplemented)
+	response = assertHTTPStatus(t, "http://"+addresses["openai"]+"/v1/models", http.StatusUnauthorized)
+	if response.Header.Get("WWW-Authenticate") != "Bearer" {
+		t.Fatalf("models WWW-Authenticate = %q", response.Header.Get("WWW-Authenticate"))
+	}
 
 	request, err := http.NewRequest(http.MethodPost, "http://"+addresses["anthropic"]+"/v1/messages", nil)
 	if err != nil {
@@ -77,6 +82,90 @@ func TestAppStartsThreeListenersAndServesProbes(t *testing.T) {
 	case <-application.discoveryMonitor.Done():
 	default:
 		t.Fatal("Shutdown returned before discovery monitor stopped")
+	}
+}
+
+func TestOpenAIModelsListenerUsesAPIKeyACLAndLiveCatalog(t *testing.T) {
+	cfg := testConfig(t)
+	application, err := New(context.Background(), cfg, discardLogger())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer application.Close()
+
+	observedAt := time.Now().UTC().Add(-time.Second)
+	backend, err := application.catalog.CreateFromVerifiedProbe(context.Background(), catalog.CreateVerifiedBackendInput{
+		Name: "integration-vllm", BaseURL: "http://localhost:8800", ConfiguredProvider: catalog.ProviderAuto,
+		Credential: catalog.NoCredential(),
+		Probe: catalog.VerifiedProbeSnapshot{
+			ObservedAt: observedAt, EffectiveProvider: catalog.ProviderVLLM,
+			ProviderConfidence: catalog.ConfidenceHigh, HealthState: catalog.HealthHealthy,
+			LatencyMillis: 12, ReasonCode: catalog.ReasonProbeOK,
+			Models: catalog.ModelDiscoveryResult{Complete: true, Models: []catalog.DiscoveredModel{
+				{UpstreamModelID: "private-upstream-model", MetadataJSON: `{}`},
+			}},
+			ProviderEvidence: []catalog.ProviderEvidence{{
+				Provider: catalog.ProviderVLLM, Source: catalog.EvidenceSourceVersion,
+				Code: catalog.EvidenceCodeVLLMVersion, Confidence: catalog.ConfidenceHigh,
+				ObservedAt: observedAt, Summary: "vLLM version contract matched",
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create verified Backend: %v", err)
+	}
+	physical, err := application.catalog.ListModels(context.Background(), backend.ID)
+	if err != nil || len(physical) != 1 {
+		t.Fatalf("list PhysicalModels = %+v, %v", physical, err)
+	}
+	granted, err := application.catalog.CreateLogicalModel(context.Background(), catalog.CreateLogicalModelInput{
+		Name: "chat/granted", Enabled: true, Targets: []catalog.RouteTargetInput{{
+			PhysicalModelID: physical[0].ID, Enabled: true, Weight: 100, MaxConcurrency: 2,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create granted LogicalModel: %v", err)
+	}
+	if _, err := application.catalog.CreateLogicalModel(context.Background(), catalog.CreateLogicalModelInput{
+		Name: "chat/not-granted", Enabled: true, Targets: []catalog.RouteTargetInput{{
+			PhysicalModelID: physical[0].ID, Enabled: true, Weight: 100, MaxConcurrency: 2,
+		}},
+	}); err != nil {
+		t.Fatalf("create ungranted LogicalModel: %v", err)
+	}
+	issued, err := application.apiKeys.Create(context.Background(), apikey.CreateInput{
+		Name: "integration-client", Priority: 3, Scopes: []apikey.Scope{apikey.ScopeOpenAI},
+		ModelGrants: []string{granted.ID},
+	})
+	if err != nil {
+		t.Fatalf("create API Key: %v", err)
+	}
+	defer apikey.Clear(issued.Raw)
+	if err := application.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	request, err := http.NewRequest(http.MethodGet, "http://"+application.Addresses()["openai"]+"/v1/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+string(issued.Raw))
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("GET /v1/models: %v", err)
+	}
+	defer response.Body.Close()
+	contents, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(contents), `"id":"chat/granted"`) {
+		t.Fatalf("models response = %d %s", response.StatusCode, contents)
+	}
+	for _, forbidden := range []string{"chat/not-granted", "private-upstream-model", "integration-vllm", "localhost:8800", granted.ID} {
+		if strings.Contains(string(contents), forbidden) {
+			t.Fatalf("models response leaked %q: %s", forbidden, contents)
+		}
 	}
 }
 

@@ -6,7 +6,7 @@
 
 本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
 
-当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API 和包含 LogicalModel ACL 勾选器的 Web 管理页已实现；`GET /v1/models` 仍为规划。
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL 勾选器的 Web 管理页和 OpenAI `GET /v1/models` 已实现；生成代理仍为规划。
 
 ## 1. 本切片范围
 
@@ -242,7 +242,7 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 
 - 要求 active、未过期且具有 `openai` scope 的 API Key。
 - 只返回 grant 中 active/enabled 且至少有一个当前可用 RouteTarget 的 LogicalModel。
-- `id` 为 LogicalModel name，`object` 为 `model`，`owned_by` 固定为 `tokenmanager`；不暴露物理 model id、Backend 名称/地址或健康细节。
+- 顶层 `object` 固定为 `list`；每项的 `id` 为 LogicalModel name、`object` 为 `model`、`created` 为 LogicalModel 创建时间的 Unix 秒、`owned_by` 固定为 `tokenmanager`。不暴露逻辑模型内部 id、物理 model id、Backend 名称/地址或健康细节。
 - 无 grant 或目标不可用返回 200 与空 `data`，防止越权模型枚举。
 - 排序按 LogicalModel name 的 byte 升序，响应 `Cache-Control: no-store`。
 

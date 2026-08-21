@@ -192,7 +192,7 @@ func (a *App) buildListeners() error {
 		handler http.Handler
 	}{
 		{"admin", a.config.Listeners.Admin, server.NewAdminHandler(readiness, webui.Handler(), adminAPI)},
-		{"openai", a.config.Listeners.OpenAI, server.NewOpenAIHandler()},
+		{"openai", a.config.Listeners.OpenAI, server.NewOpenAIHandler(a.apiKeys, a.catalog)},
 		{"anthropic", a.config.Listeners.Anthropic, server.NewAnthropicHandler()},
 	}
 	for _, definition := range definitions {
