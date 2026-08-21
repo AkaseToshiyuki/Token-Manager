@@ -198,7 +198,7 @@ func (prober *Prober) probe(
 		models[index] = catalog.DiscoveredModel{
 			UpstreamModelID: model.ID,
 			OwnedBy:         model.OwnedBy,
-			MetadataJSON:    "{}",
+			MetadataJSON:    safeModelMetadata(selection.Effective, model),
 		}
 	}
 	return ProbeResult{

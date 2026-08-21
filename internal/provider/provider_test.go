@@ -543,6 +543,29 @@ func TestDiscoveryBoundaries(t *testing.T) {
 	assertErrorCode(t, err, CodeInvalidResponse)
 }
 
+func TestDiscoveryExtractsOnlyAllowlistedContextWindow(t *testing.T) {
+	t.Parallel()
+	discovery, err := parseModels([]byte(`{"data":[
+        {"id":"vllm","max_model_len":32768,"private":"ignored"},
+        {"id":"generic","context_length":8192},
+        {"id":"llama","meta":{"n_ctx_train":4096,"secret":"ignored"}},
+        {"id":"invalid","max_model_len":"huge","meta":{"n_ctx_train":0}}
+    ]}`))
+	if err != nil || len(discovery.Models) != 4 {
+		t.Fatalf("context metadata discovery = %+v, %v", discovery, err)
+	}
+	want := []int64{32768, 8192, 4096}
+	for index, expected := range want {
+		if discovery.Models[index].ContextWindowTokens == nil ||
+			*discovery.Models[index].ContextWindowTokens != expected {
+			t.Fatalf("model %d context = %+v, want %d", index, discovery.Models[index], expected)
+		}
+	}
+	if discovery.Models[3].ContextWindowTokens != nil {
+		t.Fatalf("invalid context metadata accepted: %+v", discovery.Models[3])
+	}
+}
+
 func TestDiscoveryRejectsOversizedBodyEvenIfClientViolatesInterface(t *testing.T) {
 	t.Parallel()
 	oversized := make([]byte, MaxModelsBodyBytes+1)

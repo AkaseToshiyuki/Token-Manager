@@ -109,8 +109,9 @@ type HealthObservation struct {
 // Model is the complete allowlisted projection of one upstream model item.
 // Unknown upstream fields are intentionally absent.
 type Model struct {
-	ID      string
-	OwnedBy string
+	ID                  string
+	OwnedBy             string
+	ContextWindowTokens *int64
 }
 
 type Discovery struct {

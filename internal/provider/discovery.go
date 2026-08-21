@@ -51,9 +51,31 @@ func parseModels(document []byte) (Discovery, error) {
 				return Discovery{}, newError(CodeInvalidResponse)
 			}
 		}
-		models = append(models, Model{ID: id, OwnedBy: ownedBy})
+		models = append(models, Model{
+			ID: id, OwnedBy: ownedBy, ContextWindowTokens: modelContextWindow(item),
+		})
 	}
 	return Discovery{Complete: true, Models: models}, nil
+}
+
+func modelContextWindow(item map[string]json.RawMessage) *int64 {
+	for _, field := range []string{"max_model_len", "context_length"} {
+		if value, ok := positiveBoundedInteger(item[field], (1<<31)-1); ok && value > 0 {
+			return &value
+		}
+	}
+	metadataDocument, exists := item["meta"]
+	if !exists || firstNonSpace(metadataDocument) != '{' {
+		return nil
+	}
+	var metadata map[string]json.RawMessage
+	if json.Unmarshal(metadataDocument, &metadata) != nil || metadata == nil {
+		return nil
+	}
+	if value, ok := positiveBoundedInteger(metadata["n_ctx_train"], (1<<31)-1); ok && value > 0 {
+		return &value
+	}
+	return nil
 }
 
 func firstNonSpace(document []byte) byte {

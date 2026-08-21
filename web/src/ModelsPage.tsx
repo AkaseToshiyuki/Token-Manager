@@ -30,6 +30,23 @@ type PhysicalOption = { backend: BackendResource; model: PhysicalModelResource }
 type TargetDraft = { selected: boolean; enabled: boolean; weight: string; maxConcurrency: string };
 type TargetDrafts = Record<string, TargetDraft>;
 
+function capabilitySummary(model: PhysicalModelResource): string {
+  const chat = model.metadata.capabilities.chat_completions?.state;
+  const streaming = model.metadata.capabilities.streaming?.state;
+  const parts = [
+    chat === 'supported' ? 'Chat 已识别' : chat === 'unsupported' ? 'Chat 不支持' : 'Chat 待确认',
+    streaming === 'supported'
+      ? '流式已识别'
+      : streaming === 'unsupported'
+        ? '流式不支持'
+        : '流式待确认',
+  ];
+  if (model.metadata.context_window_tokens) {
+    parts.push(`${model.metadata.context_window_tokens.value.toLocaleString()} context`);
+  }
+  return parts.join(' · ');
+}
+
 function targetDrafts(
   options: PhysicalOption[],
   editing: LogicalModelResource | null,
@@ -260,6 +277,9 @@ function ModelEditor({
                         <small>
                           {backend.name} ·{' '}
                           {model.availability === 'available' ? '可用' : '当前不可用'}
+                        </small>
+                        <small className="target-row__capabilities">
+                          {capabilitySummary(model)}
                         </small>
                       </span>
                     </label>

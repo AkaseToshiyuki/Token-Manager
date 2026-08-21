@@ -4068,6 +4068,11 @@ select:focus-visible {
   font-size: 8px;
 }
 
+.target-row__select .target-row__capabilities {
+  color: #4d6756;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 .model-target-empty {
   display: flex;
   align-items: center;

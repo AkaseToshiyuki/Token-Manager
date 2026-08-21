@@ -54,6 +54,28 @@ function physical(id = 'physical-1', upstreamModelID = 'Qwen2.5-7B-Instruct') {
     first_seen_at: now,
     last_seen_at: now,
     unavailable_since: null,
+    metadata: {
+      capabilities: {
+        openai_models: { state: 'supported', source: 'models_endpoint', confidence: 'high' },
+        chat_completions: {
+          state: 'supported',
+          source: 'provider_contract',
+          confidence: 'medium',
+        },
+        streaming: {
+          state: 'supported',
+          source: 'provider_contract',
+          confidence: 'medium',
+        },
+        tool_calling: { state: 'unknown', source: 'not_observed', confidence: 'low' },
+        vision: { state: 'unknown', source: 'not_observed', confidence: 'low' },
+      },
+      context_window_tokens: {
+        value: 32768,
+        source: 'models_endpoint',
+        confidence: 'high',
+      },
+    },
   };
 }
 
@@ -122,6 +144,8 @@ describe('logical model management page', () => {
 
     expect(await screen.findByRole('heading', { name: 'chat/default' })).toBeTruthy();
     expect(screen.getByText('Qwen2.5-7B-Instruct')).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole('button', { name: '创建逻辑模型' }));
+    expect(screen.getAllByText('Chat 已识别 · 流式已识别 · 32,768 context')).toHaveLength(2);
     expect(screen.getByText('2', { selector: '.model-summary strong' })).toBeTruthy();
     expect(document.body.textContent).not.toContain('private-inference.internal');
     expect(document.body.textContent).not.toContain('bearer');

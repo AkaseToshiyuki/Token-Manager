@@ -105,6 +105,30 @@ export interface PhysicalModelResource {
   first_seen_at: number;
   last_seen_at: number;
   unavailable_since: number | null;
+  metadata: PhysicalModelMetadata;
+}
+
+export type CapabilityState = 'supported' | 'unsupported' | 'unknown';
+export type CapabilityConfidence = 'high' | 'medium' | 'low';
+
+export interface CapabilityEvidence {
+  state: CapabilityState;
+  source: 'models_endpoint' | 'provider_contract' | 'not_observed';
+  confidence: CapabilityConfidence;
+}
+
+export interface PhysicalModelMetadata {
+  capabilities: Partial<
+    Record<
+      'openai_models' | 'chat_completions' | 'streaming' | 'tool_calling' | 'vision',
+      CapabilityEvidence
+    >
+  >;
+  context_window_tokens?: {
+    value: number;
+    source: 'models_endpoint';
+    confidence: CapabilityConfidence;
+  };
 }
 
 export interface LogicalModelTarget {
@@ -605,7 +629,46 @@ function parsePhysicalModel(body: unknown): PhysicalModelResource {
   ) {
     return invalidBackendResponse();
   }
-  return body as unknown as PhysicalModelResource;
+  const metadata: PhysicalModelMetadata = { capabilities: {} };
+  if (body.metadata !== undefined) {
+    if (!isRecord(body.metadata)) return invalidBackendResponse();
+    if (body.metadata.capabilities !== undefined) {
+      if (!isRecord(body.metadata.capabilities)) return invalidBackendResponse();
+      for (const [name, evidence] of Object.entries(body.metadata.capabilities)) {
+        if (
+          !['openai_models', 'chat_completions', 'streaming', 'tool_calling', 'vision'].includes(
+            name,
+          ) ||
+          !isRecord(evidence) ||
+          !['supported', 'unsupported', 'unknown'].includes(String(evidence.state)) ||
+          !['models_endpoint', 'provider_contract', 'not_observed'].includes(
+            String(evidence.source),
+          ) ||
+          !['high', 'medium', 'low'].includes(String(evidence.confidence))
+        ) {
+          return invalidBackendResponse();
+        }
+        metadata.capabilities[name as keyof PhysicalModelMetadata['capabilities']] =
+          evidence as unknown as CapabilityEvidence;
+      }
+    }
+    if (body.metadata.context_window_tokens !== undefined) {
+      const contextWindow = body.metadata.context_window_tokens;
+      if (
+        !isRecord(contextWindow) ||
+        !Number.isSafeInteger(contextWindow.value) ||
+        (contextWindow.value as number) < 1 ||
+        contextWindow.source !== 'models_endpoint' ||
+        !['high', 'medium', 'low'].includes(String(contextWindow.confidence))
+      ) {
+        return invalidBackendResponse();
+      }
+      metadata.context_window_tokens = contextWindow as unknown as NonNullable<
+        PhysicalModelMetadata['context_window_tokens']
+      >;
+    }
+  }
+  return { ...(body as unknown as PhysicalModelResource), metadata };
 }
 
 function invalidLogicalModelResponse(): never {

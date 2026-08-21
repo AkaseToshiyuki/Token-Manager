@@ -1,6 +1,6 @@
 # TokenManager 后端目录与安全探测契约
 
-状态：阶段 2 实现基线
+状态：阶段 2 后端目录、探测、健康状态机与安全模型能力元数据已实现；手工能力覆盖和引擎压力端点采集仍为规划
 
 日期：2026-08-16
 
@@ -368,7 +368,18 @@ llama.cpp 的 503 loading、传输/TLS/timeout、5xx 和无效必需结构为 ha
 
 不支持的可选 `/slots`、`/load` 或 `/metrics` 不影响本切片健康结论。
 
-### 7.4 `/v1/models` 最小结构
+### 7.4 模型能力元数据
+
+每次完整 `/v1/models` 发现都会为物理模型生成一份有界、allowlist 的 `metadata`，普通管理响应可以读取，推理响应不会暴露。当前自动识别范围为：
+
+- `openai_models`：完整解析 OpenAI-compatible 模型列表后标记为 `supported`；
+- `chat_completions` 与 `streaming`：仅对已识别为 llama.cpp 或 vLLM 的服务按 provider contract 标记为 `supported/medium`，通用 OpenAI-compatible 服务保持 `unknown`；
+- `tool_calling` 与 `vision`：没有受控模型级证据时必须保持 `unknown`，禁止根据模型名称猜测；
+- `context_window_tokens`：只接受 `/v1/models` 中 allowlist 的正整数 `max_model_len`、`context_length` 或 `meta.n_ctx_train`，范围为 1–2,147,483,647；不存在或格式无效时省略。
+
+每项能力保存 `state`、`source` 和 `confidence`。元数据不得复制未知上游字段、响应正文、URL 或凭据；同一份完整发现快照原子更新模型可用性和能力元数据。手工覆盖、合成推理探测以及基于 capability 的路由仍为规划。
+
+### 7.5 `/v1/models` 最小结构
 
 发现成功必须满足：
 

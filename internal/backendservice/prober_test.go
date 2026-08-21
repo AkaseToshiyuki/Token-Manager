@@ -179,8 +179,8 @@ func TestProbeAutoVLLMProducesVerifiedSnapshot(t *testing.T) {
 		t.Fatalf("provider evidence = %+v, want %+v", result.Snapshot.ProviderEvidence, wantEvidence)
 	}
 	wantModels := []catalog.DiscoveredModel{
-		{UpstreamModelID: "model-a", OwnedBy: "team", MetadataJSON: "{}"},
-		{UpstreamModelID: "model-b", MetadataJSON: "{}"},
+		{UpstreamModelID: "model-a", OwnedBy: "team", MetadataJSON: safeModelMetadata(provider.KindVLLM, provider.Model{ID: "model-a", OwnedBy: "team"})},
+		{UpstreamModelID: "model-b", MetadataJSON: safeModelMetadata(provider.KindVLLM, provider.Model{ID: "model-b"})},
 	}
 	if fmt.Sprint(result.Snapshot.Models.Models) != fmt.Sprint(wantModels) || !result.Snapshot.Models.Complete {
 		t.Fatalf("models = %+v, want %+v", result.Snapshot.Models, wantModels)
