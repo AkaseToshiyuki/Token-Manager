@@ -72,7 +72,7 @@
 
 - [ ] POST /v1/messages JSON/SSE
 - [x] x-api-key、anthropic-version 与统一 principal 门禁
-- [ ] 内容块、工具、stop reason 和 usage 映射
+- [~] 纯文本请求翻译已完成；响应、内容块、工具、stop reason 和 usage 映射待接线
 - [ ] Claude SDK contract tests
 
 ## 阶段 7：计费与告警
