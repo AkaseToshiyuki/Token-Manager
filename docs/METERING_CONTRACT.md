@@ -1,6 +1,6 @@
 # TokenManager 请求计量契约
 
-状态：阶段 5 实时代理计量；聚合、管理查询、限额和计费接线仍为规划
+状态：阶段 5 实时代理计量与管理查询；预计算聚合、Web、限额和计费接线仍为规划
 
 日期：2026-08-21
 
@@ -57,6 +57,26 @@ output_tps_milli = round_half_up(output_tokens * 1_000_000_000 / generation_dura
 
 ## 6. 当前与规划
 
-当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态、不可删除约束，以及 OpenAI/Claude JSON/SSE 代理的 request、attempt、终态、可信 usage 和时间精确度接线。计量创建失败时请求在进入上游前失败关闭；终态持久化失败会生成脱敏服务日志，恢复/outbox 仍为规划。
+当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态、不可删除约束，OpenAI/Claude JSON/SSE 代理的 request、attempt、终态、可信 usage 和时间精确度接线，以及 Owner 管理统计查询。计量创建失败时请求在进入上游前失败关闭；终态持久化失败会生成脱敏服务日志，恢复/outbox 仍为规划。
 
-以下仍为规划：崩溃恢复、终态 outbox、1m/1h/1d rollup、管理 API/Web 图表、CSV、per-Key 限额、版本价格、ledger、账单与告警。
+以下仍为规划：崩溃恢复、终态 outbox、1m/1h/1d 预计算 rollup、Web 图表、CSV、per-Key 限额、版本价格、ledger、账单与告警。
+
+## 7. 管理统计查询
+
+Owner 管理面使用只读端点：
+
+```text
+GET /api/admin/v1/usage?from=<unix-ms>&to=<unix-ms>&bucket=minute|hour|day
+    [&api_key_id=<id>][&logical_model_id=<id>][&backend_id=<id>]
+```
+
+- 时间区间固定为 UTC 半开区间 `[from, to)`；`from` 必须小于 `to`，时间不能早于 Unix epoch 或晚于查询时刻之后 5 分钟。
+- `minute`、`hour`、`day` 分别为 60,000、3,600,000、86,400,000 毫秒的 epoch-aligned 桶，单次查询最多返回 1,000 个桶。响应补齐区间内的空桶。
+- 筛选 id 必须是已有内部资源 id；不存在返回 404，不能把任意调用方字符串带入统计标签。
+- summary、时间序列、Key 和 LogicalModel 维度以 logical request 计数；Backend 维度以实际 backend attempt 计数。一次未来的首 Token 前改投仍只在 summary 计为一个请求，但在各后端分别形成 attempt。
+- Token 只汇总 usage record；`metered_requests` 单独表示有可信 Token 数据的请求数，不能用 Token 为 0 判断是否已计量。响应分别提供 exact 与 estimated Token，正式账单只允许消费策略明确接受的精确度。
+- 平均 queue、TTFT 和 output TPS 只对存在该观测值的记录计算并返回可空值；不以 0 填充缺失观测。
+- 返回当前资源显示名与内部 id，不返回 API Key raw/public id/digest、Prompt、响应、上游 URL、物理 model id 或 Backend 凭据。
+- 端点只接受有效 Owner 管理会话，不接受推理 API Key；响应设置 `Cache-Control: no-store`。
+
+首个实现直接从不可变原始记录聚合，适合单实例 V1；预计算 rollup、CSV 和保留策略仍为规划。

@@ -206,6 +206,7 @@ func (a *App) buildListeners() error {
 		Backends:         a.backendManagement,
 		APIKeys:          a.apiKeys,
 		Catalog:          a.catalog,
+		Metering:         a.metering,
 	})
 	definitions := []struct {
 		name    string

@@ -18,6 +18,7 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
 	"github.com/AkaseToshiyuki/TokenManager/internal/backendservice"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 )
 
@@ -34,13 +35,14 @@ type Options struct {
 	Backends         *backendservice.ManagementService
 	APIKeys          *apikey.Repository
 	Catalog          *catalog.Repository
+	Metering         *metering.Repository
 }
 
 // NewHandler returns the stage-one management API.
 func NewHandler(service *auth.Service, options Options) http.Handler {
 	handler := &handler{
 		auth: service, options: options, backends: options.Backends,
-		apiKeys: options.APIKeys, catalog: options.Catalog,
+		apiKeys: options.APIKeys, catalog: options.Catalog, metering: options.Metering,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/admin/v1/setup/status", handler.setupStatus)
@@ -56,6 +58,9 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	}
 	if options.Catalog != nil {
 		handler.registerLogicalModelRoutes(mux)
+	}
+	if options.Metering != nil {
+		handler.registerUsageRoutes(mux)
 	}
 	for _, path := range []string{
 		"/api/admin/v1/setup/status", "/api/admin/v1/setup/admin",
@@ -79,6 +84,7 @@ type handler struct {
 	backends *backendservice.ManagementService
 	apiKeys  *apikey.Repository
 	catalog  *catalog.Repository
+	metering *metering.Repository
 }
 
 type authResponse struct {
