@@ -1,0 +1,253 @@
+package inference
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"mime"
+	"net/http"
+	"strings"
+)
+
+const (
+	maximumChatRequestBytes = 1 << 20
+	maximumMessages         = 1024
+	maximumMessageNameBytes = 64
+	maximumStopSequences    = 4
+	maximumStopBytes        = 1024
+	maximumUserBytes        = 256
+	maximumOutputTokens     = 1_000_000
+	defaultEstimatedOutput  = 512
+	maximumEstimatedOutput  = 4096
+)
+
+var errInvalidChatRequest = errors.New("invalid chat request")
+
+type chatRequest struct {
+	Model               string          `json:"model"`
+	Messages            []chatMessage   `json:"messages"`
+	Stream              bool            `json:"stream,omitempty"`
+	Temperature         *float64        `json:"temperature,omitempty"`
+	TopP                *float64        `json:"top_p,omitempty"`
+	MaxTokens           *int            `json:"max_tokens,omitempty"`
+	MaxCompletionTokens *int            `json:"max_completion_tokens,omitempty"`
+	Stop                json.RawMessage `json:"stop,omitempty"`
+	N                   *int            `json:"n,omitempty"`
+	PresencePenalty     *float64        `json:"presence_penalty,omitempty"`
+	FrequencyPenalty    *float64        `json:"frequency_penalty,omitempty"`
+	Seed                *int64          `json:"seed,omitempty"`
+	User                string          `json:"user,omitempty"`
+	StreamOptions       *streamOptions  `json:"stream_options,omitempty"`
+}
+
+type chatMessage struct {
+	Role    string  `json:"role"`
+	Content *string `json:"content"`
+	Name    *string `json:"name,omitempty"`
+}
+
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage,omitempty"`
+}
+
+func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error) {
+	if request == nil || request.Body == nil || request.URL.RawQuery != "" || request.Header.Get("Content-Encoding") != "" {
+		return chatRequest{}, nil, 0, errInvalidChatRequest
+	}
+	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		return chatRequest{}, nil, 0, errInvalidChatRequest
+	}
+	raw, err := io.ReadAll(io.LimitReader(request.Body, maximumChatRequestBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > maximumChatRequestBytes {
+		clear(raw)
+		return chatRequest{}, nil, 0, errInvalidChatRequest
+	}
+	if err := rejectDuplicateJSONKeys(raw); err != nil {
+		clear(raw)
+		return chatRequest{}, nil, 0, errInvalidChatRequest
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var parsed chatRequest
+	if err := decoder.Decode(&parsed); err != nil {
+		clear(raw)
+		return chatRequest{}, nil, 0, errInvalidChatRequest
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		clear(raw)
+		return chatRequest{}, nil, 0, errInvalidChatRequest
+	}
+	if err := validateChatRequest(parsed); err != nil {
+		clear(raw)
+		return chatRequest{}, nil, 0, err
+	}
+	return parsed, raw, estimatedChatWork(parsed, len(raw)), nil
+}
+
+func validateChatRequest(request chatRequest) error {
+	if request.Model == "" || len(request.Model) > 128 || len(request.Messages) == 0 || len(request.Messages) > maximumMessages {
+		return errInvalidChatRequest
+	}
+	for _, message := range request.Messages {
+		if message.Role != "system" && message.Role != "user" && message.Role != "assistant" {
+			return errInvalidChatRequest
+		}
+		if message.Content == nil {
+			return errInvalidChatRequest
+		}
+		if message.Name != nil && !validMessageName(*message.Name) {
+			return errInvalidChatRequest
+		}
+	}
+	if request.Temperature != nil && (!finiteRange(*request.Temperature, 0, 2)) ||
+		request.TopP != nil && (!finiteRange(*request.TopP, 0, 1)) ||
+		request.PresencePenalty != nil && (!finiteRange(*request.PresencePenalty, -2, 2)) ||
+		request.FrequencyPenalty != nil && (!finiteRange(*request.FrequencyPenalty, -2, 2)) {
+		return errInvalidChatRequest
+	}
+	if request.MaxTokens != nil && (*request.MaxTokens < 1 || *request.MaxTokens > maximumOutputTokens) ||
+		request.MaxCompletionTokens != nil && (*request.MaxCompletionTokens < 1 || *request.MaxCompletionTokens > maximumOutputTokens) ||
+		request.MaxTokens != nil && request.MaxCompletionTokens != nil ||
+		request.N != nil && *request.N != 1 || len(request.User) > maximumUserBytes ||
+		request.StreamOptions != nil && !request.Stream {
+		return errInvalidChatRequest
+	}
+	if len(request.Stop) > 0 {
+		if err := validateStop(request.Stop); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validMessageName(value string) bool {
+	if len(value) == 0 || len(value) > maximumMessageNameBytes {
+		return false
+	}
+	for index := range len(value) {
+		character := value[index]
+		if character >= 'A' && character <= 'Z' || character >= 'a' && character <= 'z' ||
+			character >= '0' && character <= '9' || character == '_' || character == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validateStop(raw json.RawMessage) error {
+	var single string
+	if err := json.Unmarshal(raw, &single); err == nil {
+		if len(single) == 0 || len(single) > maximumStopBytes {
+			return errInvalidChatRequest
+		}
+		return nil
+	}
+	var multiple []string
+	if err := json.Unmarshal(raw, &multiple); err != nil || len(multiple) == 0 || len(multiple) > maximumStopSequences {
+		return errInvalidChatRequest
+	}
+	for _, value := range multiple {
+		if len(value) == 0 || len(value) > maximumStopBytes {
+			return errInvalidChatRequest
+		}
+	}
+	return nil
+}
+
+func estimatedChatWork(request chatRequest, rawBytes int) float64 {
+	output := defaultEstimatedOutput
+	if request.MaxTokens != nil {
+		output = min(*request.MaxTokens, maximumEstimatedOutput)
+	}
+	if request.MaxCompletionTokens != nil {
+		output = min(*request.MaxCompletionTokens, maximumEstimatedOutput)
+	}
+	input := max(1, (rawBytes+3)/4)
+	return float64(input + output)
+}
+
+func rewriteChatModel(request chatRequest, upstreamModel string) ([]byte, error) {
+	if strings.TrimSpace(upstreamModel) == "" {
+		return nil, errInvalidChatRequest
+	}
+	request.Model = upstreamModel
+	encoded, err := json.Marshal(request)
+	if err != nil || len(encoded) == 0 || len(encoded) > maximumChatRequestBytes {
+		clear(encoded)
+		return nil, fmt.Errorf("%w: encode upstream request", errInvalidChatRequest)
+	}
+	return encoded, nil
+}
+
+func finiteRange(value, minimum, maximum float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= minimum && value <= maximum
+}
+
+func rejectDuplicateJSONKeys(raw []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var walk func(int) error
+	walk = func(depth int) error {
+		if depth > 64 {
+			return errInvalidChatRequest
+		}
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		delimiter, ok := token.(json.Delim)
+		if !ok {
+			return nil
+		}
+		switch delimiter {
+		case '{':
+			seen := make(map[string]struct{})
+			for decoder.More() {
+				keyToken, err := decoder.Token()
+				if err != nil {
+					return err
+				}
+				key, ok := keyToken.(string)
+				if !ok {
+					return errInvalidChatRequest
+				}
+				if _, duplicate := seen[key]; duplicate {
+					return errInvalidChatRequest
+				}
+				seen[key] = struct{}{}
+				if err := walk(depth + 1); err != nil {
+					return err
+				}
+			}
+			closing, err := decoder.Token()
+			if err != nil || closing != json.Delim('}') {
+				return errInvalidChatRequest
+			}
+		case '[':
+			for decoder.More() {
+				if err := walk(depth + 1); err != nil {
+					return err
+				}
+			}
+			closing, err := decoder.Token()
+			if err != nil || closing != json.Delim(']') {
+				return errInvalidChatRequest
+			}
+		default:
+			return errInvalidChatRequest
+		}
+		return nil
+	}
+	if err := walk(0); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return errInvalidChatRequest
+	}
+	return nil
+}

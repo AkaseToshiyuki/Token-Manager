@@ -1,0 +1,92 @@
+# TokenManager 调度与容量租约契约
+
+状态：阶段 4 容量租约、预测评分与进程内优先队列已实现；本文标注“规划”的限额执行尚不可用
+
+日期：2026-08-21
+
+本文冻结单进程 V1 的路由候选、容量租约和负载评分边界。调度器不访问网络、数据库、API Key 明文或 Prompt；调用方必须在每次派发前从 Catalog 取得新的可路由快照。
+
+## 1. 当前切片
+
+本切片交付：
+
+1. 每个 LogicalModel revision、RouteTarget 与 Backend revision 组成一个容量世代；配置 revision 改变后新请求不能取得旧世代租约。
+2. `max_concurrency` 是不可突破的硬上限，成功取得租约时同步增加 inflight，完成、失败或取消时幂等释放。
+3. 在候选都有历史样本时采用最小预测完成时间；历史不足时退化为考虑 weight 的最小归一化占用，并用轮转游标打破同分。
+4. 成功样本更新 TTFT 和输出 TPS 的 EWMA；失败增加有上限的近期错误惩罚，后续成功逐步衰减惩罚。
+5. 提供只读、安全、无高基数字符串正文的内存快照供测试和后续监控使用。
+6. 饱和请求进入最多 4096 个 waiter、累计 estimated work 不超过 1,048,576 的进程内有界队列；仅即时取得租约而不驻留队列的请求不受队列上限误拒绝。API Key priority 只接受 0–10，数字越小越先调度，同级严格 FIFO。
+7. 队列不把 waiter 预绑定到后端；每次容量变化都用其已授权候选快照重新评分。高优先级 waiter 若只等待饱和的另一模型，不阻塞有独立可用容量的低优先级 waiter。
+8. 调用方取消或达到总请求 deadline 时原子移除 waiter；若取消与派发竞争，已取得的租约会立即释放，不泄漏容量。
+
+以下能力仍为规划：
+
+- 等待老化和同级 per-Key DRR；首版为严格优先级，因此持续高优先级负载可能让低优先级饥饿。
+- RPM、TPM、每 Key 并发、日/月额度与队列工作量上限执行。
+- 上游 running/waiting、槽位、KV cache 等引擎压力采集及 AIMD 动态容量。
+- route rules、consistent hash、draining 和跨候选透明重试。
+- 调度与生成指标的持久化、聚合和 Web 展示。
+
+## 2. 候选快照
+
+候选至少包含：
+
+- LogicalModel id；
+- RouteTarget/PhysicalModel id；
+- Backend id 与当前 revision；
+- 管理员配置的 weight（1–1000）；
+- 管理员配置的硬并发上限（1–1024）。
+
+Catalog 负责排除逻辑模型/目标/后端禁用、物理模型 unavailable、未验证 revision、unhealthy 和非 closed circuit。调度器不缓存“仍然健康”的结论，也不把排队请求预绑定到后端。代理取得租约后、借用凭据前必须重新读取 Catalog：租约世代或目标已经不在新快照时立即释放，以新快照重新排队；模型已失权或无目标则分别返回 404/503。
+
+派发快照是推理面内部结构，可以包含 Backend id/revision、规范化 base URL 和真实上游 model id，但不得包含凭据；这些字段禁止进入调用方响应、普通日志或管理端安全投影。上游凭据只允许在最终选定目标后按精确 Backend revision 临时借用。
+
+同一 RouteTarget 的 LogicalModel revision 或 Backend revision 变化会建立新容量世代。旧请求持有的租约可以正常完成和释放，但不会影响新 revision 的计数，也不能被新请求复用。
+
+## 3. 工作量与评分
+
+调用方提交有限、正数的 `estimated_work`。首个 Chat Completions 适配器将使用输入估算与输出上限形成该值；它只用于调度，不用于结算。
+
+有历史样本时：
+
+```text
+predicted_seconds = ewma_ttft_seconds
+                  + (inflight_work + estimated_work) / ewma_output_tps
+                  + recent_error_penalty_seconds
+
+score = predicted_seconds / weight
+```
+
+没有完整历史时：
+
+```text
+score = (inflight + 1) / weight
+```
+
+只比较尚未达到硬并发上限的候选。浮点输入必须有限且大于零；不得让 NaN、Infinity、零或负数进入状态。完全同分使用进程内轮转游标，避免固定列表顺序造成永久偏置。
+
+## 4. 观测
+
+完成观测只接受有限、非负的 TTFT、输出 Token 数和生成持续时间：
+
+- `output_tokens > 0` 且生成持续时间大于零时计算 output TPS；
+- 首个成功样本直接建立基线，后续使用固定 alpha 的 EWMA；
+- 失败不伪造 TTFT/TPS 样本，只增加近期错误惩罚；
+- 成功使错误惩罚逐步衰减；
+- 未形成可信完成观测的取消仅释放容量，不伪造质量样本；后续计量层独立记录取消原因。
+
+租约只能完成一次。重复 Complete/Release 是无操作，inflight 和 inflight work 永不为负。
+
+## 5. 进程生命周期
+
+容量与等待队列状态只存在于单个 TokenManager 进程内，重启后从零开始暖机。它不是账本，也不写 SQLite。队列不跨进程协调；V1 单实例部署必须保证同一个 Backend 的并发容量不会被其他 TokenManager 实例重复占用。停止接单后，应用先停止新租约，再等待活动租约 drain；显式关闭队列与优雅 drain 仍为规划，进程 context 取消会移除尚未派发的请求。
+
+## 6. 必须通过的测试
+
+- 权重与归一化占用影响冷启动选择，同分轮转不固定偏向第一个候选。
+- 历史 TTFT/TPS 和错误惩罚影响预测完成时间。
+- 达到每目标硬并发上限后不再分配，存在其他候选时自动选择其他目标。
+- revision 变化建立独立世代，旧租约释放不修改新世代。
+- 取消与重复释放幂等；并发和 10,000 次确定性模拟无负计数、超卖或数据竞争。
+- 无候选、全部饱和和所有非法输入返回稳定错误，不泄露模型或后端配置。
+- 0–10 优先级顺序与同级 FIFO；不同模型无队首阻塞；队列满、取消、deadline 与取消/派发竞争不泄漏租约。

@@ -1,0 +1,66 @@
+package inference
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
+)
+
+func (service *Service) ServeMessage(
+	response http.ResponseWriter,
+	request *http.Request,
+	principal apikey.Principal,
+) {
+	response.Header().Set("Cache-Control", "no-store")
+	if service == nil || service.catalog == nil || service.broker == nil || service.now == nil {
+		writeClaudeInferenceError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
+		return
+	}
+	parsed, raw, estimatedWork, err := readClaudeRequest(request)
+	if err != nil {
+		writeClaudeInferenceError(response, request, http.StatusBadRequest, "validation_failed", "The Messages request is invalid or unsupported.")
+		return
+	}
+	defer clear(raw)
+	service.proxyInference(
+		response, request, principal, parsed.Model, estimatedWork,
+		func(upstreamModel string) ([]byte, error) { return rewriteClaudeRequest(parsed, upstreamModel) },
+		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
+			return forwardClaudeResponse(response, upstream, parsed.Stream, logicalModel, now)
+		},
+		writeClaudeInferenceError,
+	)
+}
+
+func writeClaudeInferenceError(
+	response http.ResponseWriter,
+	_ *http.Request,
+	status int,
+	code string,
+	message string,
+) {
+	errorType := "api_error"
+	switch code {
+	case "validation_failed":
+		errorType = "invalid_request_error"
+	case "logical_model_not_found":
+		errorType = "not_found_error"
+	case "queue_full", "upstream_overloaded":
+		errorType = "rate_limit_error"
+	case "model_unavailable":
+		errorType = "overloaded_error"
+	}
+	body := map[string]any{
+		"type": "error", "error": map[string]string{"type": errorType, "message": message},
+	}
+	if requestID := response.Header().Get("X-Request-ID"); requestID != "" {
+		response.Header().Set("request-id", requestID)
+		body["request_id"] = requestID
+	}
+	response.Header().Set("Content-Type", "application/json")
+	response.Header().Set("Cache-Control", "no-store")
+	response.WriteHeader(status)
+	_ = jsonEncode(response, body)
+}

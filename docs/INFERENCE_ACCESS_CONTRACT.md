@@ -1,0 +1,315 @@
+# TokenManager 逻辑模型与 API Key 安全契约
+
+状态：阶段 3 实现中；本文中标注“规划”的能力尚不可用
+
+日期：2026-08-21
+
+本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
+
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL 勾选器的 Web 管理页、OpenAI `GET /v1/models`、文本子集 `POST /v1/chat/completions` JSON/SSE、Claude 纯文本 `POST /v1/messages` JSON/SSE 与进程内严格优先队列已实现；结构化内容块/工具、队列公平扩展和精确计量仍为规划。
+
+## 1. 本切片范围
+
+本切片交付：
+
+1. 管理员把已发现的 PhysicalModel 映射为对调用方稳定的 LogicalModel。
+2. 管理员创建、查看、修改、轮换和撤销 API Key，并配置 0–10 优先级、协议 scope、逻辑模型 ACL 与基础限额。
+3. API Key 用独立派生密钥加密封存；Owner 可通过显式、受 CSRF 保护且受审计的操作查看未撤销 Key，列表、普通资源响应、日志和审计均不含明文。
+4. OpenAI 与 Claude listener 使用独立于管理会话的推理鉴权器。
+5. `GET /v1/models` 只枚举当前 Key 可访问且存在可用目标的 LogicalModel。
+
+以下能力仍为规划，不能因为本切片保存了配置就宣称已经执行：
+
+- Claude/OpenAI 的工具、结构化内容块、多模态、thinking/reasoning 等扩展能力。
+- 等待老化、同级 per-Key DRR、RPM/TPM/每 Key 并发/Token 限额执行、引擎压力采集与透明重试。
+- Token 统计、价格、额度、账单和邮件告警。
+- capability 探测与需要能力条件的路由。
+
+## 2. 逻辑模型
+
+### 2.1 标识与生命周期
+
+- `name` 是调用方看到的模型 id，区分大小写，UTF-8 长度为 1–128 bytes。
+- 首个字符必须是 ASCII 字母或数字；其余字符只允许 ASCII 字母、数字、`.`、`_`、`-`、`:`、`/`；禁止空白、控制字符、反斜线和 `..` 路径段。
+- active LogicalModel 的 name 唯一；归档后名称可重新使用，但历史记录仍以不可变 id 关联。
+- 创建 revision 为 1。名称、描述、enabled、目标集合或目标参数每次成功修改均使 revision 精确加 1。
+- DELETE 是归档：同时禁用模型和目标，不物理删除；首个版本不提供恢复 API。
+
+### 2.2 RouteTarget
+
+每个 LogicalModel 至少有一个 RouteTarget 才能启用。目标引用一个现存 PhysicalModel，并通过该模型所属 Backend 间接确定上游地址和真实 model id。
+
+目标字段：
+
+- `physical_model_id`：不可变引用。
+- `enabled`：是否参与候选集合。
+- `weight`：整数 1–1000，默认 100；供规划中的负载策略使用。
+- `max_concurrency`：整数 1–1024，默认 1；是后续动态容量不能超过的硬上限。
+- `labels`：规划；首个 schema 不接受未定义标签。
+
+管理员提交目标集合即明确确认这些物理模型对调用方语义等价。保存时必须验证 PhysicalModel 对应的 Backend 尚未归档；目标可以暂时 unavailable 或 Backend disabled，以保留配置，但 LogicalModel 只有在至少一个目标的 Backend enabled、健康未熔断且 PhysicalModel available 时才可向推理面枚举。
+
+PATCH 对目标使用完整集合替换，并与 LogicalModel revision 在同一事务中 CAS。禁止用多次独立写入形成调用方可观察到的半配置。
+
+## 3. API Key 格式与摘要
+
+### 3.1 明文格式
+
+API Key 使用：
+
+```text
+tm_live_<public-id>.<secret>
+```
+
+- `public-id` 为 12 个随机 bytes 的无 padding base64url，共 16 个 ASCII 字符。
+- `secret` 为 32 个随机 bytes 的无 padding base64url，共 43 个 ASCII 字符。
+- 总长度固定为 68 bytes；解析器必须在数据库查询前检查前缀、长度和字符集。
+- 客户端输入按 byte 精确匹配，不做 trim、Unicode 规范化或大小写转换。
+- 日志可使用 `tm_live_` 加 public-id 前 6 个字符作为不可鉴权的显示前缀，不得记录完整 public-id 与 secret 的组合。
+
+随机数必须来自 `crypto/rand`。测试可以注入确定性 reader，生产代码不得降级到时间戳、UUID 或伪随机数。
+
+### 3.2 数据库外 pepper
+
+secret 摘要使用 HMAC-SHA-256。HMAC key 由已有数据库外 256-bit master key 通过带域分离字符串 `tokenmanager/api-key-pepper/v1` 的 HMAC-SHA-256 派生；数据库不保存该派生 key。
+
+摘要输入使用无歧义的版本化编码：
+
+```text
+tokenmanager/api-key-digest/v1 || 0x00 || public-id || 0x00 || secret
+```
+
+数据库保存 32-byte digest 供推理鉴权，鉴权热路径不解密封存。验证使用 `crypto/subtle.ConstantTimeCompare`；相同 public-id 下的轮换凭据必须全部完成摘要比较后再决定结果，不能通过提前返回暴露命中位置。
+
+### 3.3 可查看凭据封存
+
+为满足 Owner 随时查看需求，创建和轮换时同时封存完整 raw key：
+
+- 封存密钥由同一个数据库外 master key 通过独立域 `tokenmanager/api-key-encryption/v1` 派生，与 digest pepper 不复用。
+- 算法固定为 AES-256-GCM，每个 credential 使用新的 96-bit CSPRNG nonce。
+- AAD 用无歧义编码绑定 envelope 版本、API Key id、credential id 和 public-id，防止数据库行之间交换密文。
+- SQLite 只保存派生密钥 id、版本、算法、nonce 和 ciphertext；不保存 master key、派生密钥或 raw key。
+- 解密后必须重新严格解析 raw key，并校验 public-id 与 digest 均和当前行匹配；任一 metadata、AAD、密文或摘要不匹配都拒绝查看。
+
+master key 不可用或 metadata 不匹配时，进程必须像后端凭据解密失败一样拒绝 ready，不能生成临时 pepper 导致所有 Key 失效。
+
+## 4. API Key 资源与生命周期
+
+API Key 资源包含：
+
+- 稳定 id、管理员可读 name、显示 prefix。
+- `priority`：整数 0–10，0 最高；客户端请求不能覆盖。
+- `scopes`：闭合集合 `openai`、`claude`；至少一个。
+- `model_grants`：LogicalModel id 集合；空集合表示无模型权限，不表示全部权限。
+- 可空 `expires_at`（UTC Unix 毫秒）。到期条件为 `now >= expires_at`。
+- 可空基础限额：`max_concurrency`、`requests_per_minute`、`tokens_per_minute`、`daily_token_limit`、`monthly_token_limit`；非空值必须为正整数。
+- `status`：`active` 或 `revoked`；revoke 是终态。
+- revision、created/updated/revoked 时间。
+
+创建 Key 时同时创建首个 credential。轮换在同一事务中创建新 credential，并把现有 credential 的 `valid_until` 设置为 `now + overlap_seconds`；overlap 范围 0–86400 秒。每个 Key 同时最多两个未过期 credential，重复轮换必须先使更旧 credential 失效。查看始终返回最新的未撤销 credential；Key 已撤销时必须拒绝查看，不恢复废弃凭据。
+
+修改 name、priority、scope、grant、expiry 或限额需要 revision CAS。撤销 Key 在同一事务中将资源标为 revoked、使全部 credential 失效并使 revision 加 1。没有正向鉴权缓存的首个实现必须保证撤销事务提交后的新请求立即失败；未来若加入缓存，必须在提交前定义并测试跨请求失效上限。
+
+优先级、权限和限额在请求通过鉴权并入队时形成不可变快照；之后的管理修改只影响新请求，不抢占或改变已经开始的请求。
+
+## 5. 数据模型不变量
+
+新增表的最低约束：
+
+```text
+logical_models 1 --- N route_targets N --- 1 physical_models
+api_keys       1 --- N api_key_credentials
+api_keys       N --- N logical_models（api_key_model_grants）
+api_keys       1 --- N api_key_scopes
+```
+
+- active LogicalModel name 与 active API Key name 分别唯一。
+- `route_targets(logical_model_id, physical_model_id)` 唯一。
+- `api_key_credentials` 的 digest 长度固定 32 bytes，nonce 长度固定 12 bytes，密文长度与固定 raw key 及 GCM tag 一致；credential 不允许物理更新 digest 或封存，只能单调缩短失效时间或设置 revoked 时间。每个 API Key 最多一个 `valid_until IS NULL AND revoked_at IS NULL` 的 current credential，由部分唯一索引保护。
+- grant 只能引用未归档 LogicalModel；模型归档不删除 grant，鉴权查询通过模型 active/enabled 状态自动排除。
+- 所有时间使用 UTC Unix 毫秒并由服务端生成。
+- 所有配置写入与成功 audit 位于同一个 SQLite 事务；audit 只记录 id、revision、变更字段和稳定 reason，不记录名称、模型名、raw key、digest、完整 public-id、请求 body 或 Prompt。
+
+## 6. 管理 API
+
+管理路由继续要求管理 session；GET 校验 session，POST/PATCH/DELETE 同时执行 same-origin 与 Cookie-CSRF。V1 的 API Key 管理路由全部要求 Owner，后续 RBAC 可单独下放非明文管理权；reveal 必须始终保留显式的秘密查看权限。推理 API Key 不能调用管理路由。
+
+```text
+GET    /api/admin/v1/logical-models
+POST   /api/admin/v1/logical-models
+GET    /api/admin/v1/logical-models/{id}
+PATCH  /api/admin/v1/logical-models/{id}
+DELETE /api/admin/v1/logical-models/{id}
+
+GET    /api/admin/v1/api-keys
+POST   /api/admin/v1/api-keys
+GET    /api/admin/v1/api-keys/{id}
+PATCH  /api/admin/v1/api-keys/{id}
+DELETE /api/admin/v1/api-keys/{id}
+POST   /api/admin/v1/api-keys/{id}/rotate
+POST   /api/admin/v1/api-keys/{id}/reveal
+```
+
+请求必须是 strict JSON 并遵守管理 body 上限。列表响应不分页的首个实现最多允许 1000 个 active 资源；达到上限后创建返回 409，后续扩展分页前不得静默截断。
+
+### 6.1 LogicalModel 请求
+
+创建和 PATCH 使用目标完整集合：
+
+```json
+{
+  "name": "chat-default",
+  "description": "默认内部聊天模型",
+  "enabled": true,
+  "targets": [
+    {
+      "physical_model_id": "physical-model-id",
+      "enabled": true,
+      "weight": 100,
+      "max_concurrency": 2
+    }
+  ]
+}
+```
+
+PATCH 额外要求 `revision`；其他字段可以省略，但 `targets` 一旦出现就是完整替换。响应可以显示 Backend 名称、上游 model id 和当前 availability 的安全投影，但不得显示 Backend URL、凭据或 provider 原始响应。
+
+### 6.2 API Key 创建与按需查看
+
+```json
+{
+  "name": "team-agent",
+  "priority": 3,
+  "scopes": ["openai"],
+  "model_grants": ["logical-model-id"],
+  "expires_at": null,
+  "limits": {
+    "max_concurrency": 4,
+    "requests_per_minute": 60,
+    "tokens_per_minute": 100000,
+    "daily_token_limit": null,
+    "monthly_token_limit": null
+  }
+}
+```
+
+创建成功返回 HTTP 201：
+
+```json
+{
+  "resource": {
+    "id": "api-key-id",
+    "name": "team-agent",
+    "prefix": "tm_live_AbCd12…",
+    "priority": 3,
+    "status": "active",
+    "revision": 1
+  },
+  "api_key": "tm_live_<public-id>.<secret>"
+}
+```
+
+创建、rotate 和 reveal 成功响应可以包含 `api_key`，并必须设置 `Cache-Control: no-store`、`Pragma: no-cache` 和 `Referrer-Policy: no-referrer`。任何失败响应、列表、GET、PATCH、DELETE、审计和日志都不能包含 raw key。服务端在 JSON 编码和写出完成后清零可清零的 secret byte slice；Go string 的不可清零副本必须限制在响应组装的最短作用域。
+
+reveal 是 POST 而不是可缓存/预取的 GET；它要求有效 Owner session、same-origin 和 Cookie-CSRF，不接受推理 API Key。成功的解密与 `api_key.reveal` audit 写入在同一个读写事务中；audit 只包含管理员 id、API Key id、credential id、request id 和结果，不含名称、prefix、public-id、digest、密文或 raw key。Web 默认隐藏 Key，仅在管理员点击查看后短暂放入内存和 DOM；关闭、Esc、离开页面或 60 秒超时都移除该值，不持久化到 localStorage、sessionStorage 或 URL。只有管理员显式点击复制时才写入系统剪贴板。
+
+reveal 的请求体严格固定为空 JSON 对象 `{}`，未知字段、query 参数、缺少 JSON Content-Type 或空 body 都必须拒绝。
+
+rotate 要求 `{ "revision": 2, "overlap_seconds": 300 }`，返回新 resource 与新 `api_key`；新 Key 之后仍可通过 reveal 显式查看。DELETE 要求 `{ "revision": 3 }`，成功返回 204。
+
+## 7. 推理面鉴权
+
+### 7.1 OpenAI listener
+
+- 只接受一个 `Authorization` header，格式为 `Bearer <api-key>`；scheme 不区分大小写，token byte 精确匹配。
+- 缺失、重复、格式错误、未知、过期或 revoked Key 均返回相同 401 envelope，并带 `WWW-Authenticate: Bearer`，避免提供枚举信号。
+- 禁止 query 参数、Cookie、管理员 session 或 CSRF token 作为推理凭据。
+- 在鉴权和 scope 检查完成前不得读取请求 body。
+
+### 7.2 Claude listener
+
+- 只接受一个非空 `x-api-key`，复用相同 principal 与 credential verifier；缺失、重复、格式错误、未知、过期或 revoked Key 统一返回 401 `authentication_error`。
+- 只接受一个值为 `2023-06-01` 的 `anthropic-version`；缺失、重复或其他版本返回 400 `invalid_request_error`。当前不接受 `anthropic-beta`，避免宣称未实现的扩展语义。
+- 必须在 Key 鉴权、`claude` scope 和版本检查完成后才允许 Messages 适配器读取 body；scope 不符返回 403 `permission_error`。
+- query 参数和 `Authorization` header 均拒绝；它们不能作为替代凭据，也不能与 `x-api-key` 混用。
+- 管理 Cookie 与 OpenAI Authorization 不能替代 `x-api-key`。
+
+### 7.3 Principal
+
+成功鉴权生成内部只读 principal：API Key id/revision、priority、scope、model grants、limits 和 authenticated_at。上下文中不得放 raw key、secret 或 digest。每个请求只允许验证一次；协议、路由、调度和计量读取同一 principal 快照。
+
+## 8. `GET /v1/models`
+
+OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
+
+- 要求 active、未过期且具有 `openai` scope 的 API Key。
+- 只返回 grant 中 active/enabled 且至少有一个当前可用 RouteTarget 的 LogicalModel。
+- 顶层 `object` 固定为 `list`；每项的 `id` 为 LogicalModel name、`object` 为 `model`、`created` 为 LogicalModel 创建时间的 Unix 秒、`owned_by` 固定为 `tokenmanager`。不暴露逻辑模型内部 id、物理 model id、Backend 名称/地址或健康细节。
+- 无 grant 或目标不可用返回 200 与空 `data`，防止越权模型枚举。
+- 排序按 LogicalModel name 的 byte 升序，响应 `Cache-Control: no-store`。
+
+同名无权限与不存在模型在后续生成端点统一返回 404。模型在鉴权后、调度前被禁用时，运行时必须再次读取可路由快照并返回可重试的 503，而不是使用过期目标。
+
+## 8.1 `POST /v1/chat/completions` 首个兼容范围
+
+首个生成切片支持 llama.cpp、vLLM 和通用 OpenAI-compatible 上游共同具备的文本 Chat Completions 子集：
+
+- strict JSON，最大 1 MiB；顶层必需 `model` 和非空 `messages`。
+- message 只接受 `system`、`user`、`assistant` 的字符串 `content`，以及可选、受限长度的 `name`；工具角色、typed content blocks、图片/音频等多模态内容为规划。
+- 支持 `stream`、`temperature`、`top_p`、`max_tokens`、`max_completion_tokens`、`stop`、`presence_penalty`、`frequency_penalty`、`seed`、`user` 和 `stream_options.include_usage`；`n` 只允许 1。
+- `max_tokens` 与 `max_completion_tokens` 不能同时出现；未给输出上限时调度估算使用 512，调度估算上限为 4096，但不会私自向上游添加或缩小调用方输出限制。
+- tools/tool_choice、response_format、logprobs、top_logprobs、reasoning/thinking 以及任何未知字段在 capability 系统实现前返回 400，不得静默忽略或透传。
+- 入队前按稳定 model name 与 principal grants 读取 Catalog；取得容量租约后、借用凭据前再次读取。租约世代或目标已经失效时立即释放并以新快照重新排队；无权限与不存在统一 404，有授权但无实时目标返回 503。
+- 当前容量租约饱和后进入最多 4096 个 waiter、累计 estimated work 不超过 1,048,576 的进程内中央队列，使用 API Key priority 0–10（数字越小越优先，同级 FIFO）；任一队列上限触发时返回 429 和 `Retry-After: 1`，总请求 deadline 到期返回 504。
+- 选定目标后以精确 Backend revision 借用凭据并重写请求 `model` 为真实上游 id；响应 JSON/SSE 中的 `model` 必须重写回稳定 LogicalModel name。
+- JSON 响应最大 16 MiB；SSE 单事件最大 1 MiB、总流最大 64 MiB，总调用 deadline 为 10 分钟。
+- 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；首个 SSE 事件之后发生错误只终止流，不拼接 JSON 错误，也不透明重试。
+- 当前切片不保存 Prompt 或响应正文。Token 精确计量、透明故障改投、等待老化、同级 per-Key DRR 和 per-Key 限额仍为规划。
+
+## 8.2 `POST /v1/messages` 首个兼容范围
+
+Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`，并把纯文本 Messages 语义翻译到后端 OpenAI-compatible Chat Completions：
+
+- strict JSON 最大 1 MiB；必需 `model`、1–1,000,000 的 `max_tokens` 和非空 `messages`。
+- `system` 只接受字符串；message 只接受 `user`、`assistant` 的字符串 `content`。文本 content blocks、图片、document、tool_use/tool_result、thinking、citations 和 beta 能力为规划，当前返回 400 而不静默降级。
+- 支持 `stream`、`temperature`、`top_p`、最多四项非空 `stop_sequences` 和受限 `metadata.user_id`；`top_k`、service_tier、container、mcp_servers 等未知或不可可靠翻译的字段返回 400。
+- 请求翻译为上游 `/v1/chat/completions`：system 成为首条 system message，`max_tokens`、采样参数、stop 与 user id 做等义字段映射；真实物理 model id 只存在于受限上游请求。
+- 非流式响应映射为 `type: message`、`role: assistant`、单个 text content block、逻辑 model name、stop reason/sequence 与 input/output usage；只接受一个文本 choice。对外 `id` 使用上游 id 的单向摘要派生为 `msg_…`，不原样暴露上游标识。
+- 流式请求强制向兼容上游请求 usage，响应使用命名 SSE，顺序为 `message_start`、`content_block_start`、零或多个 `content_block_delta`、`content_block_stop`、`message_delta`、`message_stop`；上游 `[DONE]` 不暴露。OpenAI usage 通常只在末尾可得，因此首个 `message_start.usage.input_tokens` 暂为 0，末尾累计 output tokens 会进入 `message_delta` 和内部观测；精确客户端流式 input usage 随独立计量层实现。
+- 与 OpenAI 代理复用实时双重 Catalog 检查、API Key priority 队列、容量租约、精确 Backend revision 凭据借用、SSRF/DNS rebinding 防护以及 10 分钟总 deadline。
+- 错误使用 Claude `type: error` envelope；上游正文、header、物理模型、Backend 拓扑、Prompt 与响应正文不进入错误、普通日志或持久化。
+
+## 9. 错误与安全响应
+
+管理 API 使用稳定 envelope：
+
+```json
+{"error":{"code":"revision_conflict","message":"资源已被其他操作修改"}}
+```
+
+最低状态映射：
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 400 | `validation_failed` | 名称、priority、scope、grant、limit 或目标非法 |
+| 401 | `invalid_api_key` | 推理凭据缺失或无效 |
+| 403 | `scope_denied` | 有效 Key 没有所需协议 scope |
+| 404 | `logical_model_not_found` / `api_key_not_found` | 管理资源不存在或已归档 |
+| 409 | `resource_conflict` | 名称重复或达到资源上限 |
+| 409 | `revision_conflict` | CAS 失败 |
+| 503 | `model_unavailable` | 已授权模型当前没有可路由目标（规划中的生成端点） |
+
+访问日志只能包含 request id、listener、method、路由模板、status、duration 和经过授权的 API Key 显示 prefix。禁止记录 Authorization、x-api-key、Cookie、query、body、Prompt、响应正文、digest 或完整 public-id。
+
+## 10. 必须通过的测试
+
+- 格式解析拒绝所有长度、分隔符、字符集和重复 header 变体；不存在的 public-id 也执行固定形状摘要工作。
+- 10,000 次生成无 public-id/secret 重复；故障 reader 不产生部分资源。
+- 数据库、WAL、日志、审计、错误和普通资源响应均不含 raw key。
+- 创建/rotate/reveal 密钥响应禁止缓存；普通资源响应不含明文；reveal 有 CSRF、Owner、完整性和审计测试，撤销后不可查看。
+- overlap 为 0 和正数的边界、第三次轮换和 revoke 立即生效。
+- priority 只接受 0–10；空 grant 无权限；scope 与模型 ACL 矩阵完整覆盖。
+- LogicalModel 目标完整替换原子提交；stale revision 不丢失并发修改。
+- 被禁用、归档、unavailable、unhealthy 或熔断的目标不会出现在 `GET /v1/models`。
+- 管理 Cookie 不能访问推理端点，API Key 不能访问管理端点。
+- 并发 authenticate/revoke/rotate 在 race detector 下通过，无数据竞争或认证窗口超出事务提交点。

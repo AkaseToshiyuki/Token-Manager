@@ -1,0 +1,44 @@
+# TokenManager 阶段 0 示例配置。
+# 这里不包含凭据；敏感配置不得提交到 Git。
+
+database:
+  path: ./data/tokenmanager.db
+
+listeners:
+  admin:
+    enabled: true
+    address: 127.0.0.1:9090
+  openai:
+    enabled: true
+    address: 0.0.0.0:9091
+  anthropic:
+    enabled: true
+    address: 0.0.0.0:9092
+
+server:
+  read_header_timeout: 5s
+  idle_timeout: 120s
+  shutdown_timeout: 30s
+  max_header_bytes: 1048576
+
+security:
+  # 留空时与数据库同目录，文件仅以 0600 权限保存一次性明文。
+  setup_token_path: ./data/setup-token
+  # 32-byte 主密钥位于数据库之外；文件必须为 0600，父目录不得宽于 0700。
+  master_key_path: ./data/master-key
+  # 本机使用 HTTPS 访问管理面时设为 true；阶段 1 管理监听器仅允许回环地址。
+  session_cookie_secure: false
+  session_absolute_ttl: 12h
+  session_idle_ttl: 30m
+  login_max_failures: 5
+  login_base_delay: 100ms
+  login_lockout: 15m
+  max_json_body_bytes: 65536
+
+upstream:
+  # 仅在必须访问默认私网范围之外的模型服务时增加；修改后需重启。
+  # 使用规范 CIDR，且永久拒绝的 metadata、link-local、multicast 范围无法覆盖。
+  additional_allowed_cidrs: []
+
+logging:
+  level: info

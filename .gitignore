@@ -1,0 +1,27 @@
+# Build outputs
+/bin/
+/dist/
+/web/dist/
+/internal/webui/dist/
+/coverage/
+*.test
+*.out
+
+# Runtime data and local configuration
+/data/
+/backups/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+!.env.example
+config.local.yaml
+master.key
+setup-token
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

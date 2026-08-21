@@ -1,0 +1,139 @@
+# TokenManager 开发指南
+
+状态：阶段 1 与阶段 2 后端目录切片已完成
+
+本文说明当前工程的本地开发和持续集成流程。首次 Owner、管理会话、本机密码恢复、后端目录、模型发现、主动健康监测和后端管理页已经可用；逻辑模型/路由、推理 API Key、业务代理、计量、计费和告警仍是规划，不能视为已经可用。
+
+## 环境要求
+
+- Go：以根目录 `go.mod` 的 `go` 版本为准。
+- Node.js 18.18.0 或更高版本；CI 使用 Node.js 20。
+- npm、GNU Make、Git，以及 Bash 4.3 或更高版本（同时运行前后端时需要）。
+- Linux 或 macOS；部署脚本和 systemd 支持仍属于阶段 8 规划。
+
+## 首次准备
+
+在仓库根目录执行：
+
+```bash
+make deps
+```
+
+该命令按照 `go.sum` 和 `web/package-lock.json` 下载锁定依赖。前端安装使用 `npm ci`，不会修改 lockfile。
+
+## 本地开发
+
+同时启动 Go 服务和 Vite 开发服务器：
+
+```bash
+make dev
+```
+
+开发脚本默认使用 `configs/tokenmanager.example.yaml`。Go 管理监听器位于 `127.0.0.1:9090`，Vite 使用其输出中显示的开发地址。OpenAI 和 Claude 监听器的默认端口分别是 9091 和 9092。
+
+也可以只启动其中一侧：
+
+```bash
+./scripts/dev.sh --backend-only
+./scripts/dev.sh --frontend-only
+./scripts/dev.sh --config /absolute/path/to/tokenmanager.yaml
+```
+
+脚本收到退出信号或其中一个进程结束后，会停止另一个子进程。它不会自动加载 `.env`，避免把本地配置当作 shell 程序执行。需要环境变量覆盖时，应在调用脚本前显式导出，例如：
+
+```bash
+export TOKENMANAGER_LOG_LEVEL=debug
+export TOKENMANAGER_ADMIN_ADDRESS=127.0.0.1:19090
+make dev
+```
+
+## 配置
+
+配置优先级为命令行 `--config`、`TOKENMANAGER_CONFIG`、内置默认值。配置文件加载后，下列环境变量可覆盖对应字段：
+
+| 环境变量 | YAML 字段 |
+|---|---|
+| `TOKENMANAGER_DATABASE_PATH` | `database.path` |
+| `TOKENMANAGER_ADMIN_ENABLED` | `listeners.admin.enabled` |
+| `TOKENMANAGER_ADMIN_ADDRESS` | `listeners.admin.address` |
+| `TOKENMANAGER_OPENAI_ENABLED` | `listeners.openai.enabled` |
+| `TOKENMANAGER_OPENAI_ADDRESS` | `listeners.openai.address` |
+| `TOKENMANAGER_ANTHROPIC_ENABLED` | `listeners.anthropic.enabled` |
+| `TOKENMANAGER_ANTHROPIC_ADDRESS` | `listeners.anthropic.address` |
+| `TOKENMANAGER_READ_HEADER_TIMEOUT` | `server.read_header_timeout` |
+| `TOKENMANAGER_IDLE_TIMEOUT` | `server.idle_timeout` |
+| `TOKENMANAGER_SHUTDOWN_TIMEOUT` | `server.shutdown_timeout` |
+| `TOKENMANAGER_MAX_HEADER_BYTES` | `server.max_header_bytes` |
+| `TOKENMANAGER_SETUP_TOKEN_PATH` | `security.setup_token_path` |
+| `TOKENMANAGER_SESSION_COOKIE_SECURE` | `security.session_cookie_secure` |
+| `TOKENMANAGER_SESSION_ABSOLUTE_TTL` | `security.session_absolute_ttl` |
+| `TOKENMANAGER_SESSION_IDLE_TTL` | `security.session_idle_ttl` |
+| `TOKENMANAGER_LOGIN_MAX_FAILURES` | `security.login_max_failures` |
+| `TOKENMANAGER_LOGIN_BASE_DELAY` | `security.login_base_delay` |
+| `TOKENMANAGER_LOGIN_LOCKOUT` | `security.login_lockout` |
+| `TOKENMANAGER_MAX_JSON_BODY_BYTES` | `security.max_json_body_bytes` |
+| `TOKENMANAGER_LOG_LEVEL` | `logging.level` |
+
+仓库中的 `.env.example` 只用于列出变量，不含也不应加入真实秘密。业务凭据的安全加载方式属于后续阶段规划。
+
+## 管理员初始化与恢复
+
+开发配置的 setup token 位于 `./data/setup-token`。该目录必须只允许当前服务用户访问，token 文件必须保持 `0600`；文件或数据库摘要不一致时服务会失败关闭，不会自动覆盖。初始化完成后文件会删除，后续启动不会重新开放 setup。
+
+管理员 API 使用 `tm_admin_session` HttpOnly Cookie 与绑定会话的 `tm_admin_csrf` token。所有响应禁用缓存，登出等写操作要求同源检查和 `X-CSRF-Token`。不要通过 OpenAI/Claude 监听器转发管理 Cookie。
+
+阶段 1 拒绝任何非回环管理监听地址。远程访问必须由同一主机的 HTTPS 反向代理连接回环监听器，并把 `session_cookie_secure` 设为 `true`；Secure Cookie 只保护浏览器 Cookie，不能把明文 HTTP 监听本身变成 TLS。
+
+构建二进制后可执行本机恢复：
+
+```bash
+./bin/tokenmanager admin reset-owner-password --config ./configs/tokenmanager.example.yaml --username owner
+```
+
+交互式终端会隐藏输入；非 TTY 自动化只能从标准输入提供两行完全相同的密码。不要把密码放入 argv、环境变量或日志。
+
+示例中的推理监听器绑定 `0.0.0.0`，便于局域网客户端接入。在实现 API Key 鉴权前，不应在不受信网络或公网暴露这些端口；部署时还应使用主机防火墙限制来源。
+
+## 常用命令
+
+| 命令 | 用途 |
+|---|---|
+| `make help` | 查看所有开发目标 |
+| `make fmt` | 格式化 Go 与前端代码 |
+| `make lint` | 运行 Go vet 与前端 ESLint |
+| `make test` | 运行后端和前端单元测试 |
+| `make test-race` | 使用 race detector 运行 Go 测试 |
+| `make check` | 执行格式、lint、类型检查和单元测试 |
+| `make build` | 先构建管理面板，再输出 `bin/tokenmanager` |
+| `./scripts/check.sh` | 安装锁定依赖并执行完整 CI 门禁 |
+
+`make build` 的顺序很重要：Vite 产物先写入 `web/dist`，再复制到被忽略的 `internal/webui/dist`，随后 Go 使用 `webui` build tag 将静态资源包含到最终二进制中。普通 `go run` 使用轻量回退页，开发完整界面时由 Vite 提供页面。
+
+## 提交前检查
+
+建议每个逻辑改动在提交前执行：
+
+```bash
+./scripts/check.sh
+git status --short
+```
+
+完整门禁依次执行依赖安装、Go 模块清单/格式检查、`go vet`、Go/前端单元测试、前端 `check`（格式、lint、类型检查）、race detector 和最终构建。检查过程不会读取 Prompt、模型响应、API Key 或 SMTP 凭据。
+
+## 持续集成
+
+`.github/workflows/ci.yml` 在推送到 `main` 和 Pull Request 上运行：
+
+- 后端模块清单、格式、vet、单元测试和 race detector。
+- 前端格式、lint、TypeScript、单元测试和生产构建。
+- Web 资源与 Go 二进制的集成构建，并保存短期构建产物。
+- Gitleaks 仓库秘密扫描。
+
+CI 只授予仓库内容读取权限，并对同一分支的新运行取消旧运行。依赖更新和阶段 8 发布流水线目前仍是规划。
+
+## 故障排查
+
+- 提示缺少 Go：安装 `go.mod` 指定版本后重新运行。
+- 提示前端依赖未安装：运行 `make deps`。
+- 监听端口冲突：复制示例 YAML 到不提交的本地文件，修改地址后通过 `--config` 指定。
+- 只需验证一侧时：使用 `make go-check` 或 `make web-check`，减少反馈时间。

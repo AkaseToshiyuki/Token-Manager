@@ -1,0 +1,197 @@
+import { cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import APIKeysPage from './APIKeysPage';
+
+const initialRaw = `tm_live_AbCdEfGhIjKlMnOp.${'A'.repeat(43)}`;
+const rotatedRaw = `tm_live_AbCdEfGhIjKlMnOp.${'B'.repeat(43)}`;
+
+function resource(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'key-1',
+    name: 'Team Agent',
+    prefix: 'tm_live_AbCdEf…',
+    priority: 3,
+    status: 'active',
+    scopes: ['openai'],
+    model_grants: [],
+    expires_at: null,
+    limits: {
+      max_concurrency: 4,
+      requests_per_minute: null,
+      tokens_per_minute: null,
+      daily_token_limit: null,
+      monthly_token_limit: null,
+    },
+    revision: 1,
+    created_at: 1_725_000_000_000,
+    updated_at: 1_725_000_000_000,
+    ...overrides,
+  };
+}
+
+function logicalModel() {
+  return {
+    id: 'logical-1',
+    name: 'chat/default',
+    description: 'Default agent route',
+    enabled: true,
+    revision: 1,
+    targets: [
+      {
+        physical_model_id: 'physical-1',
+        backend_id: 'backend-1',
+        backend_name: 'Local vLLM',
+        upstream_model_id: 'Qwen2.5-7B-Instruct',
+        availability: 'available',
+        enabled: true,
+        weight: 100,
+        max_concurrency: 2,
+        created_at: 1_725_000_000_000,
+        updated_at: 1_725_000_000_000,
+      },
+    ],
+    created_at: 1_725_000_000_000,
+    updated_at: 1_725_000_000_000,
+  };
+}
+
+function response(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
+}
+
+function requestURL(input: RequestInfo | URL): string {
+  return typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+}
+
+describe('API Key management page', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.location.hash = '#/keys';
+    document.cookie = 'tm_admin_csrf=csrf-token; Path=/; SameSite=Strict';
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    document.cookie = 'tm_admin_csrf=; Max-Age=0; Path=/';
+  });
+
+  it('reveals only after an explicit CSRF-protected action and clears the DOM on close', async () => {
+    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestURL(input);
+      requests.push({ url, init });
+      if (url === '/api/admin/v1/api-keys' && init?.method === 'GET') {
+        return response({ items: [resource()] });
+      }
+      if (url === '/api/admin/v1/logical-models') return response({ items: [] });
+      if (url === '/api/admin/v1/api-keys/key-1/reveal') {
+        return response({ resource: resource(), api_key: initialRaw });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<APIKeysPage />);
+    const user = userEvent.setup();
+    expect(await screen.findByRole('heading', { name: 'Team Agent' })).toBeTruthy();
+    expect(document.body.textContent).not.toContain(initialRaw);
+
+    await user.click(screen.getByRole('button', { name: '查看 Key' }));
+    expect(await screen.findByText(initialRaw)).toBeTruthy();
+    const revealRequest = requests[requests.length - 1];
+    expect(revealRequest?.url).toBe('/api/admin/v1/api-keys/key-1/reveal');
+    expect(revealRequest?.init?.method).toBe('POST');
+    expect(new Headers(revealRequest?.init?.headers).get('X-CSRF-Token')).toBe('csrf-token');
+    expect(revealRequest?.init?.body).toBe('{}');
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+    expect(window.location.href).not.toContain(initialRaw);
+
+    await user.click(screen.getByRole('button', { name: '关闭并清除' }));
+    expect(screen.queryByText(initialRaw)).toBeNull();
+    expect(document.body.textContent).not.toContain(initialRaw);
+  });
+
+  it('creates, rotates, and revokes without persisting either returned secret', async () => {
+    let items: unknown[] = [];
+    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestURL(input);
+      requests.push({ url, init });
+      if (url === '/api/admin/v1/api-keys' && init?.method === 'GET') return response({ items });
+      if (url === '/api/admin/v1/logical-models') {
+        return response({ items: [logicalModel()] });
+      }
+      if (url === '/api/admin/v1/api-keys' && init?.method === 'POST') {
+        items = [resource()];
+        return response({ resource: resource(), api_key: initialRaw }, 201);
+      }
+      if (url === '/api/admin/v1/api-keys/key-1/rotate') {
+        items = [resource({ revision: 2 })];
+        return response({ resource: resource({ revision: 2 }), api_key: rotatedRaw });
+      }
+      if (url === '/api/admin/v1/api-keys/key-1' && init?.method === 'DELETE') {
+        items = [];
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<APIKeysPage />);
+    const user = userEvent.setup();
+    await screen.findByText('尚未创建 API Key');
+    await user.click(screen.getByRole('button', { name: '创建 API Key' }));
+    await user.type(screen.getByLabelText('名称'), 'Team Agent');
+    await user.click(screen.getByRole('checkbox', { name: /chat\/default/ }));
+    await user.click(screen.getByRole('button', { name: '创建并显示 Key' }));
+    expect(await screen.findByText(initialRaw)).toBeTruthy();
+
+    const createRequest = requests.find(
+      (request) => request.url === '/api/admin/v1/api-keys' && request.init?.method === 'POST',
+    );
+    expect(JSON.parse(String(createRequest?.init?.body))).toEqual({
+      name: 'Team Agent',
+      priority: 5,
+      scopes: ['openai'],
+      model_grants: ['logical-1'],
+      expires_at: null,
+      limits: {
+        max_concurrency: null,
+        requests_per_minute: null,
+        tokens_per_minute: null,
+        daily_token_limit: null,
+        monthly_token_limit: null,
+      },
+    });
+    await user.click(screen.getByRole('button', { name: '关闭并清除' }));
+
+    await user.click(screen.getByRole('button', { name: '轮换 Team Agent' }));
+    await user.clear(screen.getByLabelText('旧 Key 重叠秒数'));
+    await user.type(screen.getByLabelText('旧 Key 重叠秒数'), '0');
+    await user.click(screen.getByRole('button', { name: '轮换并显示新 Key' }));
+    expect(await screen.findByText(rotatedRaw)).toBeTruthy();
+    const rotateRequest = requests.find((request) => request.url.endsWith('/rotate'));
+    expect(JSON.parse(String(rotateRequest?.init?.body))).toEqual({
+      revision: 1,
+      overlap_seconds: 0,
+    });
+    await user.click(screen.getByRole('button', { name: '关闭并清除' }));
+
+    await user.click(screen.getByRole('button', { name: '撤销 Team Agent' }));
+    expect(await screen.findByText('已撤销 Team Agent。')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Team Agent' })).toBeNull();
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+    expect(document.body.textContent).not.toContain(initialRaw);
+    expect(document.body.textContent).not.toContain(rotatedRaw);
+  });
+});

@@ -1,0 +1,75 @@
+# TokenManager
+
+TokenManager 规划为一个面向 llama.cpp、vLLM 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
+
+> 当前状态：阶段 1 与阶段 2 的后端目录切片已完成，阶段 3 已提供 OpenAI 与 Claude 首个可用生成链路。工程可构建运行，并已提供安全的首次 Owner、后端接入与加密凭据、provider/模型发现、主动健康监测、熔断、物理模型到逻辑模型路由池的管理 API/Web、API Key 安全存储与 Owner 管理、OpenAI `GET /v1/models` 与文本子集 Chat JSON/SSE、Claude 纯文本 Messages JSON/SSE，以及进程内 0–10 严格优先队列与容量负载选择；工具/多模态、队列公平扩展、精确计量和计费仍是规划。
+
+## V1 目标
+
+- 首次启动安全创建唯一的最高权限管理员。
+- 接入多个本机或内网模型服务，并把物理模型映射为稳定的逻辑模型名。
+- 根据健康状态、能力、实时压力、API Key 优先级和路由规则选择后端。
+- 对外提供 OpenAI 与 Claude 兼容接口，支持流式转发。
+- 为 API Key 配置模型权限、优先级、限额、独立定价和账单。
+- 按 API Key、逻辑模型、后端和时间窗口统计输入、输出、总 Token、TTFT 与生成速度。
+- 通过 Web 管理面板管理系统，并对后端故障、性能退化和额度事件发送邮件。
+- 通过安装脚本选择 systemd 自动启动或手工启动。
+
+## 规划默认端口
+
+| 用途 | 默认监听 | 说明 |
+|---|---|---|
+| Web 管理面板与管理 API | 127.0.0.1:9090 | 安装时可修改；远程暴露时要求 TLS 或受信反向代理 |
+| OpenAI-compatible API | 0.0.0.0:9091 | 可修改、禁用或与其他协议共用监听器 |
+| Claude-compatible API | 0.0.0.0:9092 | 可修改、禁用或与其他协议共用监听器 |
+
+管理监听器和管理员鉴权已实现；OpenAI listener 的 `GET /v1/models` 与文本子集 `POST /v1/chat/completions` 已可用并要求 API Key Bearer 鉴权。Claude listener 的纯文本 `POST /v1/messages` JSON/SSE 已可用，要求 `x-api-key`、`claude` scope 与 `anthropic-version: 2023-06-01`。两个协议复用实时模型 ACL、路由世代复核、健康目标解析、物理/逻辑模型名重写、硬并发容量租约，以及 API Key priority 0–10（数字越小越优先、同级 FIFO）的有界等待队列；工具、多模态、等待老化、同级 per-Key DRR、精确计量仍明确标为规划。
+
+## 首次启动
+
+准备依赖并启动开发环境：
+
+```bash
+make deps
+make dev
+```
+
+首次启动会在数据库同目录生成权限为 `0600` 的一次性 `setup-token` 文件（示例配置为 `./data/setup-token`）。打开管理面后输入该 token，创建至少 12 个字符的 Owner 密码；成功事务会永久关闭初始化入口、删除 token 文件并自动建立管理会话。数据库只保存 setup token、会话和 CSRF token 的 SHA-256 摘要，管理员密码使用受并发限制的 Argon2id 保存。
+
+忘记 Owner 密码时，通过 TTY 交互输入两次新密码：
+
+```bash
+./bin/tokenmanager admin reset-owner-password \
+  --config ./configs/tokenmanager.example.yaml \
+  --username owner
+```
+
+恢复命令不接受命令行或环境变量中的明文密码；成功后会撤销该 Owner 的所有旧会话并清除登录锁定。阶段 1 强制管理监听器绑定回环地址；如需远程管理，应在同一主机使用 HTTPS 反向代理访问回环监听器，并启用 Secure Cookie，不能把管理端口直接暴露到网络。
+
+## 接入推理后端
+
+登录后打开“后端服务”，可登记 `llama.cpp`、`vLLM` 或通用 OpenAI-compatible 地址。建议先执行“测试连接”；选择启用时，服务端仍会重新进行安全探测并以自己的结果提交，客户端测试结果不会被当成可信证明。后端凭据仅在写入表单中出现，提交或测试后立即清空，后续资源响应只显示是否已配置。
+
+停用的后端可作为不访问上游的配置草稿。启用后系统会持续执行健康检查和完整模型发现；“立即探测”可手工刷新状态与模型快照。归档是不可从当前 Web 页恢复的软删除操作，请在确认不再使用该后端后执行。
+
+## 技术方向
+
+- Go 模块化单体负责代理、SSE、路由、调度、监控与管理 API。
+- React + TypeScript 管理面板构建后嵌入 Go 二进制。
+- V1 使用 SQLite WAL 和单 TokenManager 实例，保持本地部署零外部依赖。
+- 进程内有界优先队列承载实时连接；未来多实例版本再引入 PostgreSQL 和分布式协调。
+- 单二进制、交互式安装脚本、systemd 与手工启动脚本并存。
+
+## 项目文档
+
+- [当前构建清单](TODO.md)
+- [开发与检查指南](docs/DEVELOPMENT.md)
+- [产品需求](docs/PRODUCT_REQUIREMENTS.md)
+- [系统架构](docs/ARCHITECTURE.md)
+- [实施路线](docs/IMPLEMENTATION_PLAN.md)
+- [逻辑模型与 API Key 安全契约](docs/INFERENCE_ACCESS_CONTRACT.md)
+- [调度与容量租约契约](docs/SCHEDULER_CONTRACT.md)
+
+## 项目边界
+
+V1 管理已经运行的推理服务，不负责下载模型、训练模型、启动或停止 llama.cpp/vLLM 进程，也不承诺多 TokenManager 实例高可用。V1 账单是内部用量对账单，不包含在线支付、税务发票或催收。

@@ -1,0 +1,291 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+)
+
+type stubOpenAIAuthenticator struct {
+	principal apikey.Principal
+	err       error
+	calls     int
+	raw       []byte
+}
+
+func (stub *stubOpenAIAuthenticator) Authenticate(_ context.Context, raw []byte) (apikey.Principal, error) {
+	stub.calls++
+	stub.raw = append(stub.raw[:0], raw...)
+	return stub.principal, stub.err
+}
+
+type stubOpenAIModelCatalog struct {
+	models []catalog.RoutableLogicalModel
+	err    error
+	calls  int
+	grants []string
+}
+
+type stubOpenAIChatHandler struct {
+	calls     int
+	principal apikey.Principal
+	request   *http.Request
+}
+
+func (stub *stubOpenAIChatHandler) ServeChat(
+	response http.ResponseWriter,
+	request *http.Request,
+	principal apikey.Principal,
+) {
+	stub.calls++
+	stub.principal = principal
+	stub.request = request
+	response.WriteHeader(http.StatusAccepted)
+}
+
+func (stub *stubOpenAIModelCatalog) ListRoutableLogicalModels(
+	_ context.Context,
+	grants []string,
+) ([]catalog.RoutableLogicalModel, error) {
+	stub.calls++
+	stub.grants = append(stub.grants[:0], grants...)
+	return stub.models, stub.err
+}
+
+func TestOpenAIModelsAuthenticatesScopeAndReturnsSafeProjection(t *testing.T) {
+	authenticator := &stubOpenAIAuthenticator{principal: apikey.Principal{
+		APIKeyID: "key-internal", Scopes: []apikey.Scope{apikey.ScopeOpenAI},
+		ModelGrants: []string{"logical-b", "logical-a"},
+	}}
+	models := &stubOpenAIModelCatalog{models: []catalog.RoutableLogicalModel{
+		{ID: "logical-a", Name: "chat/a", CreatedAt: 1_725_000_123_999},
+		{ID: "logical-b", Name: "chat/b", CreatedAt: 1_725_000_456_000},
+	}}
+	handler := NewOpenAIHandler(authenticator, models)
+	request := httptest.NewRequest(http.MethodGet, "http://tokenmanager.test/v1/models", nil)
+	request.Header.Set("Authorization", "bEaReR temporary-test-key")
+	request.Header.Set("Cookie", "tm_admin_session=must-be-ignored")
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("response = %d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
+	}
+	if authenticator.calls != 1 || string(authenticator.raw) != "temporary-test-key" {
+		t.Fatalf("authentication calls/raw = %d/%q", authenticator.calls, authenticator.raw)
+	}
+	if models.calls != 1 || !reflect.DeepEqual(models.grants, authenticator.principal.ModelGrants) {
+		t.Fatalf("model catalog calls/grants = %d/%v", models.calls, models.grants)
+	}
+	var body struct {
+		Object string `json:"object"`
+		Data   []struct {
+			ID      string `json:"id"`
+			Object  string `json:"object"`
+			Created int64  `json:"created"`
+			OwnedBy string `json:"owned_by"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Object != "list" || len(body.Data) != 2 || body.Data[0].ID != "chat/a" ||
+		body.Data[0].Object != "model" || body.Data[0].Created != 1_725_000_123 ||
+		body.Data[0].OwnedBy != "tokenmanager" {
+		t.Fatalf("models response = %+v", body)
+	}
+	for _, forbidden := range []string{"logical-a", "logical-b", "key-internal", "Backend", "localhost"} {
+		if strings.Contains(response.Body.String(), forbidden) {
+			t.Fatalf("response leaked %q: %s", forbidden, response.Body.String())
+		}
+	}
+}
+
+func TestOpenAIModelsRejectsCredentialHeaderVariantsBeforeReadingBody(t *testing.T) {
+	tests := []struct {
+		name      string
+		headers   func(http.Header)
+		wantCalls int
+	}{
+		{name: "missing", headers: func(http.Header) {}},
+		{name: "admin cookie only", headers: func(header http.Header) { header.Set("Cookie", "tm_admin_session=admin") }},
+		{name: "wrong scheme", headers: func(header http.Header) { header.Set("Authorization", "Basic abc") }},
+		{name: "tab separator", headers: func(header http.Header) { header.Set("Authorization", "Bearer\tabc") }},
+		{name: "duplicate", headers: func(header http.Header) {
+			header.Add("Authorization", "Bearer first")
+			header.Add("Authorization", "Bearer second")
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			authenticator := &stubOpenAIAuthenticator{}
+			models := &stubOpenAIModelCatalog{}
+			body := &trackingReadCloser{}
+			request := httptest.NewRequest(http.MethodGet, "http://tokenmanager.test/v1/models?api_key=query-secret", nil)
+			request.Body = body
+			test.headers(request.Header)
+			response := httptest.NewRecorder()
+			NewOpenAIHandler(authenticator, models).ServeHTTP(response, request)
+
+			assertOpenAIError(t, response, http.StatusUnauthorized, "invalid_api_key")
+			if response.Header().Get("WWW-Authenticate") != "Bearer" {
+				t.Fatalf("WWW-Authenticate = %q", response.Header().Get("WWW-Authenticate"))
+			}
+			if body.read || authenticator.calls != test.wantCalls || models.calls != 0 {
+				t.Fatalf("body/auth/models = %v/%d/%d", body.read, authenticator.calls, models.calls)
+			}
+			if strings.Contains(response.Body.String(), "query-secret") {
+				t.Fatalf("response leaked query credential: %s", response.Body.String())
+			}
+		})
+	}
+}
+
+func TestOpenAIModelsUsesUniformInvalidKeyAndSeparateScopeErrors(t *testing.T) {
+	t.Run("unknown key", func(t *testing.T) {
+		authenticator := &stubOpenAIAuthenticator{err: apikey.ErrInvalidAPIKey}
+		models := &stubOpenAIModelCatalog{}
+		response := serveOpenAIModels(authenticator, models, "Bearer unknown-key")
+		assertOpenAIError(t, response, http.StatusUnauthorized, "invalid_api_key")
+		if authenticator.calls != 1 || models.calls != 0 {
+			t.Fatalf("calls = auth %d models %d", authenticator.calls, models.calls)
+		}
+	})
+
+	t.Run("scope denied", func(t *testing.T) {
+		authenticator := &stubOpenAIAuthenticator{principal: apikey.Principal{
+			Scopes: []apikey.Scope{apikey.ScopeClaude}, ModelGrants: []string{"logical-a"},
+		}}
+		models := &stubOpenAIModelCatalog{}
+		response := serveOpenAIModels(authenticator, models, "Bearer valid-key")
+		assertOpenAIError(t, response, http.StatusForbidden, "scope_denied")
+		if response.Header().Get("WWW-Authenticate") != "" || models.calls != 0 {
+			t.Fatalf("scope response headers=%v model calls=%d", response.Header(), models.calls)
+		}
+	})
+
+	t.Run("empty grants", func(t *testing.T) {
+		authenticator := &stubOpenAIAuthenticator{principal: apikey.Principal{Scopes: []apikey.Scope{apikey.ScopeOpenAI}}}
+		models := &stubOpenAIModelCatalog{models: []catalog.RoutableLogicalModel{}}
+		response := serveOpenAIModels(authenticator, models, "Bearer valid-key")
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"data":[]`) {
+			t.Fatalf("empty grant response = %d %s", response.Code, response.Body.String())
+		}
+	})
+}
+
+func TestOpenAIModelsMapsOperationalFailuresWithoutLeakingDetails(t *testing.T) {
+	secretFailure := errors.New("database contains secret detail")
+	for name, test := range map[string]struct {
+		authenticator *stubOpenAIAuthenticator
+		models        *stubOpenAIModelCatalog
+	}{
+		"authenticator": {
+			authenticator: &stubOpenAIAuthenticator{err: secretFailure},
+			models:        &stubOpenAIModelCatalog{},
+		},
+		"catalog": {
+			authenticator: &stubOpenAIAuthenticator{principal: apikey.Principal{Scopes: []apikey.Scope{apikey.ScopeOpenAI}}},
+			models:        &stubOpenAIModelCatalog{err: secretFailure},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			response := serveOpenAIModels(test.authenticator, test.models, "Bearer valid-key")
+			assertOpenAIError(t, response, http.StatusInternalServerError, "internal_error")
+			if strings.Contains(response.Body.String(), secretFailure.Error()) {
+				t.Fatalf("response leaked internal error: %s", response.Body.String())
+			}
+		})
+	}
+}
+
+func TestOpenAIChatPlaceholderAuthenticatesBeforeReturningNotImplemented(t *testing.T) {
+	authenticator := &stubOpenAIAuthenticator{principal: apikey.Principal{Scopes: []apikey.Scope{apikey.ScopeOpenAI}}}
+	request := httptest.NewRequest(http.MethodPost, "http://tokenmanager.test/v1/chat/completions", nil)
+	request.Header.Set("Authorization", "Bearer valid-key")
+	response := httptest.NewRecorder()
+	NewOpenAIHandler(authenticator, &stubOpenAIModelCatalog{}).ServeHTTP(response, request)
+	assertOpenAIError(t, response, http.StatusNotImplemented, "not_implemented")
+	if authenticator.calls != 1 {
+		t.Fatalf("authentication calls = %d", authenticator.calls)
+	}
+}
+
+func TestOpenAIChatAuthenticatesAndPassesPrincipalToProxy(t *testing.T) {
+	principal := apikey.Principal{
+		APIKeyID: "key-1", Priority: 2, Scopes: []apikey.Scope{apikey.ScopeOpenAI},
+		ModelGrants: []string{"logical-1"},
+	}
+	authenticator := &stubOpenAIAuthenticator{principal: principal}
+	chats := &stubOpenAIChatHandler{}
+	request := httptest.NewRequest(http.MethodPost, "http://tokenmanager.test/v1/chat/completions", strings.NewReader(`{"model":"chat"}`))
+	request.Header.Set("Authorization", "Bearer valid-key")
+	response := httptest.NewRecorder()
+	NewOpenAIHandler(authenticator, &stubOpenAIModelCatalog{}, chats).ServeHTTP(response, request)
+	if response.Code != http.StatusAccepted || chats.calls != 1 || !reflect.DeepEqual(chats.principal, principal) || chats.request == nil {
+		t.Fatalf("response=%d chat calls/principal/request=%d/%+v/%v", response.Code, chats.calls, chats.principal, chats.request)
+	}
+
+	deniedBody := &trackingReadCloser{}
+	denied := httptest.NewRequest(http.MethodPost, "http://tokenmanager.test/v1/chat/completions", nil)
+	denied.Body = deniedBody
+	deniedResponse := httptest.NewRecorder()
+	NewOpenAIHandler(authenticator, &stubOpenAIModelCatalog{}, chats).ServeHTTP(deniedResponse, denied)
+	assertOpenAIError(t, deniedResponse, http.StatusUnauthorized, "invalid_api_key")
+	if deniedBody.read || chats.calls != 1 {
+		t.Fatalf("unauthorized body/chat = %v/%d", deniedBody.read, chats.calls)
+	}
+}
+
+type trackingReadCloser struct {
+	read bool
+}
+
+func (body *trackingReadCloser) Read([]byte) (int, error) {
+	body.read = true
+	return 0, errors.New("body must not be read")
+}
+
+func (*trackingReadCloser) Close() error { return nil }
+
+func serveOpenAIModels(
+	authenticator *stubOpenAIAuthenticator,
+	models *stubOpenAIModelCatalog,
+	authorization string,
+) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodGet, "http://tokenmanager.test/v1/models", nil)
+	request.Header.Set("Authorization", authorization)
+	response := httptest.NewRecorder()
+	NewOpenAIHandler(authenticator, models).ServeHTTP(response, request)
+	return response
+}
+
+func assertOpenAIError(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	if response.Code != status || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("response = %d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
+	}
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Error.Code != code {
+		t.Fatalf("error code = %q, want %q: %s", body.Error.Code, code, response.Body.String())
+	}
+}
+
+var _ io.ReadCloser = (*trackingReadCloser)(nil)

@@ -1,0 +1,90 @@
+package catalog
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+)
+
+// ListRoutableLogicalModels returns only granted LogicalModels with at least
+// one target that is safe to route right now. The entire eligibility decision
+// is evaluated in one SQLite read snapshot.
+func (repository *Repository) ListRoutableLogicalModels(
+	ctx context.Context,
+	logicalModelIDs []string,
+) ([]RoutableLogicalModel, error) {
+	if len(logicalModelIDs) == 0 {
+		return []RoutableLogicalModel{}, nil
+	}
+	if len(logicalModelIDs) > maximumLogicalModels {
+		return nil, fmt.Errorf("%w: too many LogicalModel grants", ErrInvalidInput)
+	}
+	seen := make(map[string]struct{}, len(logicalModelIDs))
+	arguments := make([]any, len(logicalModelIDs))
+	for index, logicalModelID := range logicalModelIDs {
+		if strings.TrimSpace(logicalModelID) == "" || len(logicalModelID) > 128 {
+			return nil, fmt.Errorf("%w: LogicalModel grant id is invalid", ErrInvalidInput)
+		}
+		if _, duplicate := seen[logicalModelID]; duplicate {
+			return nil, fmt.Errorf("%w: duplicate LogicalModel grant", ErrInvalidInput)
+		}
+		seen[logicalModelID] = struct{}{}
+		arguments[index] = logicalModelID
+	}
+
+	tx, err := repository.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin routable LogicalModel list: %w", err)
+	}
+	defer tx.Rollback()
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(arguments)), ",")
+	query := `
+SELECT lm.id, lm.name, lm.created_at
+FROM logical_models AS lm
+WHERE lm.id IN (` + placeholders + `)
+  AND lm.archived_at IS NULL
+  AND lm.enabled = 1
+  AND EXISTS (
+      SELECT 1
+      FROM route_targets AS rt
+      JOIN physical_models AS p ON p.id = rt.physical_model_id
+      JOIN backends AS b ON b.id = p.backend_id
+      JOIN backend_health AS h ON h.backend_id = b.id
+      WHERE rt.logical_model_id = lm.id
+        AND rt.enabled = 1
+        AND p.availability = 'available'
+        AND b.archived_at IS NULL
+        AND b.enabled = 1
+        AND b.verified_revision = b.revision
+        AND h.backend_revision = b.revision
+        AND h.health_state IN ('healthy', 'degraded')
+        AND h.circuit_state = 'closed'
+  )
+ORDER BY lm.name COLLATE BINARY
+LIMIT ?`
+	arguments = append(arguments, maximumLogicalModels+1)
+	rows, err := tx.QueryContext(ctx, query, arguments...)
+	if err != nil {
+		return nil, fmt.Errorf("list routable LogicalModels: %w", err)
+	}
+	defer rows.Close()
+	models := make([]RoutableLogicalModel, 0)
+	for rows.Next() {
+		var model RoutableLogicalModel
+		if err := rows.Scan(&model.ID, &model.Name, &model.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan routable LogicalModel: %w", err)
+		}
+		models = append(models, model)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate routable LogicalModels: %w", err)
+	}
+	if len(models) > maximumLogicalModels {
+		return nil, fmt.Errorf("%w: routable LogicalModel limit exceeded", ErrLogicalModelConflict)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit routable LogicalModel list: %w", err)
+	}
+	return models, nil
+}
