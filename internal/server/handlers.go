@@ -33,22 +33,6 @@ func NewAdminHandler(readiness ReadinessCheck, frontend http.Handler, management
 	return mux
 }
 
-// NewAnthropicHandler exposes an explicit stage-zero placeholder at the
-// planned Claude Messages endpoint.
-func NewAnthropicHandler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/messages", func(response http.ResponseWriter, _ *http.Request) {
-		writeJSON(response, http.StatusNotImplemented, map[string]any{
-			"type": "error",
-			"error": map[string]string{
-				"type":    "not_implemented_error",
-				"message": "Claude-compatible inference is not implemented in stage 0",
-			},
-		})
-	})
-	return mux
-}
-
 func writeJSON(response http.ResponseWriter, status int, value any) {
 	response.Header().Set("Content-Type", "application/json")
 	response.Header().Set("Cache-Control", "no-store")

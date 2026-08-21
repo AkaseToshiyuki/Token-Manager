@@ -10,9 +10,11 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 )
 
-type OpenAIAuthenticator interface {
+type InferenceAuthenticator interface {
 	Authenticate(context.Context, []byte) (apikey.Principal, error)
 }
+
+type OpenAIAuthenticator = InferenceAuthenticator
 
 type OpenAIModelCatalog interface {
 	ListRoutableLogicalModels(context.Context, []string) ([]catalog.RoutableLogicalModel, error)

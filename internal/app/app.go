@@ -203,7 +203,7 @@ func (a *App) buildListeners() error {
 	}{
 		{"admin", a.config.Listeners.Admin, server.NewAdminHandler(readiness, webui.Handler(), adminAPI)},
 		{"openai", a.config.Listeners.OpenAI, server.NewOpenAIHandler(a.apiKeys, a.catalog, a.chat)},
-		{"anthropic", a.config.Listeners.Anthropic, server.NewAnthropicHandler()},
+		{"anthropic", a.config.Listeners.Anthropic, server.NewAnthropicHandler(a.apiKeys)},
 	}
 	for _, definition := range definitions {
 		if !definition.config.Enabled {

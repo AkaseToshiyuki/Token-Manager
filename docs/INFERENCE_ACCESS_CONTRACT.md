@@ -6,7 +6,7 @@
 
 本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
 
-当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL 勾选器的 Web 管理页、OpenAI `GET /v1/models`、文本子集 `POST /v1/chat/completions` JSON/SSE 代理与进程内严格优先队列已实现；Claude 适配、队列公平扩展和精确计量仍为规划。
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL 勾选器的 Web 管理页、OpenAI `GET /v1/models`、文本子集 `POST /v1/chat/completions` JSON/SSE 代理、进程内严格优先队列及 Claude 独立鉴权/版本门禁已实现；Claude Messages 协议适配、队列公平扩展和精确计量仍为规划。
 
 ## 1. 本切片范围
 
@@ -228,8 +228,10 @@ rotate 要求 `{ "revision": 2, "overlap_seconds": 300 }`，返回新 resource �
 
 ### 7.2 Claude listener
 
-- 规划：只接受一个 `x-api-key`，复用相同 principal 与 credential verifier。
-- 规划：要求受支持的 `anthropic-version` 后才读取 body。
+- 只接受一个非空 `x-api-key`，复用相同 principal 与 credential verifier；缺失、重复、格式错误、未知、过期或 revoked Key 统一返回 401 `authentication_error`。
+- 只接受一个值为 `2023-06-01` 的 `anthropic-version`；缺失、重复或其他版本返回 400 `invalid_request_error`。当前不接受 `anthropic-beta`，避免宣称未实现的扩展语义。
+- 必须在 Key 鉴权、`claude` scope 和版本检查完成后才允许 Messages 适配器读取 body；scope 不符返回 403 `permission_error`。
+- query 参数和 `Authorization` header 均拒绝；它们不能作为替代凭据，也不能与 `x-api-key` 混用。
 - 管理 Cookie 与 OpenAI Authorization 不能替代 `x-api-key`。
 
 ### 7.3 Principal

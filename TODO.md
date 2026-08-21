@@ -71,7 +71,7 @@
 ## 阶段 6：Claude Messages
 
 - [ ] POST /v1/messages JSON/SSE
-- [ ] x-api-key 与统一 principal
+- [x] x-api-key、anthropic-version 与统一 principal 门禁
 - [ ] 内容块、工具、stop reason 和 usage 映射
 - [ ] Claude SDK contract tests
 

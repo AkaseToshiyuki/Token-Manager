@@ -64,8 +64,8 @@ func TestAppStartsThreeListenersAndServesProbes(t *testing.T) {
 		t.Fatalf("POST anthropic placeholder: %v", err)
 	}
 	response.Body.Close()
-	if response.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("anthropic status = %d, want 501", response.StatusCode)
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("anthropic status = %d, want 400", response.StatusCode)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
