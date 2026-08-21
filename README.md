@@ -72,6 +72,7 @@ make dev
 - [定价与账单契约](docs/BILLING_CONTRACT.md)
 - [告警与邮件契约](docs/ALERTING_CONTRACT.md)
 - [本地安装与服务管理](docs/DEPLOYMENT.md)
+- [V1 交付说明与验收边界](docs/V1_RELEASE_NOTES.md)
 
 ## 项目边界
 
