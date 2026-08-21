@@ -6,7 +6,7 @@
 
 本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
 
-当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL 勾选器的 Web 管理页、OpenAI `GET /v1/models`、文本子集 `POST /v1/chat/completions` JSON/SSE、Claude 纯文本 `POST /v1/messages` JSON/SSE、进程内严格优先队列与可信上游 usage/时间/错误计量已实现；结构化内容块/工具、队列公平扩展、统计聚合与计费仍为规划。
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL 勾选器的 Web 管理页、OpenAI `GET /v1/models`、文本子集 `POST /v1/chat/completions` JSON/SSE、Claude 纯文本 `POST /v1/messages` JSON/SSE、进程内严格优先队列、可信上游 usage/时间/错误计量，以及 Owner 用量统计 API/Web 已实现；结构化内容块/工具、队列公平扩展、预计算聚合与计费仍为规划。
 
 ## 1. 本切片范围
 
@@ -22,7 +22,7 @@
 
 - Claude/OpenAI 的工具、结构化内容块、多模态、thinking/reasoning 等扩展能力。
 - 等待老化、同级 per-Key DRR、RPM/TPM/每 Key 并发/Token 限额执行、引擎压力采集与透明重试。
-- Token 统计聚合与管理查询、价格、额度、账单和邮件告警。
+- Token 预计算聚合/CSV、价格、额度、账单和邮件告警。
 - capability 探测与需要能力条件的路由。
 
 ## 2. 逻辑模型

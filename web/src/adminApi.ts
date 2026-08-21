@@ -192,6 +192,60 @@ export interface IssuedAPIKey {
   api_key: string;
 }
 
+export type UsageBucket = 'minute' | 'hour' | 'day';
+
+export interface UsageMetrics {
+  requests: number;
+  succeeded: number;
+  failed: number;
+  canceled: number;
+  metered_requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  exact_tokens: number;
+  estimated_tokens: number;
+  average_queue_us: number | null;
+  average_ttft_us: number | null;
+  average_output_tps_milli: number | null;
+}
+
+export interface UsageTimeBucket extends UsageMetrics {
+  start_at: number;
+}
+
+export interface UsageDimension extends UsageMetrics {
+  id: string;
+  name: string;
+}
+
+export interface UsageReport {
+  generated_at: number;
+  from: number;
+  to: number;
+  bucket: UsageBucket;
+  bucket_ms: number;
+  filters: {
+    api_key_id?: string;
+    logical_model_id?: string;
+    backend_id?: string;
+  };
+  summary: UsageMetrics;
+  series: UsageTimeBucket[];
+  by_api_key: UsageDimension[];
+  by_logical_model: UsageDimension[];
+  by_backend: UsageDimension[];
+}
+
+export interface UsageQueryInput {
+  from: number;
+  to: number;
+  bucket: UsageBucket;
+  api_key_id?: string;
+  logical_model_id?: string;
+  backend_id?: string;
+}
+
 interface ErrorEnvelope {
   error?: {
     code?: unknown;
@@ -509,6 +563,99 @@ function parseIssuedAPIKey(body: unknown): IssuedAPIKey {
   return { resource: parseAPIKey(body.resource), api_key: body.api_key };
 }
 
+function invalidUsageResponse(): never {
+  throw new AdminApiError(
+    'invalid_response',
+    '管理服务返回了无效的用量统计，请检查服务版本。',
+    200,
+  );
+}
+
+function parseUsageMetrics(body: unknown): UsageMetrics {
+  if (!isRecord(body)) return invalidUsageResponse();
+  const integers = [
+    body.requests,
+    body.succeeded,
+    body.failed,
+    body.canceled,
+    body.metered_requests,
+    body.input_tokens,
+    body.output_tokens,
+    body.total_tokens,
+    body.exact_tokens,
+    body.estimated_tokens,
+  ];
+  const nullableInteger = (value: unknown) =>
+    value === null || (Number.isSafeInteger(value) && (value as number) >= 0);
+  if (
+    integers.some((value) => !Number.isSafeInteger(value) || (value as number) < 0) ||
+    (body.succeeded as number) + (body.failed as number) + (body.canceled as number) >
+      (body.requests as number) ||
+    (body.metered_requests as number) > (body.requests as number) ||
+    (body.input_tokens as number) + (body.output_tokens as number) !==
+      (body.total_tokens as number) ||
+    (body.exact_tokens as number) + (body.estimated_tokens as number) !==
+      (body.total_tokens as number) ||
+    !nullableInteger(body.average_queue_us) ||
+    !nullableInteger(body.average_ttft_us) ||
+    !nullableInteger(body.average_output_tps_milli)
+  ) {
+    return invalidUsageResponse();
+  }
+  return body as unknown as UsageMetrics;
+}
+
+function parseUsageDimension(body: unknown): UsageDimension {
+  if (!isRecord(body) || typeof body.id !== 'string' || typeof body.name !== 'string') {
+    return invalidUsageResponse();
+  }
+  return { id: body.id, name: body.name, ...parseUsageMetrics(body) };
+}
+
+function parseUsageTimeBucket(body: unknown): UsageTimeBucket {
+  if (!isRecord(body) || !Number.isSafeInteger(body.start_at)) return invalidUsageResponse();
+  return { start_at: body.start_at as number, ...parseUsageMetrics(body) };
+}
+
+function parseUsageReport(body: unknown): UsageReport {
+  if (
+    !isRecord(body) ||
+    !isRecord(body.filters) ||
+    !Number.isSafeInteger(body.generated_at) ||
+    !Number.isSafeInteger(body.from) ||
+    !Number.isSafeInteger(body.to) ||
+    (body.bucket !== 'minute' && body.bucket !== 'hour' && body.bucket !== 'day') ||
+    !Number.isSafeInteger(body.bucket_ms) ||
+    (body.bucket_ms as number) <= 0 ||
+    !Array.isArray(body.series) ||
+    !Array.isArray(body.by_api_key) ||
+    !Array.isArray(body.by_logical_model) ||
+    !Array.isArray(body.by_backend)
+  ) {
+    return invalidUsageResponse();
+  }
+  for (const value of [
+    body.filters.api_key_id,
+    body.filters.logical_model_id,
+    body.filters.backend_id,
+  ]) {
+    if (value !== undefined && typeof value !== 'string') return invalidUsageResponse();
+  }
+  return {
+    generated_at: body.generated_at as number,
+    from: body.from as number,
+    to: body.to as number,
+    bucket: body.bucket,
+    bucket_ms: body.bucket_ms as number,
+    filters: body.filters,
+    summary: parseUsageMetrics(body.summary),
+    series: body.series.map(parseUsageTimeBucket),
+    by_api_key: body.by_api_key.map(parseUsageDimension),
+    by_logical_model: body.by_logical_model.map(parseUsageDimension),
+    by_backend: body.by_backend.map(parseUsageDimension),
+  };
+}
+
 function mutationHeaders(): HeadersInit {
   const csrfToken = readCookie('tm_admin_csrf');
   if (!csrfToken) {
@@ -798,6 +945,26 @@ export async function revealAPIKey(id: string, fetcher?: Fetcher): Promise<Issue
     fetcher,
   );
   return parseIssuedAPIKey(body);
+}
+
+export async function getUsageReport(
+  input: UsageQueryInput,
+  fetcher?: Fetcher,
+): Promise<UsageReport> {
+  const query = new URLSearchParams({
+    from: String(input.from),
+    to: String(input.to),
+    bucket: input.bucket,
+  });
+  if (input.api_key_id) query.set('api_key_id', input.api_key_id);
+  if (input.logical_model_id) query.set('logical_model_id', input.logical_model_id);
+  if (input.backend_id) query.set('backend_id', input.backend_id);
+  const body = await request(
+    `/api/admin/v1/usage?${query.toString()}`,
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  return parseUsageReport(body);
 }
 
 export function adminErrorMessage(error: unknown): string {

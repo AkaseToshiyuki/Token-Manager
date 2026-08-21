@@ -1,6 +1,6 @@
 # TokenManager 请求计量契约
 
-状态：阶段 5 实时代理计量与管理查询；预计算聚合、Web、限额和计费接线仍为规划
+状态：阶段 5 实时代理计量、管理查询与 Web 仪表盘；预计算聚合、限额和计费接线仍为规划
 
 日期：2026-08-21
 
@@ -57,9 +57,9 @@ output_tps_milli = round_half_up(output_tokens * 1_000_000_000 / generation_dura
 
 ## 6. 当前与规划
 
-当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态、不可删除约束，OpenAI/Claude JSON/SSE 代理的 request、attempt、终态、可信 usage 和时间精确度接线，以及 Owner 管理统计查询。计量创建失败时请求在进入上游前失败关闭；终态持久化失败会生成脱敏服务日志，恢复/outbox 仍为规划。
+当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态、不可删除约束，OpenAI/Claude JSON/SSE 代理的 request、attempt、终态、可信 usage 和时间精确度接线，以及 Owner 管理统计查询与 Web 仪表盘。计量创建失败时请求在进入上游前失败关闭；终态持久化失败会生成脱敏服务日志，恢复/outbox 仍为规划。
 
-以下仍为规划：崩溃恢复、终态 outbox、1m/1h/1d 预计算 rollup、Web 图表、CSV、per-Key 限额、版本价格、ledger、账单与告警。
+以下仍为规划：崩溃恢复、终态 outbox、1m/1h/1d 预计算 rollup、CSV、per-Key 限额、版本价格、ledger、账单与告警。
 
 ## 7. 管理统计查询
 
@@ -79,4 +79,4 @@ GET /api/admin/v1/usage?from=<unix-ms>&to=<unix-ms>&bucket=minute|hour|day
 - 返回当前资源显示名与内部 id，不返回 API Key raw/public id/digest、Prompt、响应、上游 URL、物理 model id 或 Backend 凭据。
 - 端点只接受有效 Owner 管理会话，不接受推理 API Key；响应设置 `Cache-Control: no-store`。
 
-首个实现直接从不可变原始记录聚合，适合单实例 V1；预计算 rollup、CSV 和保留策略仍为规划。
+首个实现直接从不可变原始记录聚合，适合单实例 V1。Web 提供 1 小时、24 小时、7 天和 30 天窗口，Token 柱状图、计量覆盖率、成功率、queue/TTFT/TPS，以及 Key/LogicalModel/Backend 维度表；预计算 rollup、CSV 和保留策略仍为规划。
