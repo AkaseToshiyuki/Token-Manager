@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io/fs"
 	"os"
@@ -98,6 +99,122 @@ func TestMigrateRejectsChangedAppliedMigration(t *testing.T) {
 	err = Migrate(ctx, store.DB(), changed)
 	if err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("Migrate error = %v, want checksum error", err)
+	}
+}
+
+func TestCatalogHardeningMigrationQuarantinesLegacyEnabledAndRepairsWatermarks(t *testing.T) {
+	ctx := context.Background()
+	database, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	database.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = database.Close() })
+	if _, err := database.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
+		t.Fatal(err)
+	}
+
+	legacy := testMigrationMap(t)
+	delete(legacy, "0005_catalog_hardening.sql")
+	if err := Migrate(ctx, database, legacy); err != nil {
+		t.Fatalf("apply legacy migrations: %v", err)
+	}
+	if _, err := database.ExecContext(ctx, `
+INSERT INTO backends (
+    id, name, base_url, configured_provider, effective_provider,
+    provider_confidence, enabled, revision, created_at, updated_at
+) VALUES
+    ('legacy-enabled', 'legacy-enabled', 'http://localhost:8300', 'auto', 'vllm', 'high', 1, 7, 100, 200),
+    ('missing-health', 'missing-health', 'http://localhost:8301', 'auto', NULL, NULL, 0, 2, 100, 200);
+
+INSERT INTO backend_health (
+    backend_id, health_state, circuit_state, consecutive_failures,
+    consecutive_successes, last_probe_at, last_success_at, last_latency_ms,
+    last_reason_code, circuit_open_until, backend_revision, updated_at
+) VALUES (
+    'legacy-enabled', 'healthy', 'closed', 0, 0, 1200, 1200, 1,
+    'probe_ok', NULL, 7, 1200
+);
+
+INSERT INTO physical_models (
+    id, backend_id, upstream_model_id, owned_by, availability,
+    first_seen_at, last_seen_at, unavailable_since, metadata_json
+) VALUES
+    ('model-legacy', 'legacy-enabled', 'legacy-model', '', 'available', 50, 1234, NULL, '{}'),
+    ('model-negative', 'missing-health', 'negative-model', '', 'available', -10, -5, NULL, '{}');
+`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Migrate(ctx, database, testMigrationMap(t)); err != nil {
+		t.Fatalf("apply catalog hardening migration: %v", err)
+	}
+
+	var enabled, revision int64
+	var verified, pendingRevision sql.NullInt64
+	var pendingMode sql.NullString
+	if err := database.QueryRowContext(ctx, `
+SELECT enabled, revision, verified_revision, pending_verified_revision, pending_verification_mode
+FROM backends WHERE id = 'legacy-enabled'`).Scan(
+		&enabled, &revision, &verified, &pendingRevision, &pendingMode,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if enabled != 0 || revision != 8 || verified.Valid || pendingRevision.Valid || pendingMode.Valid {
+		t.Fatalf("legacy quarantine state = enabled:%d revision:%d verified:%v pending:%v/%v",
+			enabled, revision, verified, pendingRevision, pendingMode)
+	}
+	var healthState, reason string
+	var healthRevision, watermark int64
+	if err := database.QueryRowContext(ctx, `
+SELECT health_state, last_reason_code, backend_revision, last_discovery_at
+FROM backend_health WHERE backend_id = 'legacy-enabled'`).Scan(
+		&healthState, &reason, &healthRevision, &watermark,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if healthState != "disabled" || reason != "catalog_legacy_quarantined" || healthRevision != 8 || watermark != 1234 {
+		t.Fatalf("legacy health = %s/%s revision:%d watermark:%d", healthState, reason, healthRevision, watermark)
+	}
+	var repairedState string
+	var repairedRevision, repairedWatermark int64
+	if err := database.QueryRowContext(ctx, `
+SELECT health_state, backend_revision, last_discovery_at
+FROM backend_health WHERE backend_id = 'missing-health'`).Scan(
+		&repairedState, &repairedRevision, &repairedWatermark,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if repairedState != "disabled" || repairedRevision != 2 || repairedWatermark != 0 {
+		t.Fatalf("repaired missing health = %s revision:%d watermark:%d", repairedState, repairedRevision, repairedWatermark)
+	}
+	var auditCount, eventCount int
+	if err := database.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM audit_logs WHERE resource_id = 'legacy-enabled'`).Scan(&auditCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM backend_health_events WHERE backend_id = 'legacy-enabled'`).Scan(&eventCount); err != nil {
+		t.Fatal(err)
+	}
+	if auditCount != 1 || eventCount != 1 {
+		t.Fatalf("quarantine audit/events = %d/%d, want 1/1", auditCount, eventCount)
+	}
+	if _, err := database.ExecContext(ctx, `
+UPDATE backends SET enabled = 1 WHERE id = 'missing-health'`); err == nil {
+		t.Fatal("migration left direct enabled UPDATE unguarded")
+	}
+	var integrity string
+	if err := database.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil || integrity != "ok" {
+		t.Fatalf("integrity_check = %q / %v", integrity, err)
+	}
+	rows, err := database.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		t.Fatal("foreign_key_check returned a violation")
 	}
 }
 

@@ -2,7 +2,10 @@
 // It deliberately performs no DNS, HTTP, or other network I/O.
 package catalog
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 type Provider string
 
@@ -20,6 +23,35 @@ const (
 	ConfidenceMedium ProviderConfidence = "medium"
 	ConfidenceLow    ProviderConfidence = "low"
 )
+
+type ProviderEvidenceSource string
+
+const (
+	EvidenceSourceVersion ProviderEvidenceSource = "version"
+	EvidenceSourceProps   ProviderEvidenceSource = "props"
+	EvidenceSourceModels  ProviderEvidenceSource = "models"
+)
+
+type ProviderEvidenceCode string
+
+const (
+	EvidenceCodeVLLMVersion   ProviderEvidenceCode = "vllm_version"
+	EvidenceCodeLlamaCPPProps ProviderEvidenceCode = "llama_cpp_props"
+	EvidenceCodeGenericModels ProviderEvidenceCode = "generic_models"
+)
+
+// ProviderEvidence is a bounded, typed fingerprint result. Summary must be a
+// redacted description assembled by trusted adapter code, never a raw
+// upstream response body.
+type ProviderEvidence struct {
+	Provider   Provider
+	Source     ProviderEvidenceSource
+	Code       ProviderEvidenceCode
+	Confidence ProviderConfidence
+	ObservedAt time.Time
+	ExpiresAt  *time.Time
+	Summary    string
+}
 
 type CredentialType string
 
@@ -58,6 +90,7 @@ type Backend struct {
 	Credential         CredentialView
 	Enabled            bool
 	Revision           int64
+	VerifiedRevision   int64
 	CreatedAt          int64
 	UpdatedAt          int64
 	ArchivedAt         *int64
@@ -84,6 +117,68 @@ type UpdateBackendInput struct {
 	ProviderConfidence ProviderConfidence
 }
 
+// CredentialUpdate makes update credential semantics explicit.  Preserve is
+// distinct from Clear, and secrets remain write-only inputs.
+type CredentialUpdateMode string
+
+const (
+	CredentialPreserve CredentialUpdateMode = "preserve"
+	CredentialReplace  CredentialUpdateMode = "replace"
+	CredentialClear    CredentialUpdateMode = "clear"
+)
+
+type CredentialUpdate struct {
+	Mode   CredentialUpdateMode
+	Secret []byte
+}
+
+func PreserveCredential() CredentialUpdate {
+	return CredentialUpdate{Mode: CredentialPreserve}
+}
+
+func ReplaceCredential(secret []byte) CredentialUpdate {
+	return CredentialUpdate{Mode: CredentialReplace, Secret: secret}
+}
+
+func RemoveCredential() CredentialUpdate {
+	return CredentialUpdate{Mode: CredentialClear}
+}
+
+// VerifiedProbeSnapshot contains only bounded, fully parsed observations from
+// network work that completed before a catalog transaction starts.  It never
+// contains an upstream response body or credential.
+type VerifiedProbeSnapshot struct {
+	ObservedAt         time.Time
+	EffectiveProvider  Provider
+	ProviderConfidence ProviderConfidence
+	HealthState        HealthState
+	LatencyMillis      int64
+	ReasonCode         HealthReasonCode
+	Models             ModelDiscoveryResult
+	ProviderEvidence   []ProviderEvidence
+}
+
+// CreateVerifiedBackendInput creates an enabled Backend from a successful
+// out-of-transaction probe.  Disabled drafts continue to use Create.
+type CreateVerifiedBackendInput struct {
+	Name               string
+	BaseURL            string
+	ConfiguredProvider Provider
+	Credential         CredentialInput
+	Probe              VerifiedProbeSnapshot
+}
+
+// UpdateVerifiedBackendInput atomically commits connection-affecting changes,
+// an optional credential mutation, and the already-validated probe snapshot.
+// It is also the only way to transition a disabled Backend to enabled.
+type UpdateVerifiedBackendInput struct {
+	Name               string
+	BaseURL            string
+	ConfiguredProvider Provider
+	Credential         CredentialUpdate
+	Probe              VerifiedProbeSnapshot
+}
+
 type MutationKind string
 
 const (
@@ -94,6 +189,11 @@ const (
 	MutationReplaceCredential MutationKind = "replace_credential"
 	MutationClearCredential   MutationKind = "clear_credential"
 	MutationArchive           MutationKind = "archive"
+	MutationReconcileModels   MutationKind = "reconcile_models"
+	MutationCreateVerified    MutationKind = "create_verified"
+	MutationUpdateVerified    MutationKind = "update_verified"
+	MutationUpdateToDisabled  MutationKind = "update_to_disabled"
+	MutationUpdateDraft       MutationKind = MutationUpdateToDisabled
 )
 
 // Mutation is safe for audit extensions: it contains field names, never a
@@ -103,6 +203,7 @@ type Mutation struct {
 	BackendID     string
 	Revision      int64
 	ChangedFields []string
+	ReasonCode    HealthReasonCode
 }
 
 type HealthState string
@@ -113,6 +214,30 @@ const (
 	HealthDegraded  HealthState = "degraded"
 	HealthUnhealthy HealthState = "unhealthy"
 	HealthDisabled  HealthState = "disabled"
+)
+
+type HealthReasonCode string
+
+const (
+	ReasonProbeOK              HealthReasonCode = "probe_ok"
+	ReasonOverloaded           HealthReasonCode = "overloaded"
+	ReasonAuthenticationFailed HealthReasonCode = "authentication_failed"
+	ReasonLoading              HealthReasonCode = "loading"
+	ReasonUpstreamServerError  HealthReasonCode = "upstream_server_error"
+	ReasonUnexpectedStatus     HealthReasonCode = "unexpected_status"
+	ReasonInvalidResponse      HealthReasonCode = "invalid_response"
+	ReasonTransportFailure     HealthReasonCode = "transport_failure"
+	ReasonTimeout              HealthReasonCode = "timeout"
+
+	ReasonConfigurationChanged HealthReasonCode = "catalog_configuration_changed"
+	ReasonCredentialChanged    HealthReasonCode = "catalog_credential_changed"
+	ReasonBackendDisabled      HealthReasonCode = "catalog_backend_disabled"
+	ReasonBackendEnabled       HealthReasonCode = "catalog_backend_enabled"
+	ReasonBackendArchived      HealthReasonCode = "catalog_backend_archived"
+	ReasonLegacyQuarantined    HealthReasonCode = "catalog_legacy_quarantined"
+	ReasonCircuitOpened        HealthReasonCode = "circuit_opened"
+	ReasonCircuitHalfOpened    HealthReasonCode = "circuit_half_opened"
+	ReasonCircuitRecovered     HealthReasonCode = "circuit_recovered"
 )
 
 type CircuitState string
@@ -164,4 +289,7 @@ var (
 	ErrStaleProbeResult        = errors.New("stale probe result")
 	ErrIncompleteModelSnapshot = errors.New("model snapshot is incomplete")
 	ErrCredentialEnvelope      = errors.New("invalid credential envelope")
+	ErrCredentialCallback      = errors.New("credential callback failed")
+	ErrVerifiedProbeRequired   = errors.New("verified probe snapshot required")
+	ErrBackendNotEnabled       = errors.New("backend is not enabled")
 )

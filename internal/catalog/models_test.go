@@ -1,7 +1,9 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"reflect"
 	"testing"
@@ -146,6 +148,110 @@ func TestReconcileModelsRejectsStaleBackendRevisionWithoutChanges(t *testing.T) 
 	}
 	if !reflect.DeepEqual(after, before) {
 		t.Fatalf("stale reconciliation changed models\nbefore: %+v\nafter:  %+v", before, after)
+	}
+}
+
+func TestReconcileModelsRejectsOlderOrEqualDiscoveryWatermark(t *testing.T) {
+	repository, database, clock, _ := newTestRepository(t)
+	ctx := context.Background()
+	backend := createTestBackend(t, repository, "watermark", "http://localhost:8004", NoCredential())
+	observed := clock.Now()
+	if err := repository.ReconcileModels(ctx, backend.ID, backend.Revision, observed, ModelDiscoveryResult{
+		Complete: true,
+		Models:   []DiscoveredModel{{UpstreamModelID: "stable", MetadataJSON: `{}`}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := repository.ListModels(ctx, backend.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, staleTime := range []time.Time{observed, observed.Add(-time.Millisecond)} {
+		err := repository.ReconcileModels(ctx, backend.ID, backend.Revision, staleTime, ModelDiscoveryResult{
+			Complete: true,
+			Models:   []DiscoveredModel{{UpstreamModelID: "must-not-appear", MetadataJSON: `{}`}},
+		})
+		if !errors.Is(err, ErrStaleProbeResult) {
+			t.Fatalf("snapshot at %s error = %v, want stale", staleTime, err)
+		}
+	}
+	after, err := repository.ListModels(ctx, backend.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("stale snapshot changed models\nbefore: %+v\nafter:  %+v", before, after)
+	}
+	var watermark int64
+	if err := database.DB().QueryRow(`
+SELECT last_discovery_at FROM backend_health WHERE backend_id = ?`, backend.ID).Scan(&watermark); err != nil {
+		t.Fatal(err)
+	}
+	if watermark != observed.UnixMilli() || after[0].LastSeenAt != observed.UnixMilli() {
+		t.Fatalf("watermark/last_seen moved: watermark=%d model=%+v", watermark, after[0])
+	}
+}
+
+func TestReconcileModelsAuditHookSharesTransactionAndRollsBack(t *testing.T) {
+	repository, database, clock, _ := newTestRepository(t)
+	ctx := context.Background()
+	backend := createTestBackend(t, repository, "model-audit", "http://localhost:8005", NoCredential())
+	if err := repository.ReconcileModels(ctx, backend.ID, backend.Revision, clock.Now(), ModelDiscoveryResult{
+		Complete: true,
+		Models:   []DiscoveredModel{{UpstreamModelID: "before", MetadataJSON: `{}`}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := repository.ListModels(ctx, backend.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var beforeWatermark int64
+	if err := database.DB().QueryRow(`
+SELECT last_discovery_at FROM backend_health WHERE backend_id = ?`, backend.ID).Scan(&beforeWatermark); err != nil {
+		t.Fatal(err)
+	}
+
+	hookFailure := errors.New("model audit failed")
+	var captured Mutation
+	failing, err := NewRepository(
+		database.DB(),
+		bytes.Repeat([]byte{0x7a}, masterKeyBytes),
+		WithClock(clock.Now),
+		WithMutationHook(MutationHookFunc(func(_ context.Context, _ *sql.Tx, mutation Mutation) error {
+			captured = mutation
+			return hookFailure
+		})),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(time.Minute)
+	err = failing.ReconcileModels(ctx, backend.ID, backend.Revision, clock.Now(), ModelDiscoveryResult{
+		Complete: true,
+		Models:   []DiscoveredModel{{UpstreamModelID: "after", MetadataJSON: `{}`}},
+	})
+	if !errors.Is(err, hookFailure) {
+		t.Fatalf("ReconcileModels error = %v, want hook failure", err)
+	}
+	if captured.Kind != MutationReconcileModels || captured.BackendID != backend.ID ||
+		captured.Revision != backend.Revision || !reflect.DeepEqual(captured.ChangedFields, []string{"models"}) {
+		t.Fatalf("captured mutation = %+v", captured)
+	}
+	after, err := repository.ListModels(ctx, backend.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("hook failure changed models\nbefore: %+v\nafter:  %+v", before, after)
+	}
+	var afterWatermark int64
+	if err := database.DB().QueryRow(`
+SELECT last_discovery_at FROM backend_health WHERE backend_id = ?`, backend.ID).Scan(&afterWatermark); err != nil {
+		t.Fatal(err)
+	}
+	if afterWatermark != beforeWatermark {
+		t.Fatalf("hook failure advanced watermark: before=%d after=%d", beforeWatermark, afterWatermark)
 	}
 }
 

@@ -28,6 +28,10 @@ func (repository *Repository) ReconcileModels(
 	if strings.TrimSpace(backendID) == "" || backendRevision < 1 || observedAt.IsZero() {
 		return fmt.Errorf("%w: Backend id, revision, and observation time are required", ErrInvalidInput)
 	}
+	observedMillis := observedAt.UTC().UnixMilli()
+	if observedMillis < 0 {
+		return fmt.Errorf("%w: observation time must not precede the Unix epoch", ErrInvalidInput)
+	}
 	models, err := validateModelSnapshot(result.Models)
 	if err != nil {
 		return err
@@ -44,7 +48,44 @@ func (repository *Repository) ReconcileModels(
 	if backend.Revision != backendRevision {
 		return ErrStaleProbeResult
 	}
-	observedMillis := observedAt.UTC().UnixMilli()
+	if !backend.Enabled || backend.VerifiedRevision != backend.Revision {
+		return ErrBackendNotEnabled
+	}
+	if err := rejectStaleDiscovery(ctx, tx, backendID, observedMillis, false); err != nil {
+		return err
+	}
+	if err := applyModelSnapshot(ctx, tx, repository, backendID, observedMillis, models); err != nil {
+		return err
+	}
+	update, err := tx.ExecContext(ctx, `
+UPDATE backend_health SET last_discovery_at = ?, updated_at = ?
+WHERE backend_id = ? AND backend_revision = ?`,
+		observedMillis, repository.now().UTC().UnixMilli(), backendID, backendRevision)
+	if err != nil {
+		return fmt.Errorf("advance Backend discovery watermark: %w", err)
+	}
+	if err := requireOneRow(update); err != nil {
+		return ErrStaleProbeResult
+	}
+	if err := repository.runHook(ctx, tx, Mutation{
+		Kind: MutationReconcileModels, BackendID: backendID, Revision: backendRevision, ChangedFields: []string{"models"},
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit model reconciliation: %w", err)
+	}
+	return nil
+}
+
+func applyModelSnapshot(
+	ctx context.Context,
+	tx *sql.Tx,
+	repository *Repository,
+	backendID string,
+	observedMillis int64,
+	models []DiscoveredModel,
+) error {
 	if _, err := tx.ExecContext(ctx, `
 UPDATE physical_models SET
     availability = 'unavailable',
@@ -79,9 +120,6 @@ ON CONFLICT(backend_id, upstream_model_id) DO UPDATE SET
 		if err != nil {
 			return fmt.Errorf("reconcile PhysicalModel: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit model reconciliation: %w", err)
 	}
 	return nil
 }

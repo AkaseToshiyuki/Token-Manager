@@ -57,19 +57,52 @@ func newTestRepository(t *testing.T, options ...Option) (*Repository, *store.Sto
 
 func createTestBackend(t *testing.T, repository *Repository, name, baseURL string, credential CredentialInput) Backend {
 	t.Helper()
-	backend, err := repository.Create(context.Background(), CreateBackendInput{
+	backend, err := repository.CreateFromVerifiedProbe(context.Background(), CreateVerifiedBackendInput{
 		Name:               name,
 		BaseURL:            baseURL,
 		ConfiguredProvider: ProviderAuto,
-		EffectiveProvider:  ProviderVLLM,
-		ProviderConfidence: ConfidenceHigh,
-		Enabled:            true,
 		Credential:         credential,
+		Probe:              verifiedSnapshot(repository.now().UTC().Add(-time.Millisecond), nil),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return backend
+}
+
+func verifiedSnapshot(observedAt time.Time, models []DiscoveredModel) VerifiedProbeSnapshot {
+	return VerifiedProbeSnapshot{
+		ObservedAt:         observedAt,
+		EffectiveProvider:  ProviderVLLM,
+		ProviderConfidence: ConfidenceHigh,
+		HealthState:        HealthHealthy,
+		LatencyMillis:      12,
+		ReasonCode:         "probe_ok",
+		Models:             ModelDiscoveryResult{Complete: true, Models: models},
+		ProviderEvidence:   []ProviderEvidence{canonicalEvidence(ProviderVLLM, observedAt)},
+	}
+}
+
+func canonicalEvidence(provider Provider, observedAt time.Time) ProviderEvidence {
+	switch provider {
+	case ProviderVLLM:
+		return ProviderEvidence{
+			Provider: provider, Source: EvidenceSourceVersion, Code: EvidenceCodeVLLMVersion,
+			Confidence: ConfidenceHigh, ObservedAt: observedAt, Summary: evidenceSummaryVLLM,
+		}
+	case ProviderLlamaCPP:
+		return ProviderEvidence{
+			Provider: provider, Source: EvidenceSourceProps, Code: EvidenceCodeLlamaCPPProps,
+			Confidence: ConfidenceHigh, ObservedAt: observedAt, Summary: evidenceSummaryLlama,
+		}
+	case ProviderGenericOpenAI:
+		return ProviderEvidence{
+			Provider: provider, Source: EvidenceSourceModels, Code: EvidenceCodeGenericModels,
+			Confidence: ConfidenceLow, ObservedAt: observedAt, Summary: evidenceSummaryGeneric,
+		}
+	default:
+		return ProviderEvidence{}
+	}
 }
 
 func TestRepositoryCRUDRevisionAndCredentialPatchSemantics(t *testing.T) {
@@ -140,18 +173,34 @@ func TestRepositoryCRUDRevisionAndCredentialPatchSemantics(t *testing.T) {
 	}
 	assertHealthState(t, database, backend.ID, HealthDisabled, CircuitClosed, 3)
 	clock.Advance(time.Second)
-	enabled, err := repository.Enable(ctx, backend.ID, disabled.Revision)
+	_, err = repository.Enable(ctx, backend.ID, disabled.Revision)
+	if !errors.Is(err, ErrVerifiedProbeRequired) {
+		t.Fatalf("Enable without probe error = %v, want verified probe required", err)
+	}
+	enabled, err := repository.UpdateFromVerifiedProbe(ctx, backend.ID, disabled.Revision, UpdateVerifiedBackendInput{
+		Name:               disabled.Name,
+		BaseURL:            disabled.BaseURL,
+		ConfiguredProvider: disabled.ConfiguredProvider,
+		Credential:         PreserveCredential(),
+		Probe:              verifiedSnapshot(clock.Now(), nil),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !enabled.Enabled || enabled.Revision != 4 {
 		t.Fatalf("enabled Backend = %+v", enabled)
 	}
-	assertHealthState(t, database, backend.ID, HealthUnknown, CircuitClosed, 4)
+	assertHealthState(t, database, backend.ID, HealthHealthy, CircuitClosed, 4)
 
 	clock.Advance(time.Second)
 	secondSecret := []byte("replacement-db-secret")
-	replaced, err := repository.ReplaceBearerCredential(ctx, backend.ID, enabled.Revision, secondSecret)
+	replaced, err := repository.UpdateFromVerifiedProbe(ctx, backend.ID, enabled.Revision, UpdateVerifiedBackendInput{
+		Name:               enabled.Name,
+		BaseURL:            enabled.BaseURL,
+		ConfiguredProvider: enabled.ConfiguredProvider,
+		Credential:         ReplaceCredential(secondSecret),
+		Probe:              verifiedSnapshot(clock.Now(), nil),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +221,13 @@ func TestRepositoryCRUDRevisionAndCredentialPatchSemantics(t *testing.T) {
 	clearBytes(plaintext)
 
 	clock.Advance(time.Second)
-	cleared, err := repository.ClearCredential(ctx, backend.ID, replaced.Revision)
+	cleared, err := repository.UpdateFromVerifiedProbe(ctx, backend.ID, replaced.Revision, UpdateVerifiedBackendInput{
+		Name:               replaced.Name,
+		BaseURL:            replaced.BaseURL,
+		ConfiguredProvider: replaced.ConfiguredProvider,
+		Credential:         RemoveCredential(),
+		Probe:              verifiedSnapshot(clock.Now(), nil),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,13 +291,6 @@ INSERT INTO backend_health_events (
 ) VALUES (?, 'unknown', 'healthy', 'closed', 'closed', 'probe_ok', ?, ?)`, backend.ID, clock.Now().UnixMilli(), backend.Revision); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.DB().Exec(`
-INSERT INTO provider_evidence (
-    backend_id, provider, evidence_source, evidence_code, confidence,
-    observed_at, summary, backend_revision
-) VALUES (?, 'vllm', 'version', 'vllm_version', 'high', ?, '{}', ?)`, backend.ID, clock.Now().UnixMilli(), backend.Revision); err != nil {
-		t.Fatal(err)
-	}
 	clock.Advance(time.Second)
 	if err := repository.Archive(ctx, backend.ID, backend.Revision); err != nil {
 		t.Fatal(err)
@@ -251,7 +299,7 @@ INSERT INTO provider_evidence (
 		"backend_credentials":   1,
 		"physical_models":       1,
 		"backend_health":        1,
-		"backend_health_events": 1,
+		"backend_health_events": 3,
 		"provider_evidence":     1,
 	} {
 		var count int

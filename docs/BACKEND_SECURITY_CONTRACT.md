@@ -269,7 +269,7 @@ provider 枚举为 `auto`、`llama_cpp`、`vllm`、`generic_openai`；confidence
 
 ### 5.6 `provider_evidence`
 
-保存 provider、证据 source/code、confidence、observed/expiry time 和最大 4 KiB 的脱敏 summary。不得保存 `/props`、`/version` 或 `/v1/models` 原始 body。
+保存 provider、证据 source/code、confidence、observed/expiry time 和最大 256 bytes 的脱敏 summary。不得保存 `/props`、`/version` 或 `/v1/models` 原始 body。
 
 source/code 使用闭合集合，summary 由受信 adapter 生成并限制为 256 bytes。时间必须为 UTC Unix 毫秒，expiry 若存在必须晚于 observed time。自动识别至少需要一条与 effective provider、confidence 和当前 Backend revision 相符的 canonical evidence；手工 provider 可以保存 mismatch evidence 供展示，但证据不得覆盖管理员选择。
 
@@ -552,6 +552,7 @@ PATCH 至少包含 revision 和一个变更字段：
 | 409 | `backend_conflict` | active name 或 URL 重复 |
 | 409 | `revision_conflict` | 乐观锁失败 |
 | 409 | `stale_probe_result` | probe 期间配置已改变 |
+| 409 | `no_changes` | PATCH 或 verified update 没有产生配置变化 |
 | 413 | `body_too_large` | 管理请求体超过限制 |
 | 422 | `destination_not_allowed` | DNS/IP 不符合出站策略 |
 | 422 | `provider_detection_inconclusive` | auto 无法确定兼容 provider |

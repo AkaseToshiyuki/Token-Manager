@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -94,8 +96,11 @@ func NewRepository(db *sql.DB, masterKey []byte, options ...Option) (*Repository
 }
 
 func (repository *Repository) Create(ctx context.Context, input CreateBackendInput) (Backend, error) {
-	if err := validateBackendFields(input.Name, input.BaseURL, input.ConfiguredProvider, input.EffectiveProvider, input.ProviderConfidence); err != nil {
+	if err := validateBackendFields(input.Name, input.BaseURL, input.ConfiguredProvider, input.EffectiveProvider, input.ProviderConfidence, input.Enabled); err != nil {
 		return Backend{}, err
+	}
+	if input.Enabled {
+		return Backend{}, ErrVerifiedProbeRequired
 	}
 	if input.Credential.Type == "" {
 		input.Credential.Type = CredentialNone
@@ -200,7 +205,10 @@ ORDER BY b.name COLLATE NOCASE, b.id`)
 // Update changes the non-credential catalog fields and deliberately preserves
 // the existing credential.
 func (repository *Repository) Update(ctx context.Context, backendID string, expectedRevision int64, input UpdateBackendInput) (Backend, error) {
-	if err := validateBackendFields(input.Name, input.BaseURL, input.ConfiguredProvider, input.EffectiveProvider, input.ProviderConfidence); err != nil {
+	// Canonicalization and all input-only validation happen before the write
+	// transaction.  Enabled-state validation is repeated after reading the
+	// revision-protected row below.
+	if err := validateBackendFields(input.Name, input.BaseURL, input.ConfiguredProvider, input.EffectiveProvider, input.ProviderConfidence, false); err != nil {
 		return Backend{}, err
 	}
 	tx, current, err := repository.beginMutation(ctx, backendID, expectedRevision)
@@ -208,41 +216,66 @@ func (repository *Repository) Update(ctx context.Context, backendID string, expe
 		return Backend{}, err
 	}
 	defer tx.Rollback()
+	if err := validateBackendFields(input.Name, input.BaseURL, input.ConfiguredProvider, input.EffectiveProvider, input.ProviderConfidence, current.Enabled); err != nil {
+		return Backend{}, err
+	}
 	changed := changedBackendFields(current, input)
 	if len(changed) == 0 {
 		return Backend{}, ErrNoChanges
 	}
-	newRevision := current.Revision + 1
-	result, err := tx.ExecContext(ctx, `
-UPDATE backends SET
-    name = ?, base_url = ?, configured_provider = ?, effective_provider = ?,
-    provider_confidence = ?, revision = ?, updated_at = ?
-WHERE id = ? AND revision = ? AND archived_at IS NULL`,
-		input.Name, input.BaseURL, input.ConfiguredProvider, nullableProvider(input.EffectiveProvider),
-		nullableConfidence(input.ProviderConfidence), newRevision, repository.now().UTC().UnixMilli(),
-		backendID, expectedRevision)
-	if err != nil {
-		return Backend{}, mapCatalogWriteError("update Backend", err)
+	if current.Enabled && !onlyBackendNameChanged(changed) {
+		return Backend{}, ErrVerifiedProbeRequired
 	}
-	if err := requireOneRow(result); err != nil {
+	newRevision := current.Revision + 1
+	now := repository.now().UTC().UnixMilli()
+	proofMode := ""
+	if current.Enabled {
+		proofMode = "carry"
+	}
+	if err := stageBackendRevision(ctx, tx, backendID, expectedRevision, newRevision, input, now, proofMode); err != nil {
 		return Backend{}, err
 	}
-	connectionChanged := current.BaseURL != input.BaseURL || current.ConfiguredProvider != input.ConfiguredProvider
+	connectionChanged := current.BaseURL != input.BaseURL ||
+		current.ConfiguredProvider != input.ConfiguredProvider ||
+		current.EffectiveProvider != input.EffectiveProvider
 	if connectionChanged {
-		if err := resetHealth(ctx, tx, backendID, current.Enabled, newRevision, repository.now().UTC().UnixMilli()); err != nil {
+		if err := resetHealth(ctx, tx, backendID, current.Enabled, newRevision, now, ReasonConfigurationChanged); err != nil {
 			return Backend{}, err
 		}
-	} else if err := advanceHealthRevision(ctx, tx, backendID, newRevision, repository.now().UTC().UnixMilli()); err != nil {
+	} else if err := advanceHealthRevision(ctx, tx, backendID, newRevision, now); err != nil {
 		return Backend{}, err
 	}
-	if err := repository.runHook(ctx, tx, Mutation{Kind: MutationUpdate, BackendID: backendID, Revision: newRevision, ChangedFields: changed}); err != nil {
+	if current.Enabled {
+		if err := carryProviderEvidenceRevision(ctx, tx, backendID, current.Revision, newRevision); err != nil {
+			return Backend{}, err
+		}
+		if err := armAndEnableVerifiedBackend(ctx, tx, backendID, newRevision, "carry"); err != nil {
+			return Backend{}, err
+		}
+	}
+	var auditReason HealthReasonCode
+	if connectionChanged {
+		auditReason = ReasonConfigurationChanged
+	}
+	if err := repository.runHook(ctx, tx, Mutation{
+		Kind: MutationUpdate, BackendID: backendID, Revision: newRevision,
+		ChangedFields: changed, ReasonCode: auditReason,
+	}); err != nil {
 		return Backend{}, err
 	}
 	return commitAndRead(ctx, tx, backendID, false, "Backend update")
 }
 
 func (repository *Repository) Enable(ctx context.Context, backendID string, expectedRevision int64) (Backend, error) {
-	return repository.setEnabled(ctx, backendID, expectedRevision, true)
+	tx, current, err := repository.beginMutation(ctx, backendID, expectedRevision)
+	if err != nil {
+		return Backend{}, err
+	}
+	defer tx.Rollback()
+	if current.Enabled {
+		return Backend{}, ErrNoChanges
+	}
+	return Backend{}, ErrVerifiedProbeRequired
 }
 
 func (repository *Repository) Disable(ctx context.Context, backendID string, expectedRevision int64) (Backend, error) {
@@ -250,6 +283,9 @@ func (repository *Repository) Disable(ctx context.Context, backendID string, exp
 }
 
 func (repository *Repository) setEnabled(ctx context.Context, backendID string, expectedRevision int64, enabled bool) (Backend, error) {
+	if enabled {
+		return Backend{}, ErrVerifiedProbeRequired
+	}
 	tx, current, err := repository.beginMutation(ctx, backendID, expectedRevision)
 	if err != nil {
 		return Backend{}, err
@@ -260,24 +296,28 @@ func (repository *Repository) setEnabled(ctx context.Context, backendID string, 
 	}
 	newRevision := current.Revision + 1
 	now := repository.now().UTC().UnixMilli()
-	result, err := tx.ExecContext(ctx, `
-UPDATE backends SET enabled = ?, revision = ?, updated_at = ?
-WHERE id = ? AND revision = ? AND archived_at IS NULL`,
-		boolInteger(enabled), newRevision, now, backendID, expectedRevision)
-	if err != nil {
-		return Backend{}, fmt.Errorf("change Backend enabled state: %w", err)
+	fields := UpdateBackendInput{
+		Name: current.Name, BaseURL: current.BaseURL, ConfiguredProvider: current.ConfiguredProvider,
+		EffectiveProvider: current.EffectiveProvider, ProviderConfidence: current.ProviderConfidence,
 	}
-	if err := requireOneRow(result); err != nil {
+	if err := stageBackendRevision(ctx, tx, backendID, expectedRevision, newRevision, fields, now, ""); err != nil {
 		return Backend{}, err
 	}
-	if err := resetHealth(ctx, tx, backendID, enabled, newRevision, now); err != nil {
+	reason := ReasonBackendDisabled
+	if enabled {
+		reason = ReasonBackendEnabled
+	}
+	if err := resetHealth(ctx, tx, backendID, enabled, newRevision, now, reason); err != nil {
 		return Backend{}, err
 	}
 	kind := MutationDisable
 	if enabled {
 		kind = MutationEnable
 	}
-	if err := repository.runHook(ctx, tx, Mutation{Kind: kind, BackendID: backendID, Revision: newRevision, ChangedFields: []string{"enabled"}}); err != nil {
+	if err := repository.runHook(ctx, tx, Mutation{
+		Kind: kind, BackendID: backendID, Revision: newRevision,
+		ChangedFields: []string{"enabled"}, ReasonCode: reason,
+	}); err != nil {
 		return Backend{}, err
 	}
 	return commitAndRead(ctx, tx, backendID, false, "Backend enabled-state update")
@@ -299,10 +339,14 @@ func (repository *Repository) ReplaceBearerCredential(ctx context.Context, backe
 		return Backend{}, err
 	}
 	defer tx.Rollback()
+	if current.Enabled {
+		return Backend{}, ErrVerifiedProbeRequired
+	}
 	newRevision := current.Revision + 1
 	now := repository.now().UTC().UnixMilli()
 	result, err := tx.ExecContext(ctx, `
-UPDATE backends SET revision = ?, updated_at = ?
+UPDATE backends SET revision = ?, verified_revision = NULL,
+    pending_verified_revision = NULL, pending_verification_mode = NULL, updated_at = ?
 WHERE id = ? AND revision = ? AND archived_at IS NULL`, newRevision, now, backendID, expectedRevision)
 	if err != nil {
 		return Backend{}, fmt.Errorf("advance Backend credential revision: %w", err)
@@ -313,10 +357,13 @@ WHERE id = ? AND revision = ? AND archived_at IS NULL`, newRevision, now, backen
 	if err := upsertCredential(ctx, tx, backendID, envelope, now); err != nil {
 		return Backend{}, err
 	}
-	if err := resetHealth(ctx, tx, backendID, current.Enabled, newRevision, now); err != nil {
+	if err := resetHealth(ctx, tx, backendID, current.Enabled, newRevision, now, ReasonCredentialChanged); err != nil {
 		return Backend{}, err
 	}
-	if err := repository.runHook(ctx, tx, Mutation{Kind: MutationReplaceCredential, BackendID: backendID, Revision: newRevision, ChangedFields: []string{"credential"}}); err != nil {
+	if err := repository.runHook(ctx, tx, Mutation{
+		Kind: MutationReplaceCredential, BackendID: backendID, Revision: newRevision,
+		ChangedFields: []string{"credential"}, ReasonCode: ReasonCredentialChanged,
+	}); err != nil {
 		return Backend{}, err
 	}
 	return commitAndRead(ctx, tx, backendID, false, "Backend credential replacement")
@@ -331,10 +378,14 @@ func (repository *Repository) ClearCredential(ctx context.Context, backendID str
 	if !current.Credential.Configured {
 		return Backend{}, ErrNoChanges
 	}
+	if current.Enabled {
+		return Backend{}, ErrVerifiedProbeRequired
+	}
 	newRevision := current.Revision + 1
 	now := repository.now().UTC().UnixMilli()
 	result, err := tx.ExecContext(ctx, `
-UPDATE backends SET revision = ?, updated_at = ?
+UPDATE backends SET revision = ?, verified_revision = NULL,
+    pending_verified_revision = NULL, pending_verification_mode = NULL, updated_at = ?
 WHERE id = ? AND revision = ? AND archived_at IS NULL`, newRevision, now, backendID, expectedRevision)
 	if err != nil {
 		return Backend{}, fmt.Errorf("advance Backend credential revision: %w", err)
@@ -345,10 +396,13 @@ WHERE id = ? AND revision = ? AND archived_at IS NULL`, newRevision, now, backen
 	if _, err := tx.ExecContext(ctx, "DELETE FROM backend_credentials WHERE backend_id = ?", backendID); err != nil {
 		return Backend{}, fmt.Errorf("clear Backend credential: %w", err)
 	}
-	if err := resetHealth(ctx, tx, backendID, current.Enabled, newRevision, now); err != nil {
+	if err := resetHealth(ctx, tx, backendID, current.Enabled, newRevision, now, ReasonCredentialChanged); err != nil {
 		return Backend{}, err
 	}
-	if err := repository.runHook(ctx, tx, Mutation{Kind: MutationClearCredential, BackendID: backendID, Revision: newRevision, ChangedFields: []string{"credential"}}); err != nil {
+	if err := repository.runHook(ctx, tx, Mutation{
+		Kind: MutationClearCredential, BackendID: backendID, Revision: newRevision,
+		ChangedFields: []string{"credential"}, ReasonCode: ReasonCredentialChanged,
+	}); err != nil {
 		return Backend{}, err
 	}
 	return commitAndRead(ctx, tx, backendID, false, "Backend credential clear")
@@ -363,7 +417,9 @@ func (repository *Repository) Archive(ctx context.Context, backendID string, exp
 	newRevision := current.Revision + 1
 	now := repository.now().UTC().UnixMilli()
 	result, err := tx.ExecContext(ctx, `
-UPDATE backends SET enabled = 0, revision = ?, updated_at = ?, archived_at = ?
+UPDATE backends SET enabled = 0, revision = ?, verified_revision = NULL,
+    pending_verified_revision = NULL, pending_verification_mode = NULL,
+    updated_at = ?, archived_at = ?
 WHERE id = ? AND revision = ? AND archived_at IS NULL`, newRevision, now, now, backendID, expectedRevision)
 	if err != nil {
 		return fmt.Errorf("archive Backend: %w", err)
@@ -371,10 +427,13 @@ WHERE id = ? AND revision = ? AND archived_at IS NULL`, newRevision, now, now, b
 	if err := requireOneRow(result); err != nil {
 		return err
 	}
-	if err := resetHealth(ctx, tx, backendID, false, newRevision, now); err != nil {
+	if err := resetHealth(ctx, tx, backendID, false, newRevision, now, ReasonBackendArchived); err != nil {
 		return err
 	}
-	if err := repository.runHook(ctx, tx, Mutation{Kind: MutationArchive, BackendID: backendID, Revision: newRevision, ChangedFields: []string{"enabled", "archived_at"}}); err != nil {
+	if err := repository.runHook(ctx, tx, Mutation{
+		Kind: MutationArchive, BackendID: backendID, Revision: newRevision,
+		ChangedFields: []string{"enabled", "archived_at"}, ReasonCode: ReasonBackendArchived,
+	}); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -404,6 +463,9 @@ func (repository *Repository) beginMutation(ctx context.Context, backendID strin
 }
 
 func (repository *Repository) runHook(ctx context.Context, tx *sql.Tx, mutation Mutation) error {
+	if err := repository.appendBuiltInAudit(ctx, tx, mutation); err != nil {
+		return err
+	}
 	if repository.hook == nil {
 		return nil
 	}
@@ -414,11 +476,89 @@ func (repository *Repository) runHook(ctx context.Context, tx *sql.Tx, mutation 
 	return nil
 }
 
+func (repository *Repository) appendBuiltInAudit(ctx context.Context, tx *sql.Tx, mutation Mutation) error {
+	eventType, err := mutationEventType(mutation.Kind)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(mutation.BackendID) == "" || mutation.Revision < 1 {
+		return fmt.Errorf("%w: incomplete catalog audit mutation", ErrInvalidInput)
+	}
+	fields := append([]string(nil), mutation.ChangedFields...)
+	for _, field := range fields {
+		if !validMutationField(field) {
+			return fmt.Errorf("%w: unsupported catalog audit field", ErrInvalidInput)
+		}
+	}
+	if mutation.ReasonCode != "" && !validReasonCode(mutation.ReasonCode) {
+		return fmt.Errorf("%w: unsupported catalog audit reason", ErrInvalidInput)
+	}
+	metadata := auditMetadataFromContext(ctx)
+	details, err := json.Marshal(struct {
+		Kind          MutationKind     `json:"kind"`
+		Revision      int64            `json:"revision"`
+		ChangedFields []string         `json:"changed_fields"`
+		ReasonCode    HealthReasonCode `json:"reason_code,omitempty"`
+	}{
+		Kind: mutation.Kind, Revision: mutation.Revision,
+		ChangedFields: fields, ReasonCode: mutation.ReasonCode,
+	})
+	if err != nil {
+		return fmt.Errorf("encode catalog audit details: %w", err)
+	}
+	var actor any
+	if metadata.ActorAdminID != "" {
+		actor = metadata.ActorAdminID
+	}
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO audit_logs (
+    actor_admin_id, event_type, outcome, resource_type, resource_id,
+    request_id, remote_addr, details_json, created_at
+) VALUES (?, ?, 'success', 'backend', ?, ?, ?, ?, ?)`,
+		actor, eventType, mutation.BackendID, metadata.RequestID, metadata.RemoteAddr,
+		string(details), repository.now().UTC().UnixMilli())
+	if err != nil {
+		return fmt.Errorf("append catalog audit event: %w", err)
+	}
+	return nil
+}
+
+func mutationEventType(kind MutationKind) (string, error) {
+	switch kind {
+	case MutationCreate,
+		MutationUpdate,
+		MutationEnable,
+		MutationDisable,
+		MutationReplaceCredential,
+		MutationClearCredential,
+		MutationArchive,
+		MutationReconcileModels,
+		MutationCreateVerified,
+		MutationUpdateVerified,
+		MutationUpdateToDisabled:
+		return "backend." + string(kind), nil
+	default:
+		return "", fmt.Errorf("%w: unsupported catalog mutation kind", ErrInvalidInput)
+	}
+}
+
+func validMutationField(field string) bool {
+	switch field {
+	case "name", "base_url", "configured_provider", "effective_provider",
+		"provider_confidence", "enabled", "credential", "archived_at",
+		"models", "health", "provider_evidence":
+		return true
+	default:
+		return false
+	}
+}
+
 const backendSelect = `
 SELECT
-    b.id, b.name, b.base_url, b.configured_provider,
-    COALESCE(b.effective_provider, ''), COALESCE(b.provider_confidence, ''),
-    b.enabled, b.revision, b.created_at, b.updated_at, b.archived_at,
+	    b.id, b.name, b.base_url, b.configured_provider,
+	    COALESCE(b.effective_provider, ''), COALESCE(b.provider_confidence, ''),
+	    b.enabled, b.revision, COALESCE(b.verified_revision, 0),
+	    b.created_at, b.updated_at, b.archived_at,
     COALESCE(c.credential_type, 'none'),
     CASE WHEN c.backend_id IS NULL THEN 0 ELSE 1 END
 FROM backends AS b
@@ -457,7 +597,8 @@ func scanBackend(scanner rowScanner) (Backend, error) {
 	if err := scanner.Scan(
 		&backend.ID, &backend.Name, &backend.BaseURL, &backend.ConfiguredProvider,
 		&backend.EffectiveProvider, &backend.ProviderConfidence, &enabled,
-		&backend.Revision, &backend.CreatedAt, &backend.UpdatedAt, &archived,
+		&backend.Revision, &backend.VerifiedRevision,
+		&backend.CreatedAt, &backend.UpdatedAt, &archived,
 		&credentialType, &credentialConfigured,
 	); err != nil {
 		return Backend{}, err
@@ -517,39 +658,110 @@ ON CONFLICT(backend_id) DO UPDATE SET
 	return nil
 }
 
-func resetHealth(ctx context.Context, tx *sql.Tx, backendID string, enabled bool, revision, now int64) error {
-	health := HealthUnknown
-	if !enabled {
-		health = HealthDisabled
-	}
-	_, err := tx.ExecContext(ctx, `
-UPDATE backend_health SET
-    health_state = ?, circuit_state = 'closed', consecutive_failures = 0,
-    consecutive_successes = 0, last_probe_at = NULL, last_success_at = NULL,
-    last_latency_ms = NULL, last_reason_code = '', circuit_open_until = NULL,
-    backend_revision = ?, updated_at = ?
-WHERE backend_id = ?`, health, revision, now, backendID)
-	if err != nil {
-		return fmt.Errorf("reset Backend health state: %w", err)
-	}
-	return nil
-}
-
 func advanceHealthRevision(ctx context.Context, tx *sql.Tx, backendID string, revision, now int64) error {
-	_, err := tx.ExecContext(ctx, `
-UPDATE backend_health SET backend_revision = ?, updated_at = ? WHERE backend_id = ?`, revision, now, backendID)
+	result, err := tx.ExecContext(ctx, `
+UPDATE backend_health SET backend_revision = ?, updated_at = MAX(updated_at, ?) WHERE backend_id = ?`, revision, now, backendID)
 	if err != nil {
+		return fmt.Errorf("advance Backend health revision: %w", err)
+	}
+	if err := requireOneRow(result); err != nil {
 		return fmt.Errorf("advance Backend health revision: %w", err)
 	}
 	return nil
 }
 
-func validateBackendFields(name, baseURL string, configured, effective Provider, confidence ProviderConfidence) error {
+func stageBackendRevision(
+	ctx context.Context,
+	tx *sql.Tx,
+	backendID string,
+	expectedRevision int64,
+	newRevision int64,
+	input UpdateBackendInput,
+	now int64,
+	proofMode string,
+) error {
+	if proofMode != "" && proofMode != "probe" && proofMode != "carry" {
+		return fmt.Errorf("%w: unsupported staged proof mode", ErrInvalidInput)
+	}
+	var pendingMode any
+	if proofMode != "" {
+		pendingMode = proofMode
+	}
+	result, err := tx.ExecContext(ctx, `
+UPDATE backends SET
+    name = ?, base_url = ?, configured_provider = ?, effective_provider = ?,
+    provider_confidence = ?, enabled = 0, revision = ?,
+    verified_revision = NULL, pending_verified_revision = NULL,
+    pending_verification_mode = ?, updated_at = ?
+WHERE id = ? AND revision = ? AND archived_at IS NULL`,
+		input.Name, input.BaseURL, input.ConfiguredProvider, nullableProvider(input.EffectiveProvider),
+		nullableConfidence(input.ProviderConfidence), newRevision, pendingMode, now, backendID, expectedRevision)
+	if err != nil {
+		return mapCatalogWriteError("stage Backend revision", err)
+	}
+	if err := requireOneRow(result); err != nil {
+		return err
+	}
+	return nil
+}
+
+func armAndEnableVerifiedBackend(ctx context.Context, tx *sql.Tx, backendID string, revision int64, mode string) error {
+	if mode != "probe" && mode != "carry" {
+		return fmt.Errorf("%w: unsupported verified proof mode", ErrInvalidInput)
+	}
+	armed, err := tx.ExecContext(ctx, `
+UPDATE backends SET pending_verified_revision = ?
+WHERE id = ? AND revision = ? AND enabled = 0
+  AND verified_revision IS NULL AND pending_verified_revision IS NULL
+  AND pending_verification_mode = ? AND archived_at IS NULL`,
+		revision, backendID, revision, mode)
+	if err != nil {
+		return fmt.Errorf("arm verified Backend proof: %w", err)
+	}
+	if err := requireOneRow(armed); err != nil {
+		return fmt.Errorf("arm verified Backend proof: %w", err)
+	}
+	enabled, err := tx.ExecContext(ctx, `
+UPDATE backends SET
+    enabled = 1, verified_revision = ?, pending_verified_revision = NULL,
+    pending_verification_mode = NULL
+WHERE id = ? AND revision = ? AND enabled = 0
+  AND pending_verified_revision = ? AND archived_at IS NULL`,
+		revision, backendID, revision, revision)
+	if err != nil {
+		return fmt.Errorf("finalize verified Backend proof: %w", err)
+	}
+	if err := requireOneRow(enabled); err != nil {
+		return fmt.Errorf("finalize verified Backend proof: %w", err)
+	}
+	return nil
+}
+
+func enterProbeVerificationMode(ctx context.Context, tx *sql.Tx, backendID string, revision int64) error {
+	result, err := tx.ExecContext(ctx, `
+UPDATE backends SET pending_verification_mode = 'probe'
+WHERE id = ? AND revision = ? AND enabled = 0
+  AND verified_revision IS NULL AND pending_verified_revision IS NULL
+  AND pending_verification_mode IS NULL AND archived_at IS NULL`, backendID, revision)
+	if err != nil {
+		return fmt.Errorf("enter Backend probe verification mode: %w", err)
+	}
+	if err := requireOneRow(result); err != nil {
+		return fmt.Errorf("enter Backend probe verification mode: %w", err)
+	}
+	return nil
+}
+
+func validateBackendFields(name, baseURL string, configured, effective Provider, confidence ProviderConfidence, enabled bool) error {
 	if name == "" || name != strings.TrimSpace(name) || len(name) > 128 {
 		return fmt.Errorf("%w: Backend name must contain 1-128 bytes without surrounding whitespace", ErrInvalidInput)
 	}
 	if baseURL == "" || baseURL != strings.TrimSpace(baseURL) || len(baseURL) > 2048 {
 		return fmt.Errorf("%w: canonical Backend URL must contain 1-2048 bytes", ErrInvalidInput)
+	}
+	canonical, err := upstreamhttp.CanonicalizeBaseURL(baseURL)
+	if err != nil || canonical != baseURL {
+		return fmt.Errorf("%w: Backend URL must already be canonical", ErrInvalidInput)
 	}
 	if !validConfiguredProvider(configured) {
 		return fmt.Errorf("%w: unsupported configured provider", ErrInvalidInput)
@@ -565,6 +777,9 @@ func validateBackendFields(name, baseURL string, configured, effective Provider,
 	}
 	if confidence != "" && !validConfidence(confidence) {
 		return fmt.Errorf("%w: unsupported provider confidence", ErrInvalidInput)
+	}
+	if enabled && (effective == "" || confidence == "") {
+		return fmt.Errorf("%w: enabled Backend requires an effective provider and confidence", ErrVerifiedProbeRequired)
 	}
 	return nil
 }
@@ -599,6 +814,10 @@ func changedBackendFields(current Backend, input UpdateBackendInput) []string {
 		changed = append(changed, "provider_confidence")
 	}
 	return changed
+}
+
+func onlyBackendNameChanged(changed []string) bool {
+	return len(changed) == 1 && changed[0] == "name"
 }
 
 func nullableProvider(provider Provider) any {
