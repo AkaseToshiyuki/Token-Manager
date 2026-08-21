@@ -282,31 +282,73 @@ func (repository *Repository) GetBackendHealth(ctx context.Context, backendID st
 	return row.view(backendID), nil
 }
 
-func readPersistedHealth(ctx context.Context, query queryRower, backendID string) (persistedHealth, error) {
-	var row persistedHealth
-	var enabled int
-	err := query.QueryRowContext(ctx, `
-SELECT b.revision, b.verified_revision, b.enabled,
+// ListEnabledBackendHealth returns only active Backends whose current
+// revision still has a verified health proof. It is the monitor's restart and
+// reconciliation source of truth.
+func (repository *Repository) ListEnabledBackendHealth(ctx context.Context) ([]BackendHealth, error) {
+	rows, err := repository.db.QueryContext(ctx, persistedHealthSelect+`
+WHERE b.archived_at IS NULL AND b.enabled = 1
+  AND b.verified_revision = b.revision AND h.backend_revision = b.revision
+ORDER BY b.id`)
+	if err != nil {
+		return nil, fmt.Errorf("list enabled Backend health: %w", err)
+	}
+	defer rows.Close()
+	result := make([]BackendHealth, 0)
+	for rows.Next() {
+		backendID, row, err := scanPersistedHealth(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan enabled Backend health: %w", err)
+		}
+		result = append(result, row.view(backendID))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate enabled Backend health: %w", err)
+	}
+	return result, nil
+}
+
+const persistedHealthSelect = `
+SELECT b.id, b.revision, b.verified_revision, b.enabled,
        h.backend_revision, h.state_version, h.health_state, h.circuit_state,
        h.consecutive_failures, h.consecutive_successes,
        h.last_probe_at, h.last_success_at, h.last_latency_ms,
        h.last_reason_code, h.circuit_open_until, h.last_discovery_at, h.updated_at
 FROM backends AS b
 JOIN backend_health AS h ON h.backend_id = b.id
-WHERE b.id = ? AND b.archived_at IS NULL`, backendID).Scan(
-		&row.catalogRevision, &row.verifiedRevision, &enabled,
+`
+
+type healthScanner interface {
+	Scan(...any) error
+}
+
+func scanPersistedHealth(scanner healthScanner) (string, persistedHealth, error) {
+	var backendID string
+	var row persistedHealth
+	var enabled int
+	err := scanner.Scan(
+		&backendID, &row.catalogRevision, &row.verifiedRevision, &enabled,
 		&row.backendRevision, &row.stateVersion, &row.health, &row.circuit,
 		&row.consecutiveFailures, &row.consecutiveSuccesses,
 		&row.lastProbeAt, &row.lastSuccessAt, &row.lastLatencyMillis,
 		&row.lastReasonCode, &row.circuitOpenUntil, &row.lastDiscoveryAt, &row.updatedAt,
 	)
+	row.enabled = enabled == 1
+	return backendID, row, err
+}
+
+func readPersistedHealth(ctx context.Context, query queryRower, backendID string) (persistedHealth, error) {
+	scannedID, row, err := scanPersistedHealth(query.QueryRowContext(ctx, persistedHealthSelect+`
+WHERE b.id = ? AND b.archived_at IS NULL`, backendID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return persistedHealth{}, ErrBackendNotFound
 	}
 	if err != nil {
 		return persistedHealth{}, fmt.Errorf("read Backend health: %w", err)
 	}
-	row.enabled = enabled == 1
+	if scannedID != backendID {
+		return persistedHealth{}, fmt.Errorf("read Backend health: mismatched Backend id")
+	}
 	return row, nil
 }
 

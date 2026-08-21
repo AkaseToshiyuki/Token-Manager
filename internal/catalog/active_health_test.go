@@ -269,3 +269,27 @@ func TestModelDiscoveryDoesNotAdvanceHealthStateVersion(t *testing.T) {
 		t.Fatalf("discovery watermark = %v", after.LastDiscoveryAt)
 	}
 }
+
+func TestListEnabledBackendHealthExcludesUnverifiedAndArchivedRows(t *testing.T) {
+	repository, _, clock, _ := newTestRepository(t)
+	ctx := context.Background()
+	first := createTestBackend(t, repository, "listed-health", "http://localhost:8407", NoCredential())
+	archived := createTestBackend(t, repository, "archived-health", "http://localhost:8408", NoCredential())
+	if err := repository.Archive(ctx, archived.ID, archived.Revision); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(time.Second)
+	if _, err := repository.Create(ctx, CreateBackendInput{
+		Name: "disabled-health-list", BaseURL: "http://localhost:8409", ConfiguredProvider: ProviderAuto,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := repository.ListEnabledBackendHealth(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].BackendID != first.ID || rows[0].BackendRevision != first.Revision ||
+		rows[0].StateVersion < 1 || rows[0].Health != HealthHealthy {
+		t.Fatalf("enabled health rows = %+v", rows)
+	}
+}

@@ -39,13 +39,24 @@ func NewActiveHealthService(
 }
 
 func (service *ActiveHealthService) CheckBackend(ctx context.Context, backendID string) (catalog.BackendHealth, error) {
+	return service.CheckBackendRevision(ctx, backendID, 0)
+}
+
+func (service *ActiveHealthService) CheckBackendRevision(
+	ctx context.Context,
+	backendID string,
+	expectedRevision int64,
+) (catalog.BackendHealth, error) {
 	if service == nil || service.repository == nil || service.prober == nil || ctx == nil ||
-		strings.TrimSpace(backendID) == "" {
+		strings.TrimSpace(backendID) == "" || expectedRevision < 0 {
 		return catalog.BackendHealth{}, newError(CodeValidationFailed)
 	}
 	backend, err := service.repository.Get(ctx, backendID)
 	if err != nil {
 		return catalog.BackendHealth{}, err
+	}
+	if expectedRevision > 0 && backend.Revision != expectedRevision {
+		return catalog.BackendHealth{}, catalog.ErrStaleProbeResult
 	}
 	permit, err := service.prober.coordinator.TryAcquireBackend(backend.ID)
 	if err != nil {
