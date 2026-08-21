@@ -31,11 +31,15 @@
 
 ## 阶段 2：后端与健康
 
-- [~] Backend CRUD、凭据加密和 URL 安全策略
-- [ ] llama.cpp、vLLM、generic provider adapters
-- [ ] /v1/models 自动发现和逻辑模型映射
-- [ ] capability 三态、证据和手工覆盖
-- [ ] 主动/被动健康、状态机、熔断和恢复
+- [x] Backend CRUD、凭据加密和 URL 安全策略
+- [x] llama.cpp、vLLM、generic provider adapters
+- [x] /v1/models 自动发现和完整快照持久化
+- [x] provider 识别证据与置信度
+- [x] 主动健康、状态机、熔断和恢复
+- [x] 后端管理页：测试、创建、编辑、启停、探测和归档
+- [ ] 逻辑模型映射
+- [ ] capability 三态、能力证据和手工覆盖
+- [ ] 被动健康信号和推理压力采集
 
 ## 阶段 3：OpenAI 与 API Key
 

@@ -25,7 +25,6 @@
 - 能力合成推理、CapabilitySet 和手工能力覆盖。
 - `/slots`、`/load`、`/metrics` 压力采集和负载评分。
 - OpenAI/Claude 推理代理、API Key 和业务流量熔断。
-- 后端管理 Web 页面；本切片以管理 API 和可重复集成测试作为演示入口。
 
 ## 2. Backend URL 契约
 
@@ -524,7 +523,13 @@ PATCH 是字段级部分更新：省略字段保持原值；`credential` 省略�
 
 `POST /backends/{id}/probe` 不增加配置 revision：它按当前 revision 先执行一次持久化健康探测；仅当健康结果可用时再执行完整模型发现。hard failure 会保存健康结果并返回对应 502/504，取消和 stale 结果不伪造失败。该入口和后台 monitor 共用 per-Backend/global permit。
 
-### 9.4 Resource 最小响应
+### 9.4 管理 Web 页面
+
+“后端服务”页面通过本节管理 API 提供列表、连接测试、创建、编辑、启停、立即探测和归档。页面必须继续使用阶段 1 的管理员 session 与 Cookie-CSRF，不能把管理员 Cookie 用于推理接口，也不能把 Bearer 明文写入 localStorage、日志或页面资源状态。
+
+Bearer 输入在每次测试或提交完成后清空。编辑时资源只显示凭据是否已配置；默认选择 preserve，只有管理员明确选择无鉴权或重新输入 Bearer 时才执行 clear/replace。页面提交 revision，并在 `revision_conflict` 后重新读取目录，避免以旧页面状态覆盖新配置。
+
+### 9.5 Resource 最小响应
 
 ```json
 {
@@ -553,7 +558,7 @@ PATCH 是字段级部分更新：省略字段保持原值；`credential` 省略�
 
 模型和健康事件读取使用有界游标分页：`limit` 默认 100、范围 1–200；模型以 `(upstream_model_id,id)` 升序并使用不透明 cursor，健康事件以 id 倒序并使用 `before_id`。非法、重复或未知 query 参数返回 `validation_failed`。响应分别为 `{"items":[],"next_cursor":null}` 与 `{"items":[],"next_before_id":null}`。
 
-### 9.5 错误 envelope 与状态码
+### 9.6 错误 envelope 与状态码
 
 沿用阶段 1：
 

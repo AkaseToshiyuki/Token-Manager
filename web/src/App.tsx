@@ -51,6 +51,7 @@ import {
   logoutAdmin,
   setupAdmin,
 } from './adminApi';
+import BackendsPage from './BackendsPage';
 import { pageHref, resolvePage, type PageId } from './navigation';
 
 type NavItem = {
@@ -344,12 +345,12 @@ function Sidebar({
           <div className="release-card">
             <div className="release-card__topline">
               <span>构建进度</span>
-              <strong>阶段 1 / 8</strong>
+              <strong>阶段 2 / 8</strong>
             </div>
-            <div className="release-card__track" aria-label="阶段 1，共 8 个阶段">
+            <div className="release-card__track" aria-label="阶段 2，共 8 个阶段">
               <span />
             </div>
-            <small>管理员边界已建立</small>
+            <small>后端目录与监测已接通</small>
           </div>
         </div>
       </aside>
@@ -520,8 +521,8 @@ function TrafficFlow() {
 const readinessItems = [
   { label: '管理控制台', detail: 'React 管理面骨架', state: 'done' },
   { label: 'Owner 管理员', detail: '账户与安全会话', state: 'done' },
-  { label: '推理后端', detail: 'llama.cpp / vLLM', state: 'next' },
-  { label: '对外 API', detail: 'OpenAI / Claude', state: 'pending' },
+  { label: '推理后端', detail: '目录、发现与主动健康', state: 'done' },
+  { label: '对外 API', detail: 'OpenAI / Claude', state: 'next' },
 ] as const;
 
 function ReadinessPanel() {
@@ -530,9 +531,9 @@ function ReadinessPanel() {
       <div className="panel__heading">
         <div>
           <span className="eyebrow">上线清单</span>
-          <h2>继续接入推理后端</h2>
+          <h2>准备开放推理 API</h2>
         </div>
-        <span className="progress-value">2 / 4</span>
+        <span className="progress-value">3 / 4</span>
       </div>
       <div className="progress-track progress-track--wide" aria-hidden="true">
         <span />
@@ -554,7 +555,7 @@ function ReadinessPanel() {
         ))}
       </div>
       <a className="button button--secondary button--full" href={pageHref('backends')}>
-        查看后端接入规划
+        管理推理后端
         <ArrowRight size={17} />
       </a>
     </section>
@@ -629,7 +630,7 @@ function OverviewPage({ health, session }: { health: HealthState; session: AuthS
             </div>
             <div>
               <span>当前阶段</span>
-              <strong>Admin ready</strong>
+              <strong>Backend ready</strong>
             </div>
           </div>
           <div className="signal-lines" aria-hidden="true">
@@ -654,14 +655,14 @@ function OverviewPage({ health, session }: { health: HealthState; session: AuthS
           <ShieldCheck size={18} />
         </span>
         <div>
-          <strong>管理边界已建立</strong>
+          <strong>后端控制平面已就绪</strong>
           <p>
             {session.user.display_name || session.user.username}{' '}
-            已通过安全会话登录。下一步可接入本地或内网推理后端。
+            已通过安全会话登录。现在可以接入并监测本地或内网推理后端。
           </p>
         </div>
         <a href={pageHref('backends')}>
-          查看接入规划
+          管理后端
           <ArrowRight size={15} />
         </a>
       </div>
@@ -1087,6 +1088,7 @@ function PageContent({
   session: AuthSession;
 }) {
   if (page === 'overview') return <OverviewPage health={health} session={session} />;
+  if (page === 'backends') return <BackendsPage />;
   return <PlannedPage page={page} />;
 }
 

@@ -79,7 +79,7 @@ describe('admin authentication flow', () => {
 
     expect(screen.getByRole('status').textContent).toContain('正在确认初始化与会话状态');
     expect(await screen.findByRole('heading', { name: '创建系统唯一的初始 Owner' })).toBeTruthy();
-    expect(window.location.hash).toBe('#/setup');
+    await waitFor(() => expect(window.location.hash).toBe('#/setup'));
 
     await user.type(screen.getByLabelText('一次性 setup token'), 'one-time-token');
     await user.type(screen.getByLabelText('用户名'), 'owner');

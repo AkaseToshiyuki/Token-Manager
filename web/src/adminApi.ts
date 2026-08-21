@@ -29,6 +29,74 @@ export interface LoginInput {
   password: string;
 }
 
+export type BackendProvider = 'auto' | 'llama_cpp' | 'vllm' | 'generic_openai';
+export type BackendCredentialType = 'none' | 'bearer';
+export type BackendHealthState = 'unknown' | 'healthy' | 'degraded' | 'unhealthy' | 'disabled';
+
+export interface BackendCredentialInput {
+  type: BackendCredentialType;
+  secret?: string;
+}
+
+export interface BackendInput {
+  name: string;
+  base_url: string;
+  provider: BackendProvider;
+  enabled: boolean;
+  credential: BackendCredentialInput;
+}
+
+export interface BackendPatch {
+  revision: number;
+  name?: string;
+  base_url?: string;
+  provider?: BackendProvider;
+  enabled?: boolean;
+  credential?: BackendCredentialInput;
+}
+
+export interface BackendResource {
+  id: string;
+  name: string;
+  base_url: string;
+  configured_provider: BackendProvider;
+  effective_provider: BackendProvider | '';
+  provider_confidence: 'high' | 'medium' | 'low' | '';
+  credential: { type: BackendCredentialType; configured: boolean };
+  enabled: boolean;
+  revision: number;
+  health: {
+    state: BackendHealthState;
+    circuit: 'closed' | 'open' | 'half_open';
+    consecutive_failures: number;
+    consecutive_successes: number;
+    last_probe_at: number | null;
+    last_success_at: number | null;
+    last_latency_ms: number | null;
+    last_reason_code: string;
+    circuit_open_until: number | null;
+  };
+  model_summary: { available: number; unavailable: number };
+  created_at: number;
+  updated_at: number;
+}
+
+export interface BackendTestResult {
+  effective_provider: BackendProvider;
+  provider_confidence: 'high' | 'medium' | 'low';
+  health_state: BackendHealthState;
+  reason_code: string;
+  latency_ms: number;
+  model_count: number;
+  evidence: Array<{
+    provider: BackendProvider;
+    source: string;
+    code: string;
+    confidence: 'high' | 'medium' | 'low';
+    summary: string;
+  }>;
+}
+
 interface ErrorEnvelope {
   error?: {
     code?: unknown;
@@ -158,6 +226,86 @@ function parseSession(body: unknown): AuthSession {
   };
 }
 
+function invalidBackendResponse(): never {
+  throw new AdminApiError(
+    'invalid_response',
+    '管理服务返回了无效的后端数据，请检查服务版本。',
+    200,
+  );
+}
+
+function parseBackend(body: unknown): BackendResource {
+  if (
+    !isRecord(body) ||
+    !isRecord(body.credential) ||
+    !isRecord(body.health) ||
+    !isRecord(body.model_summary)
+  ) {
+    return invalidBackendResponse();
+  }
+  const providers = new Set(['auto', 'llama_cpp', 'vllm', 'generic_openai', '']);
+  const healthStates = new Set(['unknown', 'healthy', 'degraded', 'unhealthy', 'disabled']);
+  const circuits = new Set(['closed', 'open', 'half_open']);
+  const nullableNumber = (value: unknown) => value === null || typeof value === 'number';
+  if (
+    typeof body.id !== 'string' ||
+    typeof body.name !== 'string' ||
+    typeof body.base_url !== 'string' ||
+    typeof body.configured_provider !== 'string' ||
+    !providers.has(body.configured_provider) ||
+    typeof body.effective_provider !== 'string' ||
+    !providers.has(body.effective_provider) ||
+    typeof body.provider_confidence !== 'string' ||
+    !new Set(['high', 'medium', 'low', '']).has(body.provider_confidence) ||
+    (body.credential.type !== 'none' && body.credential.type !== 'bearer') ||
+    typeof body.credential.configured !== 'boolean' ||
+    typeof body.enabled !== 'boolean' ||
+    typeof body.revision !== 'number' ||
+    typeof body.health.state !== 'string' ||
+    !healthStates.has(body.health.state) ||
+    typeof body.health.circuit !== 'string' ||
+    !circuits.has(body.health.circuit) ||
+    typeof body.health.consecutive_failures !== 'number' ||
+    typeof body.health.consecutive_successes !== 'number' ||
+    !nullableNumber(body.health.last_probe_at) ||
+    !nullableNumber(body.health.last_success_at) ||
+    !nullableNumber(body.health.last_latency_ms) ||
+    typeof body.health.last_reason_code !== 'string' ||
+    !nullableNumber(body.health.circuit_open_until) ||
+    typeof body.model_summary.available !== 'number' ||
+    typeof body.model_summary.unavailable !== 'number' ||
+    typeof body.created_at !== 'number' ||
+    typeof body.updated_at !== 'number'
+  ) {
+    return invalidBackendResponse();
+  }
+  return body as unknown as BackendResource;
+}
+
+function parseBackendTest(body: unknown): BackendTestResult {
+  if (
+    !isRecord(body) ||
+    typeof body.effective_provider !== 'string' ||
+    typeof body.provider_confidence !== 'string' ||
+    typeof body.health_state !== 'string' ||
+    typeof body.reason_code !== 'string' ||
+    typeof body.latency_ms !== 'number' ||
+    typeof body.model_count !== 'number' ||
+    !Array.isArray(body.evidence)
+  ) {
+    return invalidBackendResponse();
+  }
+  return body as unknown as BackendTestResult;
+}
+
+function mutationHeaders(): HeadersInit {
+  const csrfToken = readCookie('tm_admin_csrf');
+  if (!csrfToken) {
+    throw new AdminApiError('missing_csrf', '管理会话安全令牌缺失，请刷新页面后重试。', 0);
+  }
+  return { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken };
+}
+
 export async function getSetupStatus(fetcher?: Fetcher): Promise<SetupStatus> {
   const body = await request(
     '/api/admin/v1/setup/status',
@@ -225,6 +373,78 @@ export async function logoutAdmin(fetcher?: Fetcher): Promise<void> {
     },
     fetcher,
   );
+}
+
+export async function listBackends(fetcher?: Fetcher): Promise<BackendResource[]> {
+  const body = await request(
+    '/api/admin/v1/backends',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidBackendResponse();
+  return body.items.map(parseBackend);
+}
+
+export async function testBackend(
+  input: Omit<BackendInput, 'enabled'>,
+  fetcher?: Fetcher,
+): Promise<BackendTestResult> {
+  const body = await request(
+    '/api/admin/v1/backends/test',
+    { method: 'POST', headers: mutationHeaders(), body: JSON.stringify(input) },
+    fetcher,
+  );
+  return parseBackendTest(body);
+}
+
+export async function createBackend(
+  input: BackendInput,
+  fetcher?: Fetcher,
+): Promise<BackendResource> {
+  const body = await request(
+    '/api/admin/v1/backends',
+    { method: 'POST', headers: mutationHeaders(), body: JSON.stringify(input) },
+    fetcher,
+  );
+  return parseBackend(body);
+}
+
+export async function patchBackend(
+  id: string,
+  input: BackendPatch,
+  fetcher?: Fetcher,
+): Promise<BackendResource> {
+  const body = await request(
+    `/api/admin/v1/backends/${encodeURIComponent(id)}`,
+    { method: 'PATCH', headers: mutationHeaders(), body: JSON.stringify(input) },
+    fetcher,
+  );
+  return parseBackend(body);
+}
+
+export async function archiveBackend(
+  id: string,
+  revision: number,
+  fetcher?: Fetcher,
+): Promise<void> {
+  await request(
+    `/api/admin/v1/backends/${encodeURIComponent(id)}`,
+    { method: 'DELETE', headers: mutationHeaders(), body: JSON.stringify({ revision }) },
+    fetcher,
+  );
+}
+
+export async function probeBackend(
+  id: string,
+  revision: number,
+  fetcher?: Fetcher,
+): Promise<BackendResource> {
+  const body = await request(
+    `/api/admin/v1/backends/${encodeURIComponent(id)}/probe`,
+    { method: 'POST', headers: mutationHeaders(), body: JSON.stringify({ revision }) },
+    fetcher,
+  );
+  return parseBackend(body);
 }
 
 export function adminErrorMessage(error: unknown): string {
