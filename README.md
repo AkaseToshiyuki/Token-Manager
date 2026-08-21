@@ -2,7 +2,7 @@
 
 TokenManager 规划为一个面向 llama.cpp、vLLM 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
 
-> 当前状态：阶段 1 与阶段 2 的后端目录切片已完成，阶段 3 已提供 OpenAI 与 Claude 首个可用生成链路。工程可构建运行，并已提供安全的首次 Owner、后端接入与加密凭据、provider/模型发现、主动健康监测、熔断、物理模型到逻辑模型路由池的管理 API/Web、API Key 安全存储与 Owner 管理、OpenAI `GET /v1/models` 与文本子集 Chat JSON/SSE、Claude 纯文本 Messages JSON/SSE，以及进程内 0–10 严格优先队列与容量负载选择；工具/多模态、队列公平扩展、精确计量和计费仍是规划。
+> 当前状态：阶段 1 与阶段 2 的后端目录切片已完成，阶段 3 已提供 OpenAI 与 Claude 首个可用生成链路。工程可构建运行，并已提供安全的首次 Owner、后端接入与加密凭据、provider/模型发现、主动健康监测、熔断、物理模型到逻辑模型路由池的管理 API/Web、API Key 安全存储与 Owner 管理、OpenAI `GET /v1/models` 与文本子集 Chat JSON/SSE、Claude 纯文本 Messages JSON/SSE、进程内 0–10 严格优先队列与容量负载选择，以及可信上游 usage、请求时间与错误的事务计量；工具/多模态、队列公平扩展、计量聚合和计费仍是规划。
 
 ## V1 目标
 
@@ -23,7 +23,7 @@ TokenManager 规划为一个面向 llama.cpp、vLLM 和通用 OpenAI-compatible 
 | OpenAI-compatible API | 0.0.0.0:9091 | 可修改、禁用或与其他协议共用监听器 |
 | Claude-compatible API | 0.0.0.0:9092 | 可修改、禁用或与其他协议共用监听器 |
 
-管理监听器和管理员鉴权已实现；OpenAI listener 的 `GET /v1/models` 与文本子集 `POST /v1/chat/completions` 已可用并要求 API Key Bearer 鉴权。Claude listener 的纯文本 `POST /v1/messages` JSON/SSE 已可用，要求 `x-api-key`、`claude` scope 与 `anthropic-version: 2023-06-01`。两个协议复用实时模型 ACL、路由世代复核、健康目标解析、物理/逻辑模型名重写、硬并发容量租约，以及 API Key priority 0–10（数字越小越优先、同级 FIFO）的有界等待队列；工具、多模态、等待老化、同级 per-Key DRR、精确计量仍明确标为规划。
+管理监听器和管理员鉴权已实现；OpenAI listener 的 `GET /v1/models` 与文本子集 `POST /v1/chat/completions` 已可用并要求 API Key Bearer 鉴权。Claude listener 的纯文本 `POST /v1/messages` JSON/SSE 已可用，要求 `x-api-key`、`claude` scope 与 `anthropic-version: 2023-06-01`。两个协议复用实时模型 ACL、路由世代复核、健康目标解析、物理/逻辑模型名重写、硬并发容量租约、API Key priority 0–10（数字越小越优先、同级 FIFO）的有界等待队列，以及 LogicalRequest/BackendAttempt/UsageRecord 实时计量；工具、多模态、等待老化、同级 per-Key DRR、聚合仪表盘与计费仍明确标为规划。
 
 ## 首次启动
 

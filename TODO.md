@@ -62,9 +62,9 @@
 
 ## 阶段 5：计量与仪表盘
 
-- [~] LogicalRequest、BackendAttempt、UsageRecord schema 与事务仓库已完成；代理接线进行中
-- [ ] input/output/total Token 来源和精确度
-- [ ] queue、TTFT、TPS 和错误统计
+- [x] LogicalRequest、BackendAttempt、UsageRecord schema、事务仓库与 OpenAI/Claude 代理接线
+- [~] 可信上游 input/output/total Token 与精确度已持久化；tokenizer/估算来源规划
+- [~] queue、TTFT、TPS 和错误原始指标已持久化；聚合与管理视图规划
 - [ ] 1m/1h/1d 聚合与保留策略
 - [ ] 管理总览、筛选、图表和导出
 

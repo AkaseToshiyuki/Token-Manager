@@ -29,16 +29,19 @@ var (
 )
 
 type responseObservation struct {
-	Started      bool
-	Completed    bool
-	FirstTokenAt time.Time
-	OutputTokens int64
+	Started       bool
+	Completed     bool
+	FirstTokenAt  time.Time
+	InputTokens   int64
+	OutputTokens  int64
+	UsageObserved bool
 }
 
 func forwardChatResponse(
 	response http.ResponseWriter,
 	upstream upstreamhttp.StreamingResponse,
 	stream bool,
+	exposeUsage bool,
 	logicalModel string,
 	now func() time.Time,
 ) (responseObservation, error) {
@@ -59,7 +62,7 @@ func forwardChatResponse(
 		if mediaType != "text/event-stream" {
 			return responseObservation{}, errInvalidUpstreamResponse
 		}
-		return forwardChatSSE(response, upstream.Body, logicalModel, now)
+		return forwardChatSSE(response, upstream.Body, exposeUsage, logicalModel, now)
 	}
 	if mediaType != "application/json" {
 		return responseObservation{}, errInvalidUpstreamResponse
@@ -78,7 +81,7 @@ func forwardChatJSON(
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
 	defer clear(raw)
-	document, outputTokens, err := rewriteResponseDocument(raw, logicalModel, true)
+	document, inputTokens, outputTokens, usageObserved, _, err := rewriteResponseDocument(raw, logicalModel, true, true)
 	if err != nil {
 		return responseObservation{}, err
 	}
@@ -92,13 +95,15 @@ func forwardChatJSON(
 	}
 	clear(document)
 	return responseObservation{
-		Started: true, Completed: true, FirstTokenAt: first, OutputTokens: outputTokens,
+		Started: true, Completed: true, FirstTokenAt: first,
+		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: usageObserved,
 	}, nil
 }
 
 func forwardChatSSE(
 	response http.ResponseWriter,
 	body io.Reader,
+	exposeUsage bool,
 	logicalModel string,
 	now func() time.Time,
 ) (responseObservation, error) {
@@ -145,13 +150,23 @@ func forwardChatSSE(
 		if done {
 			return errInvalidUpstreamResponse
 		}
-		rewritten, outputTokens, err := rewriteResponseDocument([]byte(data), logicalModel, false)
+		rewritten, inputTokens, outputTokens, usageObserved, skip, err := rewriteResponseDocument(
+			[]byte(data), logicalModel, false, exposeUsage,
+		)
 		if err != nil {
 			return err
 		}
 		defer clear(rewritten)
 		if outputTokens > observation.OutputTokens {
 			observation.OutputTokens = outputTokens
+		}
+		if usageObserved {
+			observation.InputTokens = inputTokens
+			observation.OutputTokens = outputTokens
+			observation.UsageObserved = true
+		}
+		if skip {
+			return nil
 		}
 		return writeSSEData(response, rewritten, &observation, now)
 	}
@@ -212,57 +227,77 @@ func writeSSEData(
 	return nil
 }
 
-func rewriteResponseDocument(raw []byte, logicalModel string, requireChoices bool) ([]byte, int64, error) {
+func rewriteResponseDocument(
+	raw []byte,
+	logicalModel string,
+	requireChoices bool,
+	exposeUsage bool,
+) ([]byte, int64, int64, bool, bool, error) {
 	if err := rejectDuplicateJSONKeys(raw); err != nil {
-		return nil, 0, errInvalidUpstreamResponse
+		return nil, 0, 0, false, false, errInvalidUpstreamResponse
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var document map[string]json.RawMessage
 	if err := decoder.Decode(&document); err != nil || len(document) == 0 {
-		return nil, 0, errInvalidUpstreamResponse
+		return nil, 0, 0, false, false, errInvalidUpstreamResponse
 	}
 	if _, exists := document["error"]; exists {
-		return nil, 0, errUpstreamFailed
+		return nil, 0, 0, false, false, errUpstreamFailed
 	}
 	choices, choicesExist := document["choices"]
 	if requireChoices && !choicesExist {
-		return nil, 0, errInvalidUpstreamResponse
+		return nil, 0, 0, false, false, errInvalidUpstreamResponse
 	}
+	choicesEmpty := false
 	if choicesExist {
 		var values []json.RawMessage
 		if err := json.Unmarshal(choices, &values); err != nil {
-			return nil, 0, errInvalidUpstreamResponse
+			return nil, 0, 0, false, false, errInvalidUpstreamResponse
 		}
+		choicesEmpty = len(values) == 0
 	}
 	model, _ := json.Marshal(logicalModel)
 	document["model"] = model
-	outputTokens, err := completionTokens(document["usage"])
+	usage, usageExists := document["usage"]
+	inputTokens, outputTokens, observed, err := responseUsageTokens(usage)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, false, false, err
+	}
+	if !exposeUsage {
+		delete(document, "usage")
 	}
 	rewritten, err := json.Marshal(document)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: encode response", errInvalidUpstreamResponse)
+		return nil, 0, 0, false, false, fmt.Errorf("%w: encode response", errInvalidUpstreamResponse)
 	}
-	return rewritten, outputTokens, nil
+	skip := !exposeUsage && usageExists && choicesExist && choicesEmpty
+	return rewritten, inputTokens, outputTokens, observed, skip, nil
 }
 
-func completionTokens(raw json.RawMessage) (int64, error) {
+func responseUsageTokens(raw json.RawMessage) (int64, int64, bool, error) {
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return 0, nil
+		return 0, 0, false, nil
 	}
 	var usage struct {
+		PromptTokens     *int64 `json:"prompt_tokens"`
 		CompletionTokens *int64 `json:"completion_tokens"`
 	}
 	if err := json.Unmarshal(raw, &usage); err != nil {
-		return 0, errInvalidUpstreamResponse
+		return 0, 0, false, errInvalidUpstreamResponse
 	}
-	if usage.CompletionTokens == nil {
-		return 0, nil
+	if usage.PromptTokens != nil && *usage.PromptTokens < 0 || usage.CompletionTokens != nil && *usage.CompletionTokens < 0 {
+		return 0, 0, false, errInvalidUpstreamResponse
 	}
-	if *usage.CompletionTokens < 0 {
-		return 0, errInvalidUpstreamResponse
+	var inputTokens, outputTokens int64
+	if usage.PromptTokens != nil {
+		inputTokens = *usage.PromptTokens
 	}
-	return *usage.CompletionTokens, nil
+	if usage.CompletionTokens != nil {
+		outputTokens = *usage.CompletionTokens
+	}
+	if usage.PromptTokens == nil || usage.CompletionTokens == nil {
+		return inputTokens, outputTokens, false, nil
+	}
+	return inputTokens, outputTokens, true, nil
 }

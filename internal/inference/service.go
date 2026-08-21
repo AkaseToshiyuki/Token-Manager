@@ -12,6 +12,7 @@ import (
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
@@ -32,15 +33,19 @@ type Options struct {
 	AdditionalAllowedCIDRs []netip.Prefix
 	Resolver               upstreamhttp.Resolver
 	DialContext            upstreamhttp.DialContextFunc
+	Meter                  Meter
+	OnMeteringError        func(error)
 }
 
 type Service struct {
-	catalog    Catalog
-	broker     *scheduler.Broker
-	additional []netip.Prefix
-	resolver   upstreamhttp.Resolver
-	dial       upstreamhttp.DialContextFunc
-	now        func() time.Time
+	catalog         Catalog
+	broker          *scheduler.Broker
+	additional      []netip.Prefix
+	resolver        upstreamhttp.Resolver
+	dial            upstreamhttp.DialContextFunc
+	now             func() time.Time
+	meter           Meter
+	onMeteringError func(error)
 }
 
 type upstreamBodyBuilder func(string) ([]byte, error)
@@ -66,6 +71,7 @@ func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options)
 	return &Service{
 		catalog: modelCatalog, broker: broker, additional: additional,
 		resolver: options.Resolver, dial: options.DialContext, now: time.Now,
+		meter: options.Meter, onMeteringError: options.OnMeteringError,
 	}, nil
 }
 
@@ -82,6 +88,7 @@ func (service *Service) ServeChat(
 		writeChatError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 		return
 	}
+	acceptedAt := service.now()
 	parsed, raw, estimatedWork, err := readChatRequest(request)
 	if err != nil {
 		writeChatError(response, http.StatusBadRequest, "validation_failed", "The Chat Completions request is invalid or unsupported.")
@@ -89,10 +96,12 @@ func (service *Service) ServeChat(
 	}
 	defer clear(raw)
 	service.proxyInference(
-		response, request, principal, parsed.Model, estimatedWork,
-		func(upstreamModel string) ([]byte, error) { return rewriteChatModel(parsed, upstreamModel) },
+		response, request, principal, parsed.Model, estimatedWork, acceptedAt,
+		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream,
+		func(upstreamModel string) ([]byte, error) { return rewriteChatUpstreamRequest(parsed, upstreamModel) },
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
-			return forwardChatResponse(response, upstream, parsed.Stream, logicalModel, now)
+			exposeUsage := parsed.StreamOptions != nil && parsed.StreamOptions.IncludeUsage
+			return forwardChatResponse(response, upstream, parsed.Stream, exposeUsage, logicalModel, now)
 		},
 		func(response http.ResponseWriter, _ *http.Request, status int, code, message string) {
 			writeChatError(response, status, code, message)
@@ -106,6 +115,10 @@ func (service *Service) proxyInference(
 	principal apikey.Principal,
 	logicalModel string,
 	estimatedWork float64,
+	acceptedAt time.Time,
+	protocol metering.Protocol,
+	endpoint metering.Endpoint,
+	stream bool,
 	buildBody upstreamBodyBuilder,
 	forward upstreamResponseForwarder,
 	writeError protocolErrorWriter,
@@ -117,6 +130,15 @@ func (service *Service) proxyInference(
 		service.writeCatalogError(response, request, err, writeError)
 		return
 	}
+	meterSession, err := service.beginMetering(ctx, principal, dispatch, protocol, endpoint, acceptedAt, stream)
+	if err != nil {
+		writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not record the request.")
+		return
+	}
+	writeError = meterSession.errorWriter(writeError)
+	var forwarded responseObservation
+	var operationErr error
+	defer func() { meterSession.finalize(request, forwarded, operationErr, service.now()) }()
 	candidates := schedulerCandidates(dispatch)
 	var lease *scheduler.Lease
 	var target catalog.DispatchTarget
@@ -166,11 +188,13 @@ func (service *Service) proxyInference(
 	defer clear(upstreamBody)
 
 	startedAt := service.now()
-	var forwarded responseObservation
-	var operationErr error
 	credentialErr := service.catalog.WithEnabledCredentialAtRevision(
 		ctx, target.BackendID, target.BackendRevision,
 		func(credentialType catalog.CredentialType, credential []byte) error {
+			if err := meterSession.beginAttempt(ctx, target); err != nil {
+				operationErr = err
+				return err
+			}
 			client, err := upstreamhttp.New(ctx, target.BaseURL, upstreamhttp.Options{
 				AdditionalAllowedCIDRs: append([]netip.Prefix(nil), service.additional...),
 				Resolver:               service.resolver, DialContext: service.dial,
@@ -188,6 +212,10 @@ func (service *Service) proxyInference(
 			transportErr := client.PostStream(ctx, upstreamhttp.StreamingRequest{
 				Path: "/v1/chat/completions", BearerToken: bearer, JSONBody: upstreamBody,
 			}, func(upstream upstreamhttp.StreamingResponse) error {
+				status := upstream.StatusCode
+				if meterSession != nil {
+					meterSession.upstreamStatus = &status
+				}
 				forwarded, forwardErr = forward(response, upstream, dispatch.Name, service.now)
 				return forwardErr
 			})

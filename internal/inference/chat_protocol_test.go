@@ -28,6 +28,22 @@ func TestReadChatRequestAcceptsSupportedShapeAndRewritesOnlyModel(t *testing.T) 
 	}
 }
 
+func TestRewriteChatUpstreamRequestForcesStreamingUsage(t *testing.T) {
+	request := chatRequest{Model: "logical/chat", Stream: true, Messages: []chatMessage{{Role: "user", Content: stringPointer("hello")}}}
+	rewritten, err := rewriteChatUpstreamRequest(request, "physical/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(rewritten, []byte(`"stream_options":{"include_usage":true}`)) {
+		t.Fatalf("upstream request omitted internal usage option: %s", rewritten)
+	}
+	if request.StreamOptions != nil {
+		t.Fatal("upstream rewrite mutated the caller response preference")
+	}
+}
+
+func stringPointer(value string) *string { return &value }
+
 func TestReadChatRequestRejectsUnsupportedOrAmbiguousShapes(t *testing.T) {
 	valid := `{"model":"chat","messages":[{"role":"user","content":"hello"}]}`
 	tests := map[string]struct {

@@ -115,19 +115,24 @@ func forwardClaudeJSON(
 	if _, err := response.Write(encoded); err != nil {
 		return responseObservation{Started: true, FirstTokenAt: first}, err
 	}
-	return responseObservation{Started: true, Completed: true, FirstTokenAt: first, OutputTokens: outputTokens}, nil
+	return responseObservation{
+		Started: true, Completed: true, FirstTokenAt: first,
+		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: true,
+	}, nil
 }
 
 type claudeStreamState struct {
-	response     http.ResponseWriter
-	logicalModel string
-	now          func() time.Time
-	observation  responseObservation
-	id           string
-	opened       bool
-	finishReason *string
-	inputTokens  int64
-	outputTokens int64
+	response       http.ResponseWriter
+	logicalModel   string
+	now            func() time.Time
+	observation    responseObservation
+	id             string
+	opened         bool
+	finishReason   *string
+	inputTokens    int64
+	outputTokens   int64
+	inputObserved  bool
+	outputObserved bool
 }
 
 func forwardClaudeSSE(
@@ -207,7 +212,9 @@ func forwardClaudeSSE(
 		return state.observation, errInvalidUpstreamResponse
 	}
 	state.observation.Completed = true
+	state.observation.InputTokens = state.inputTokens
 	state.observation.OutputTokens = state.outputTokens
+	state.observation.UsageObserved = state.inputObserved && state.outputObserved
 	return state.observation, nil
 }
 
@@ -229,6 +236,10 @@ func (state *claudeStreamState) consume(raw []byte) error {
 			return err
 		}
 		state.inputTokens, state.outputTokens = input, output
+		if chunk.Usage != nil {
+			state.inputObserved = chunk.Usage.PromptTokens != nil
+			state.outputObserved = chunk.Usage.CompletionTokens != nil
+		}
 		if err := state.write("message_start", map[string]any{
 			"type": "message_start",
 			"message": map[string]any{
@@ -259,6 +270,10 @@ func (state *claudeStreamState) consume(raw []byte) error {
 	}
 	if output > state.outputTokens {
 		state.outputTokens = output
+	}
+	if chunk.Usage != nil {
+		state.inputObserved = state.inputObserved || chunk.Usage.PromptTokens != nil
+		state.outputObserved = state.outputObserved || chunk.Usage.CompletionTokens != nil
 	}
 	if len(chunk.Choices) == 0 {
 		return nil

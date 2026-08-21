@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
@@ -18,6 +19,7 @@ func (service *Service) ServeMessage(
 		writeClaudeInferenceError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 		return
 	}
+	acceptedAt := service.now()
 	parsed, raw, estimatedWork, err := readClaudeRequest(request)
 	if err != nil {
 		writeClaudeInferenceError(response, request, http.StatusBadRequest, "validation_failed", "The Messages request is invalid or unsupported.")
@@ -25,7 +27,8 @@ func (service *Service) ServeMessage(
 	}
 	defer clear(raw)
 	service.proxyInference(
-		response, request, principal, parsed.Model, estimatedWork,
+		response, request, principal, parsed.Model, estimatedWork, acceptedAt,
+		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream,
 		func(upstreamModel string) ([]byte, error) { return rewriteClaudeRequest(parsed, upstreamModel) },
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
 			return forwardClaudeResponse(response, upstream, parsed.Stream, logicalModel, now)

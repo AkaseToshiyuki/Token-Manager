@@ -113,9 +113,19 @@ func TestServiceProxiesChatWithPhysicalRequestAndLogicalResponse(t *testing.T) {
 }
 
 func TestServiceProxiesBoundedSSEAndHidesTopology(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+	var upstreamIncludeUsage bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		var body struct {
+			StreamOptions *streamOptions `json:"stream_options"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil || body.StreamOptions == nil {
+			t.Errorf("upstream stream options = %+v err=%v", body.StreamOptions, err)
+		} else {
+			upstreamIncludeUsage = body.StreamOptions.IncludeUsage
+		}
 		response.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(response, "data: {\"model\":\"physical-secret\",\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n")
+		_, _ = io.WriteString(response, "data: {\"model\":\"physical-secret\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":1}}\n\n")
 		_, _ = io.WriteString(response, "data: [DONE]\n\n")
 	}))
 	defer upstream.Close()
@@ -125,9 +135,10 @@ func TestServiceProxiesBoundedSSEAndHidesTopology(t *testing.T) {
 	}
 	response := serveChat(service, apikey.Principal{ModelGrants: []string{"logical-1"}},
 		`{"model":"logical/chat","messages":[{"role":"user","content":"hello"}],"stream":true}`)
-	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "text/event-stream" ||
+	if response.Code != http.StatusOK || !upstreamIncludeUsage || response.Header().Get("Content-Type") != "text/event-stream" ||
 		!strings.Contains(response.Body.String(), `"model":"logical/chat"`) ||
-		strings.Contains(response.Body.String(), "physical-secret") || !strings.HasSuffix(response.Body.String(), "data: [DONE]\n\n") {
+		strings.Contains(response.Body.String(), "physical-secret") || strings.Contains(response.Body.String(), `"usage"`) ||
+		!strings.HasSuffix(response.Body.String(), "data: [DONE]\n\n") {
 		t.Fatalf("response=%d headers=%v body=%q", response.Code, response.Header(), response.Body.String())
 	}
 }

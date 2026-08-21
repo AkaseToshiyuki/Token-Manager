@@ -22,6 +22,7 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/config"
 	"github.com/AkaseToshiyuki/TokenManager/internal/inference"
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 	"github.com/AkaseToshiyuki/TokenManager/internal/security/masterkey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
@@ -40,6 +41,7 @@ type App struct {
 	catalog           *catalog.Repository
 	apiKeys           *apikey.Repository
 	chat              *inference.Service
+	metering          *metering.Repository
 	backendManagement *backendservice.ManagementService
 	healthMonitor     *backendservice.Monitor
 	discoveryMonitor  *backendservice.DiscoveryMonitor
@@ -104,8 +106,16 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize upstream policy: %w", err), database.Close())
 	}
+	meteringRepository, err := metering.NewRepository(database.DB())
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize metering repository: %w", err), database.Close())
+	}
 	chatService, err := inference.NewService(catalogRepository, scheduler.NewBroker(), inference.Options{
 		AdditionalAllowedCIDRs: allowedPrefixes,
+		Meter:                  meteringRepository,
+		OnMeteringError: func(err error) {
+			logger.Error("persist inference metering", "component", "metering", "error", err)
+		},
 	})
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize inference service: %w", err), database.Close())
@@ -168,6 +178,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		catalog:           catalogRepository,
 		apiKeys:           apiKeyRepository,
 		chat:              chatService,
+		metering:          meteringRepository,
 		backendManagement: backendManagement,
 		healthMonitor:     healthMonitor,
 		discoveryMonitor:  discoveryMonitor,

@@ -17,7 +17,7 @@ func TestForwardClaudeJSONMapsTextStopAndUsage(t *testing.T) {
 		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 		Body: strings.NewReader(`{"id":"chatcmpl-1","model":"physical-secret","choices":[{"message":{"role":"assistant","content":"hello","tool_calls":null},"finish_reason":"length"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`),
 	}, false, "logical/chat", time.Now)
-	if err != nil || !observation.Completed || observation.OutputTokens != 2 {
+	if err != nil || !observation.Completed || observation.InputTokens != 3 || observation.OutputTokens != 2 || !observation.UsageObserved {
 		t.Fatalf("observation=%+v err=%v", observation, err)
 	}
 	body := response.Body.String()
@@ -39,7 +39,7 @@ func TestForwardClaudeSSEMapsNamedEventSequence(t *testing.T) {
 		"data: [DONE]\n\n"
 	response := httptest.NewRecorder()
 	observation, err := forwardClaudeSSE(response, strings.NewReader(upstream), "logical/chat", time.Now)
-	if err != nil || !observation.Completed || observation.OutputTokens != 2 {
+	if err != nil || !observation.Completed || observation.InputTokens != 4 || observation.OutputTokens != 2 || !observation.UsageObserved {
 		t.Fatalf("observation=%+v err=%v body=%s", observation, err, response.Body.String())
 	}
 	body := response.Body.String()

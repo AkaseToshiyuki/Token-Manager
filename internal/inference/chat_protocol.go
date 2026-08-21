@@ -184,6 +184,13 @@ func rewriteChatModel(request chatRequest, upstreamModel string) ([]byte, error)
 	return encoded, nil
 }
 
+func rewriteChatUpstreamRequest(request chatRequest, upstreamModel string) ([]byte, error) {
+	if request.Stream {
+		request.StreamOptions = &streamOptions{IncludeUsage: true}
+	}
+	return rewriteChatModel(request, upstreamModel)
+}
+
 func finiteRange(value, minimum, maximum float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= minimum && value <= maximum
 }

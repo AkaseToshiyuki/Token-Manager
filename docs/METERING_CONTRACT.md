@@ -1,6 +1,6 @@
 # TokenManager 请求计量契约
 
-状态：阶段 5 持久化基线；聚合、管理查询、限额和计费接线仍为规划
+状态：阶段 5 实时代理计量；聚合、管理查询、限额和计费接线仍为规划
 
 日期：2026-08-21
 
@@ -33,6 +33,8 @@ Token 来源闭合集合：
 
 流在最终 usage 前取消时，本切片不会把 0 伪装成实际用量；attempt 仍记录取消和时间，估算计量为规划。
 
+OpenAI 流式代理会在发往可信后端的请求中强制启用 `stream_options.include_usage`，以取得精确 usage。若调用方原请求没有启用该选项，TokenManager 仅内部计量并从返回流中移除 usage 字段或纯 usage chunk，保持调用方所请求的响应形状；Claude 流式翻译始终消费该内部 usage 并映射为 Claude usage 事件。
+
 ## 4. 时间与指标
 
 持久化 UTC Unix 毫秒时间点：accepted、queued、dispatched、first token、completed。完成事务同时保存从这些时间点计算出的非负微秒时长：queue、TTFT、总时长、生成时长。
@@ -55,6 +57,6 @@ output_tps_milli = round_half_up(output_tokens * 1_000_000_000 / generation_dura
 
 ## 6. 当前与规划
 
-当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态和不可删除约束。
+当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态、不可删除约束，以及 OpenAI/Claude JSON/SSE 代理的 request、attempt、终态、可信 usage 和时间精确度接线。计量创建失败时请求在进入上游前失败关闭；终态持久化失败会生成脱敏服务日志，恢复/outbox 仍为规划。
 
-以下仍为规划：代理接线、崩溃恢复、1m/1h/1d rollup、管理 API/Web 图表、CSV、per-Key 限额、版本价格、ledger、账单与告警。
+以下仍为规划：崩溃恢复、终态 outbox、1m/1h/1d rollup、管理 API/Web 图表、CSV、per-Key 限额、版本价格、ledger、账单与告警。
