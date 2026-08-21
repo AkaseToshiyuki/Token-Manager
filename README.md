@@ -60,13 +60,14 @@ make dev
 - 进程内有界优先队列承载实时连接；未来多实例版本再引入 PostgreSQL 和分布式协调。
 - 单二进制、交互式安装脚本、systemd 与手工启动脚本并存。
 
-## 规划文档
+## 项目文档
 
 - [当前构建清单](TODO.md)
 - [开发与检查指南](docs/DEVELOPMENT.md)
 - [产品需求](docs/PRODUCT_REQUIREMENTS.md)
 - [系统架构](docs/ARCHITECTURE.md)
 - [实施路线](docs/IMPLEMENTATION_PLAN.md)
+- [逻辑模型与 API Key 安全契约](docs/INFERENCE_ACCESS_CONTRACT.md)
 
 ## 项目边界
 
