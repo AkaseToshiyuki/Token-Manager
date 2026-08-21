@@ -1,6 +1,6 @@
 # TokenManager 定价与账单契约
 
-状态：阶段 7 数据与结算基线；管理 API/Web、额度、账单和调整仍为规划
+状态：阶段 7 数据、实时结算与 Owner 管理 API；Web、额度、账单和调整仍为规划
 
 日期：2026-08-21
 
@@ -59,3 +59,23 @@ amount_microunits = floor((tokens * rate_microunits_per_million + 500,000) / 1,0
 价格、assignment、ledger、账单管理只接受 Owner 管理会话。推理 API Key 不能读取自身费率或账单。
 
 定价和账本不得保存 raw API Key/public id/digest、Prompt、响应正文、Backend URL/credential 或上游错误。管理列表使用 API Key 内部 id、管理员名称和安全 prefix 投影。
+
+## 6. Owner 管理 API
+
+首个管理切片使用以下 JSON API：
+
+```text
+GET  /api/admin/v1/pricing-plans
+POST /api/admin/v1/pricing-plans
+GET  /api/admin/v1/pricing-plans/{id}
+POST /api/admin/v1/pricing-plans/{id}/versions
+GET  /api/admin/v1/pricing-assignments
+POST /api/admin/v1/api-keys/{id}/pricing
+```
+
+- 创建 plan 时同时创建 version 1；后续调价要求 plan `revision` CAS 并追加 version，不能修改已有 version。
+- version 请求包含 `allow_estimated`、默认 input/output 费率，以及 0–1000 条按 LogicalModel id 唯一的覆盖费率。
+- Key 定价变更请求包含 `expected_assignment_id` 与 `pricing_version_id`。两者都可为 `null`：expected 表示调用方观察到“当前未绑定”，new version 为 null 表示解绑。服务端比较当前 assignment id，冲突返回 409，避免并发管理员静默覆盖。
+- 绑定/解绑采用服务端当前 UTC 时间；若同一毫秒内连续变更，下一边界单调推进至少 1 ms。
+- GET 只要求 Owner session；POST 同时要求 same-origin、Cookie-CSRF 和显式 Owner。所有成功写入与 `pricing_plan.create`、`pricing_plan.version`、`pricing_assignment.set` audit 位于同一事务。
+- 普通响应设置 `Cache-Control: no-store`，只返回内部资源 id、管理员名称、Key 安全 prefix、币种、整数费率/金额和时间，不返回任何完整凭据。

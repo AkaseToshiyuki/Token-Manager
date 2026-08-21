@@ -78,8 +78,8 @@
 
 ## 阶段 7：计费与告警
 
-- [~] 不可变价格版本、LogicalModel 覆盖费率与定点金额 schema 已完成；管理 API/Web 规划
-- [~] Key 时段绑定 schema 与 accepted-at 实际结算已完成；额度预占规划
+- [~] 不可变价格版本、LogicalModel 覆盖费率、定点金额与 Owner 管理 API 已完成；Web 规划
+- [~] Key 时段绑定、CAS 管理 API 与 accepted-at 实际结算已完成；额度预占规划
 - [~] usage 同事务 append-only ledger 已完成；adjustment 和幂等账单规划
 - [ ] Web/CSV 账单和对账
 - [ ] SMTP、incident、outbox、退避、去重和恢复

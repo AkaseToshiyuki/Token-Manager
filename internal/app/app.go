@@ -19,6 +19,7 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
 	"github.com/AkaseToshiyuki/TokenManager/internal/backendservice"
+	"github.com/AkaseToshiyuki/TokenManager/internal/billing"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/config"
 	"github.com/AkaseToshiyuki/TokenManager/internal/inference"
@@ -42,6 +43,7 @@ type App struct {
 	apiKeys           *apikey.Repository
 	chat              *inference.Service
 	metering          *metering.Repository
+	billing           *billing.Repository
 	backendManagement *backendservice.ManagementService
 	healthMonitor     *backendservice.Monitor
 	discoveryMonitor  *backendservice.DiscoveryMonitor
@@ -109,6 +111,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	meteringRepository, err := metering.NewRepository(database.DB())
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize metering repository: %w", err), database.Close())
+	}
+	billingRepository, err := billing.NewRepository(database.DB())
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize billing repository: %w", err), database.Close())
 	}
 	chatService, err := inference.NewService(catalogRepository, scheduler.NewBroker(), inference.Options{
 		AdditionalAllowedCIDRs: allowedPrefixes,
@@ -179,6 +185,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		apiKeys:           apiKeyRepository,
 		chat:              chatService,
 		metering:          meteringRepository,
+		billing:           billingRepository,
 		backendManagement: backendManagement,
 		healthMonitor:     healthMonitor,
 		discoveryMonitor:  discoveryMonitor,
@@ -207,6 +214,7 @@ func (a *App) buildListeners() error {
 		APIKeys:          a.apiKeys,
 		Catalog:          a.catalog,
 		Metering:         a.metering,
+		Billing:          a.billing,
 	})
 	definitions := []struct {
 		name    string

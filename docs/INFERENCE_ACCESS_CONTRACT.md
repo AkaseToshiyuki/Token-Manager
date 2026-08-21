@@ -149,6 +149,12 @@ DELETE /api/admin/v1/api-keys/{id}
 POST   /api/admin/v1/api-keys/{id}/rotate
 POST   /api/admin/v1/api-keys/{id}/reveal
 GET    /api/admin/v1/usage
+GET    /api/admin/v1/pricing-plans
+POST   /api/admin/v1/pricing-plans
+GET    /api/admin/v1/pricing-plans/{id}
+POST   /api/admin/v1/pricing-plans/{id}/versions
+GET    /api/admin/v1/pricing-assignments
+POST   /api/admin/v1/api-keys/{id}/pricing
 ```
 
 请求必须是 strict JSON 并遵守管理 body 上限。列表响应不分页的首个实现最多允许 1000 个 active 资源；达到上限后创建返回 409，后续扩展分页前不得静默截断。
