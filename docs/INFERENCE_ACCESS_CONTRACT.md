@@ -6,7 +6,7 @@
 
 本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
 
-当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL 勾选器的 Web 管理页、OpenAI `GET /v1/models`、文本子集 `POST /v1/chat/completions` JSON/SSE、Claude 纯文本 `POST /v1/messages` JSON/SSE、进程内严格优先队列、可信上游 usage/时间/错误计量，以及 Owner 用量统计 API/Web 已实现；结构化内容块/工具、队列公平扩展、预计算聚合与计费仍为规划。
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL/限额的 Web 管理页、OpenAI `GET /v1/models`、文本子集 `POST /v1/chat/completions` JSON/SSE、Claude 纯文本 `POST /v1/messages` JSON/SSE、进程内严格优先队列、API Key 并发/RPM/TPM/日月 Token 限额、可信上游 usage/时间/错误计量、计费账单，以及 Owner 用量统计 API/Web 已实现；结构化内容块/工具、队列公平扩展与预计算聚合仍为规划。
 
 ## 1. 本切片范围
 
@@ -21,9 +21,9 @@
 以下能力仍为规划，不能因为本切片保存了配置就宣称已经执行：
 
 - Claude/OpenAI 的工具、结构化内容块、多模态、thinking/reasoning 等扩展能力。
-- 等待老化、同级 per-Key DRR、RPM/TPM/每 Key 并发/Token 限额执行、引擎压力采集与透明重试。
-- Token 预计算聚合/用量 CSV、额度和 adjustment；价格、实时账本、内部账单 API/Web/CSV 与邮件告警已实现。
-- capability 探测与需要能力条件的路由。
+- 等待老化、同级 per-Key DRR、上游引擎压力端点采集与透明重试；Key 基础限额执行已实现。
+- Token 预计算聚合/用量 CSV、金额额度和 adjustment；价格、实时账本、内部账单 API/Web/CSV 与邮件告警已实现。
+- 基于 capability 条件的路由；证据化能力元数据发现已实现。
 
 ## 2. 逻辑模型
 
@@ -245,6 +245,18 @@ rotate 要求 `{ "revision": 2, "overlap_seconds": 300 }`，返回新 resource �
 
 成功鉴权生成内部只读 principal：API Key id/revision、priority、scope、model grants、limits 和 authenticated_at。上下文中不得放 raw key、secret 或 digest。每个请求只允许验证一次；协议、路由、调度和计量读取同一 principal 快照。
 
+### 7.4 API Key 限额执行
+
+Chat Completions 与 Messages 在完成鉴权、严格解析请求和 LogicalModel ACL 解析后、创建计量记录和进入调度队列前执行同一个进程内限额器：
+
+- `max_concurrency` 对已接纳且尚未完成的该 Key 请求计数；完成、失败、取消和计量创建失败都必须幂等释放。
+- `requests_per_minute` 使用 UTC 固定分钟半开窗口，所有已接纳请求都计数，后续失败不返还请求次数。
+- `tokens_per_minute`、`daily_token_limit` 和 `monthly_token_limit` 分别使用 UTC 固定分钟、自然日和自然月半开窗口。接纳时按请求 body 估算输入 Token，并使用调用方声明的输出上限（未声明时 512）原子预占；完成后释放预占，并以可信上游 input+output usage 结算。没有可信 usage 的失败只释放预占，不伪造 Token 消耗。
+- 首次访问当前窗口时从持久化 `logical_requests`/`usage_records` 读取该 Key 的请求和 Token 基线，之后由单进程内存原子维护；因此进程重启不会把当前 UTC 窗口的已持久化用量清零。读取失败必须 fail closed，不能绕过限额。
+- 同时配置多个限制时全部必须通过；任一预占超过上限都不创建 LogicalRequest、不进入队列、不联系上游，并返回 429 和到相应固定窗口边界的 `Retry-After`（并发限制返回短暂重试）。OpenAI 返回稳定 quota code，Claude 映射为 `rate_limit_error`。
+
+V1 只支持单 TokenManager 进程；多个网关实例不会共享内存预占，不能以此模式共同服务同一 Key。金额额度、分布式限额、滑动窗口和管理员强制中断既有请求仍为规划。
+
 ## 8. `GET /v1/models`
 
 OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
@@ -271,7 +283,7 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 - 选定目标后以精确 Backend revision 借用凭据并重写请求 `model` 为真实上游 id；响应 JSON/SSE 中的 `model` 必须重写回稳定 LogicalModel name。
 - JSON 响应最大 16 MiB；SSE 单事件最大 1 MiB、总流最大 64 MiB，总调用 deadline 为 10 分钟。
 - 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；首个 SSE 事件之后发生错误只终止流，不拼接 JSON 错误，也不透明重试。
-- 当前切片不保存 Prompt 或响应正文。可信上游精确 usage 和请求/attempt 时间已经落库；tokenizer/估算来源、透明故障改投、等待老化、同级 per-Key DRR 和 per-Key 限额仍为规划。
+- 当前切片不保存 Prompt 或响应正文。可信上游精确 usage 和请求/attempt 时间已经落库；per-Key 基础限额已在入队前执行，tokenizer/估算来源、透明故障改投、等待老化和同级 per-Key DRR 仍为规划。
 
 ## 8.2 `POST /v1/messages` 首个兼容范围
 

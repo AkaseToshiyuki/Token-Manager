@@ -25,6 +25,7 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/config"
 	"github.com/AkaseToshiyuki/TokenManager/internal/inference"
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
+	"github.com/AkaseToshiyuki/TokenManager/internal/quota"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 	"github.com/AkaseToshiyuki/TokenManager/internal/security/masterkey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
@@ -131,9 +132,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		return nil, errors.Join(fmt.Errorf("initialize alert worker: %w", err), database.Close())
 	}
 	schedulerBroker := scheduler.NewBroker()
+	quotaLimiter := quota.NewLimiter(meteringRepository)
 	chatService, err := inference.NewService(catalogRepository, schedulerBroker, inference.Options{
 		AdditionalAllowedCIDRs: allowedPrefixes,
 		Meter:                  meteringRepository,
+		Limiter:                quotaLimiter,
 		OnMeteringError: func(err error) {
 			logger.Error("persist inference metering", "component", "metering", "error", err)
 		},

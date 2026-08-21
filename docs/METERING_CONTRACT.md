@@ -1,12 +1,12 @@
 # TokenManager 请求计量契约
 
-状态：阶段 5 实时代理计量、管理查询与 Web 仪表盘，阶段 7 实时账本/内部账单接线；预计算聚合和限额仍为规划
+状态：阶段 5 实时代理计量、管理查询与 Web 仪表盘，阶段 7 实时账本/内部账单接线，以及 API Key 基础限额持久化基线已实现；预计算聚合仍为规划
 
 日期：2026-08-21
 
 ## 1. 计量对象
 
-每次通过鉴权、scope、模型 ACL 且成功解析 LogicalModel 的调用形成一个 `logical_request`。无效凭据、无 scope、越权/不存在模型以及请求 JSON 正文不进入计量库，避免建立凭据枚举旁路或保存攻击者控制的高基数字符串。
+每次通过鉴权、scope、模型 ACL、基础限额且成功解析 LogicalModel 的调用形成一个 `logical_request`。无效凭据、无 scope、越权/不存在模型、限额拒绝以及请求 JSON 正文不进入计量库，避免建立凭据枚举旁路或保存攻击者控制的高基数字符串。
 
 一次实际向后端发送的请求形成一个 `backend_attempt`。未来首 Token 前透明改投会增加 attempt，但仍只对应一个 logical request 和至多一条面向调用方的 usage record。
 
@@ -59,7 +59,7 @@ output_tps_milli = round_half_up(output_tokens * 1_000_000_000 / generation_dura
 
 当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态、不可删除约束，OpenAI/Claude JSON/SSE 代理的 request、attempt、终态、可信 usage 和时间精确度接线，以及 Owner 管理统计查询、实时调度压力快照与 Web 仪表盘。计量创建失败时请求在进入上游前失败关闭；终态持久化失败会生成脱敏服务日志，恢复/outbox 仍为规划。
 
-以下仍为规划：崩溃恢复、终态 outbox、1m/1h/1d 预计算 rollup、用量 CSV、per-Key 限额与 adjustment。价格管理/Key 时段绑定 Web 和适用价格 usage 的 append-only ledger 已实现；ledger 可生成幂等 finalized 内部账单并通过 Web 导出账单 CSV，规则见定价与账单契约。
+以下仍为规划：崩溃恢复、终态 outbox、1m/1h/1d 预计算 rollup、用量 CSV 与 adjustment。单进程 per-Key 并发/RPM/TPM/日月 Token 限额已实现；价格管理/Key 时段绑定 Web 和适用价格 usage 的 append-only ledger 已实现，ledger 可生成幂等 finalized 内部账单并通过 Web 导出账单 CSV，规则见定价与账单契约。
 
 ## 7. 管理统计查询
 

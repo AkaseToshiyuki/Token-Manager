@@ -106,6 +106,26 @@ func TestServiceClaudeValidationStopsBeforeCatalog(t *testing.T) {
 	}
 }
 
+func TestServiceMapsClaudeQuotaToRateLimitEnvelope(t *testing.T) {
+	usage := &staticQuotaUsage{requests: 1}
+	service, err := NewService(&fakeInferenceCatalog{dispatch: inferenceCatalogForURL("http://127.0.0.1:8000").dispatch}, scheduler.NewBroker(), Options{
+		Limiter: quotaLimiterWithUsage(usage),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := int64(1)
+	response := serveClaudeMessage(service, apikey.Principal{
+		APIKeyID: "key-limited", ModelGrants: []string{"logical-1"},
+		Limits: apikey.Limits{RequestsPerMinute: &limit},
+	}, `{"model":"logical/chat","max_tokens":16,"messages":[{"role":"user","content":"secret-input"}]}`)
+	if response.Code != http.StatusTooManyRequests || response.Header().Get("Retry-After") == "" ||
+		!strings.Contains(response.Body.String(), `"type":"rate_limit_error"`) ||
+		strings.Contains(response.Body.String(), "secret-input") {
+		t.Fatalf("quota response=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
+	}
+}
+
 func serveClaudeMessage(service *Service, principal apikey.Principal, body string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, "http://tokenmanager.test/v1/messages", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -222,5 +223,51 @@ func TestRepositoryRejectsInvalidInputsBeforeWrites(t *testing.T) {
 		if _, err := fixture.repository.BeginRequest(context.Background(), input); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("input=%+v error=%v", input, err)
 		}
+	}
+}
+
+func TestRepositoryUsageTotalsCountsRequestsAndSettledTokensInAcceptedWindow(t *testing.T) {
+	fixture := newMeteringFixture(t)
+	ctx := context.Background()
+	accepted := *fixture.clock
+	request, err := fixture.repository.BeginRequest(ctx, BeginRequestInput{
+		APIKeyID: "key-1", APIKeyRevision: 1, Protocol: ProtocolOpenAI,
+		Endpoint: EndpointChatCompletions, LogicalModelID: "logical-1", Priority: 3,
+		AcceptedAt: accepted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := fixture.repository.BeginAttempt(ctx, BeginAttemptInput{
+		RequestID: request.ID, BackendID: "backend-1", BackendRevision: 1, PhysicalModelID: "physical-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	*fixture.clock = fixture.clock.Add(time.Millisecond)
+	if err := fixture.repository.Finalize(ctx, FinalizeInput{
+		RequestID: request.ID, AttemptID: attempt.ID, Status: StatusSucceeded, HTTPStatus: http.StatusOK,
+		CompletedAt: *fixture.clock, TimingAccuracy: TimingUnknown,
+		Usage: &Usage{InputTokens: 5, OutputTokens: 2, Source: UsageUpstream, Accuracy: UsageExact},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.repository.BeginRequest(ctx, BeginRequestInput{
+		APIKeyID: "key-1", APIKeyRevision: 1, Protocol: ProtocolClaude,
+		Endpoint: EndpointMessages, LogicalModelID: "logical-1", Priority: 3,
+		AcceptedAt: accepted.Add(time.Millisecond),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requests, tokens, err := fixture.repository.UsageTotals(ctx, "key-1", accepted.Add(-time.Second), accepted.Add(time.Second))
+	if err != nil || requests != 2 || tokens != 7 {
+		t.Fatalf("usage totals=%d/%d err=%v", requests, tokens, err)
+	}
+	requests, tokens, err = fixture.repository.UsageTotals(ctx, "key-1", accepted.Add(time.Hour), accepted.Add(2*time.Hour))
+	if err != nil || requests != 0 || tokens != 0 {
+		t.Fatalf("empty usage totals=%d/%d err=%v", requests, tokens, err)
+	}
+	if _, _, err := fixture.repository.UsageTotals(ctx, " key-1", accepted, accepted.Add(time.Second)); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid usage totals error=%v", err)
 	}
 }

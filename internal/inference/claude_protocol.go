@@ -90,6 +90,10 @@ func estimatedClaudeWork(request claudeRequest, rawBytes int) float64 {
 	return float64(max(1, (rawBytes+3)/4) + min(request.MaxTokens, maximumEstimatedOutput))
 }
 
+func estimatedClaudeTokens(request claudeRequest, rawBytes int) int64 {
+	return int64(max(1, (rawBytes+3)/4)) + int64(request.MaxTokens)
+}
+
 func rewriteClaudeRequest(request claudeRequest, upstreamModel string) ([]byte, error) {
 	maximum := request.MaxTokens
 	translated := chatRequest{

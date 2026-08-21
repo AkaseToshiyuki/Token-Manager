@@ -16,8 +16,24 @@ import (
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/quota"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 )
+
+type staticQuotaUsage struct {
+	requests int64
+	tokens   int64
+	calls    atomic.Int64
+}
+
+func (usage *staticQuotaUsage) UsageTotals(context.Context, string, time.Time, time.Time) (int64, int64, error) {
+	usage.calls.Add(1)
+	return usage.requests, usage.tokens, nil
+}
+
+func quotaLimiterWithUsage(usage *staticQuotaUsage) *quota.Limiter {
+	return quota.NewLimiter(usage)
+}
 
 type fakeInferenceCatalog struct {
 	dispatch         catalog.DispatchModel
@@ -263,6 +279,41 @@ func TestServiceEnforcesHardTargetCapacityAndReleasesLease(t *testing.T) {
 	}
 	if calls.Load() != 2 || service.broker.QueueSnapshot().Waiting != 0 {
 		t.Fatalf("upstream calls/queue = %d/%+v", calls.Load(), service.broker.QueueSnapshot())
+	}
+}
+
+func TestServiceRejectsOpenAIQuotaBeforeMeteringQueueAndUpstream(t *testing.T) {
+	var upstreamCalls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		upstreamCalls.Add(1)
+	}))
+	defer upstream.Close()
+	usage := &staticQuotaUsage{tokens: 100}
+	meter := &fakeMeter{}
+	service, err := NewService(inferenceCatalogForURL(upstream.URL), scheduler.NewBroker(), Options{
+		Limiter: quotaLimiterWithUsage(usage),
+		Meter:   meter,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := int64(100)
+	response := serveChat(service, apikey.Principal{
+		APIKeyID: "key-limited", ModelGrants: []string{"logical-1"},
+		Limits: apikey.Limits{TokensPerMinute: &limit},
+	}, `{"model":"logical/chat","messages":[{"role":"user","content":"secret-input"}]}`)
+	if response.Code != http.StatusTooManyRequests || response.Header().Get("Retry-After") == "" ||
+		!strings.Contains(response.Body.String(), `"type":"rate_limit_error"`) ||
+		!strings.Contains(response.Body.String(), `"code":"token_rate_limit_exceeded"`) {
+		t.Fatalf("quota response=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
+	}
+	if upstreamCalls.Load() != 0 || usage.calls.Load() != 1 || service.broker.QueueSnapshot().Waiting != 0 {
+		t.Fatalf("quota rejection reached downstream: upstream=%d baseline=%d queue=%+v", upstreamCalls.Load(), usage.calls.Load(), service.broker.QueueSnapshot())
+	}
+	meter.mu.Lock()
+	defer meter.mu.Unlock()
+	if len(meter.requests) != 0 || len(meter.attempts) != 0 || len(meter.finals) != 0 {
+		t.Fatalf("quota rejection was metered: %d/%d/%d", len(meter.requests), len(meter.attempts), len(meter.finals))
 	}
 }
 

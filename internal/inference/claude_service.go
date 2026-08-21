@@ -15,7 +15,7 @@ func (service *Service) ServeMessage(
 	principal apikey.Principal,
 ) {
 	response.Header().Set("Cache-Control", "no-store")
-	if service == nil || service.catalog == nil || service.broker == nil || service.now == nil {
+	if service == nil || service.catalog == nil || service.broker == nil || service.quota == nil || service.now == nil {
 		writeClaudeInferenceError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 		return
 	}
@@ -27,7 +27,7 @@ func (service *Service) ServeMessage(
 	}
 	defer clear(raw)
 	service.proxyInference(
-		response, request, principal, parsed.Model, estimatedWork, acceptedAt,
+		response, request, principal, parsed.Model, estimatedWork, estimatedClaudeTokens(parsed, len(raw)), acceptedAt,
 		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream,
 		func(upstreamModel string) ([]byte, error) { return rewriteClaudeRequest(parsed, upstreamModel) },
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
@@ -50,7 +50,9 @@ func writeClaudeInferenceError(
 		errorType = "invalid_request_error"
 	case "logical_model_not_found":
 		errorType = "not_found_error"
-	case "queue_full", "upstream_overloaded":
+	case "queue_full", "upstream_overloaded", "concurrency_limit_exceeded", "request_rate_limit_exceeded",
+		"token_rate_limit_exceeded", "daily_token_limit_exceeded", "monthly_token_limit_exceeded",
+		"usage_limit_exceeded":
 		errorType = "rate_limit_error"
 	case "model_unavailable":
 		errorType = "overloaded_error"

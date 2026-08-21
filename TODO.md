@@ -47,7 +47,7 @@
 - [x] API Key 创建、按需查看、轮换、撤销、过期和生命周期仓库
 - [x] Owner API Key 管理 API，包含显式、受 CSRF 保护并受审计的按需查看
 - [x] API Key Web 管理页：创建、修改、LogicalModel ACL、查看/复制、轮换和撤销
-- [~] scope、模型 ACL 与 0–10 优先级已在推理端执行；基础限额已有配置/principal，执行规划
+- [x] scope、模型 ACL、0–10 优先级与并发/RPM/TPM/日月 Token 限额在推理端执行
 - [x] GET /v1/models：独立 Bearer 鉴权、scope、ACL 与实时可路由过滤
 - [x] POST /v1/chat/completions 文本子集 JSON/SSE
 - [x] 安全流式上游传输、取消/超时、协议错误映射和首 Token 后断流语义
@@ -56,7 +56,7 @@
 
 - [x] 进程内中央有界队列（最多 4096 waiter、累计工作量上限）
 - [~] 0–10 严格优先级与同级 FIFO 已完成；DRR 公平和等待老化规划
-- [~] 容量租约、工作量评分与 OpenAI/Claude 请求估算接线已完成；per-key 限制规划
+- [x] 容量租约、工作量评分、OpenAI/Claude 请求估算与 per-Key 基础限额
 - [ ] 声明式规则、静态校验和 route explain
 - [~] 预测完成时间负载选择已完成；故障改投规划
 
@@ -79,7 +79,7 @@
 ## 阶段 7：计费与告警
 
 - [x] 不可变价格版本、LogicalModel 覆盖费率、定点金额与 Owner 管理 API/Web
-- [~] Key 时段绑定、CAS 管理 API 与 accepted-at 实际结算已完成；额度预占规划
+- [~] Key 时段绑定、CAS 管理 API、accepted-at 实际结算与 Token 额度预占已完成；金额额度规划
 - [~] usage 同事务 append-only ledger 与幂等 finalized 内部账单已完成；adjustment/作废规划
 - [x] Owner 账单管理 API/Web 与 CSV 对账
 - [x] 后端 incident、SMTP 加密配置、durable outbox、TLS 投递、退避/去重/恢复和 Owner API/Web
