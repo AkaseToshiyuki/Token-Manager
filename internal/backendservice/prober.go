@@ -20,14 +20,13 @@ const (
 	maxBearerTokenBytes       = 4096
 )
 
-var globalProbePermits = make(chan struct{}, MaxConcurrentProbes)
-
 // Options contains immutable process configuration and narrow test seams.
 // AdditionalAllowedCIDRs is copied at construction and for each HTTP client.
 type Options struct {
 	AdditionalAllowedCIDRs []netip.Prefix
 	Resolver               upstreamhttp.Resolver
 	DialContext            upstreamhttp.DialContextFunc
+	Coordinator            *Coordinator
 }
 
 // ProbeInput is borrowed for the duration of Probe. BearerToken is never
@@ -50,11 +49,12 @@ type ProbeResult struct {
 // Prober is safe for concurrent use. Every Probe builds and closes a fresh
 // upstream transport, so no connection can survive a configuration revision.
 type Prober struct {
-	additional []netip.Prefix
-	resolver   upstreamhttp.Resolver
-	dial       upstreamhttp.DialContextFunc
-	now        func() time.Time
-	duration   time.Duration
+	additional  []netip.Prefix
+	resolver    upstreamhttp.Resolver
+	dial        upstreamhttp.DialContextFunc
+	coordinator *Coordinator
+	now         func() time.Time
+	duration    time.Duration
 }
 
 func NewProber(options Options) (*Prober, error) {
@@ -68,12 +68,20 @@ func NewProber(options Options) (*Prober, error) {
 		}
 		additional[index] = prefix.Masked()
 	}
+	coordinator := options.Coordinator
+	if coordinator == nil {
+		coordinator = ProcessCoordinator()
+	}
+	if coordinator.state == nil {
+		return nil, newError(CodeValidationFailed)
+	}
 	return &Prober{
-		additional: additional,
-		resolver:   options.Resolver,
-		dial:       options.DialContext,
-		now:        time.Now,
-		duration:   MaxCompositeProbeDuration,
+		additional:  additional,
+		resolver:    options.Resolver,
+		dial:        options.DialContext,
+		coordinator: coordinator,
+		now:         time.Now,
+		duration:    MaxCompositeProbeDuration,
 	}, nil
 }
 
@@ -81,7 +89,28 @@ func NewProber(options Options) (*Prober, error) {
 // wide permit is deliberately non-blocking; management HTTP can map a miss to
 // 429 without accumulating another queue.
 func (prober *Prober) Probe(ctx context.Context, input ProbeInput) (ProbeResult, error) {
-	if prober == nil || prober.now == nil || ctx == nil {
+	return prober.probe(ctx, nil, "", input)
+}
+
+// ProbeWithPermit performs network work under a Backend-bound permit already
+// acquired before the durable BeginProbe transaction. It never releases the
+// permit; the owner must hold it through result persistence and then Release.
+func (prober *Prober) ProbeWithPermit(
+	ctx context.Context,
+	permit *ProbePermit,
+	backendID string,
+	input ProbeInput,
+) (ProbeResult, error) {
+	return prober.probe(ctx, permit, backendID, input)
+}
+
+func (prober *Prober) probe(
+	ctx context.Context,
+	permit *ProbePermit,
+	backendID string,
+	input ProbeInput,
+) (ProbeResult, error) {
+	if prober == nil || prober.now == nil || prober.coordinator == nil || ctx == nil {
 		return ProbeResult{}, newError(CodeValidationFailed)
 	}
 	startedAt := prober.now()
@@ -99,11 +128,15 @@ func (prober *Prober) Probe(ctx context.Context, input ProbeInput) (ProbeResult,
 	if err != nil || canonical != input.BaseURL {
 		return ProbeResult{}, newError(CodeInvalidBackendURL)
 	}
-	select {
-	case globalProbePermits <- struct{}{}:
-		defer func() { <-globalProbePermits }()
-	default:
-		return ProbeResult{}, ErrProbeBusy
+	if permit == nil {
+		acquired, err := prober.coordinator.TryAcquire()
+		if err != nil {
+			return ProbeResult{}, err
+		}
+		permit = acquired
+		defer permit.Release()
+	} else if !permit.claimFor(prober.coordinator, backendID) {
+		return ProbeResult{}, newError(CodeValidationFailed)
 	}
 
 	httpClient, err := upstreamhttp.New(probeContext, canonical, upstreamhttp.Options{
