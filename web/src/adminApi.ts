@@ -97,6 +97,49 @@ export interface BackendTestResult {
   }>;
 }
 
+export type APIKeyScope = 'openai' | 'claude';
+
+export interface APIKeyLimits {
+  max_concurrency: number | null;
+  requests_per_minute: number | null;
+  tokens_per_minute: number | null;
+  daily_token_limit: number | null;
+  monthly_token_limit: number | null;
+}
+
+export interface APIKeyResource {
+  id: string;
+  name: string;
+  prefix: string;
+  priority: number;
+  status: 'active';
+  scopes: APIKeyScope[];
+  model_grants: string[];
+  expires_at: number | null;
+  limits: APIKeyLimits;
+  revision: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface APIKeyInput {
+  name: string;
+  priority: number;
+  scopes: APIKeyScope[];
+  model_grants: string[];
+  expires_at: number | null;
+  limits: APIKeyLimits;
+}
+
+export interface APIKeyPatch extends Partial<APIKeyInput> {
+  revision: number;
+}
+
+export interface IssuedAPIKey {
+  resource: APIKeyResource;
+  api_key: string;
+}
+
 interface ErrorEnvelope {
   error?: {
     code?: unknown;
@@ -298,6 +341,59 @@ function parseBackendTest(body: unknown): BackendTestResult {
   return body as unknown as BackendTestResult;
 }
 
+function invalidAPIKeyResponse(): never {
+  throw new AdminApiError(
+    'invalid_response',
+    '管理服务返回了无效的 API Key 数据，请检查服务版本。',
+    200,
+  );
+}
+
+function parseAPIKey(body: unknown): APIKeyResource {
+  if (!isRecord(body) || !isRecord(body.limits)) return invalidAPIKeyResponse();
+  const nullableSafeInteger = (value: unknown) =>
+    value === null || (typeof value === 'number' && Number.isSafeInteger(value));
+  const scopes = body.scopes;
+  const grants = body.model_grants;
+  if (
+    typeof body.id !== 'string' ||
+    typeof body.name !== 'string' ||
+    typeof body.prefix !== 'string' ||
+    !Number.isSafeInteger(body.priority) ||
+    (body.priority as number) < 0 ||
+    (body.priority as number) > 10 ||
+    body.status !== 'active' ||
+    !Array.isArray(scopes) ||
+    scopes.length < 1 ||
+    scopes.some((scope) => scope !== 'openai' && scope !== 'claude') ||
+    !Array.isArray(grants) ||
+    grants.some((grant) => typeof grant !== 'string') ||
+    !nullableSafeInteger(body.expires_at) ||
+    !nullableSafeInteger(body.limits.max_concurrency) ||
+    !nullableSafeInteger(body.limits.requests_per_minute) ||
+    !nullableSafeInteger(body.limits.tokens_per_minute) ||
+    !nullableSafeInteger(body.limits.daily_token_limit) ||
+    !nullableSafeInteger(body.limits.monthly_token_limit) ||
+    !Number.isSafeInteger(body.revision) ||
+    !Number.isSafeInteger(body.created_at) ||
+    !Number.isSafeInteger(body.updated_at)
+  ) {
+    return invalidAPIKeyResponse();
+  }
+  return body as unknown as APIKeyResource;
+}
+
+function parseIssuedAPIKey(body: unknown): IssuedAPIKey {
+  if (
+    !isRecord(body) ||
+    typeof body.api_key !== 'string' ||
+    !/^tm_live_[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$/.test(body.api_key)
+  ) {
+    return invalidAPIKeyResponse();
+  }
+  return { resource: parseAPIKey(body.resource), api_key: body.api_key };
+}
+
 function mutationHeaders(): HeadersInit {
   const csrfToken = readCookie('tm_admin_csrf');
   if (!csrfToken) {
@@ -445,6 +541,73 @@ export async function probeBackend(
     fetcher,
   );
   return parseBackend(body);
+}
+
+export async function listAPIKeys(fetcher?: Fetcher): Promise<APIKeyResource[]> {
+  const body = await request(
+    '/api/admin/v1/api-keys',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidAPIKeyResponse();
+  return body.items.map(parseAPIKey);
+}
+
+export async function createAPIKey(input: APIKeyInput, fetcher?: Fetcher): Promise<IssuedAPIKey> {
+  const body = await request(
+    '/api/admin/v1/api-keys',
+    { method: 'POST', headers: mutationHeaders(), body: JSON.stringify(input) },
+    fetcher,
+  );
+  return parseIssuedAPIKey(body);
+}
+
+export async function patchAPIKey(
+  id: string,
+  input: APIKeyPatch,
+  fetcher?: Fetcher,
+): Promise<APIKeyResource> {
+  const body = await request(
+    `/api/admin/v1/api-keys/${encodeURIComponent(id)}`,
+    { method: 'PATCH', headers: mutationHeaders(), body: JSON.stringify(input) },
+    fetcher,
+  );
+  return parseAPIKey(body);
+}
+
+export async function revokeAPIKey(id: string, revision: number, fetcher?: Fetcher): Promise<void> {
+  await request(
+    `/api/admin/v1/api-keys/${encodeURIComponent(id)}`,
+    { method: 'DELETE', headers: mutationHeaders(), body: JSON.stringify({ revision }) },
+    fetcher,
+  );
+}
+
+export async function rotateAPIKey(
+  id: string,
+  revision: number,
+  overlapSeconds: number,
+  fetcher?: Fetcher,
+): Promise<IssuedAPIKey> {
+  const body = await request(
+    `/api/admin/v1/api-keys/${encodeURIComponent(id)}/rotate`,
+    {
+      method: 'POST',
+      headers: mutationHeaders(),
+      body: JSON.stringify({ revision, overlap_seconds: overlapSeconds }),
+    },
+    fetcher,
+  );
+  return parseIssuedAPIKey(body);
+}
+
+export async function revealAPIKey(id: string, fetcher?: Fetcher): Promise<IssuedAPIKey> {
+  const body = await request(
+    `/api/admin/v1/api-keys/${encodeURIComponent(id)}/reveal`,
+    { method: 'POST', headers: mutationHeaders(), body: '{}' },
+    fetcher,
+  );
+  return parseIssuedAPIKey(body);
 }
 
 export function adminErrorMessage(error: unknown): string {

@@ -52,6 +52,7 @@ import {
   setupAdmin,
 } from './adminApi';
 import BackendsPage from './BackendsPage';
+import APIKeysPage from './APIKeysPage';
 import { pageHref, resolvePage, type PageId } from './navigation';
 
 type NavItem = {
@@ -119,7 +120,7 @@ const pageMeta: Record<
     description: '创建可撤销凭据，为每个调用方配置模型权限、优先级和使用限额。',
     phase: 3,
     icon: KeyRound,
-    items: ['密钥仅显示一次', '模型与端点 ACL', '0–10 优先级和额度'],
+    items: ['Owner 显式按需查看', '模型与端点 ACL', '0–10 优先级和额度'],
   },
   usage: {
     title: '用量分析',
@@ -1089,6 +1090,7 @@ function PageContent({
 }) {
   if (page === 'overview') return <OverviewPage health={health} session={session} />;
   if (page === 'backends') return <BackendsPage />;
+  if (page === 'keys') return <APIKeysPage />;
   return <PlannedPage page={page} />;
 }
 
