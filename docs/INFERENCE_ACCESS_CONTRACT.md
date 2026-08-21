@@ -6,7 +6,7 @@
 
 本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
 
-当前实现状态：LogicalModel 的 SQLite schema、事务仓库和安全投影，以及 API Key schema、严格格式/HMAC 摘要和可查看密文封存已实现；LogicalModel/API Key 管理 API/Web、API Key 生命周期仓库与推理鉴权、`GET /v1/models` 均为规划。
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库和安全投影，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库和推理 principal 鉴权已实现；LogicalModel/API Key 管理 API/Web 与 `GET /v1/models` 均为规划。
 
 ## 1. 本切片范围
 
@@ -125,7 +125,7 @@ api_keys       1 --- N api_key_scopes
 
 - active LogicalModel name 与 active API Key name 分别唯一。
 - `route_targets(logical_model_id, physical_model_id)` 唯一。
-- `api_key_credentials` 的 digest 长度固定 32 bytes，nonce 长度固定 12 bytes，密文长度与固定 raw key 及 GCM tag 一致；credential 不允许物理更新 digest 或封存，只能单调缩短失效时间或设置 revoked 时间。
+- `api_key_credentials` 的 digest 长度固定 32 bytes，nonce 长度固定 12 bytes，密文长度与固定 raw key 及 GCM tag 一致；credential 不允许物理更新 digest 或封存，只能单调缩短失效时间或设置 revoked 时间。每个 API Key 最多一个 `valid_until IS NULL AND revoked_at IS NULL` 的 current credential，由部分唯一索引保护。
 - grant 只能引用未归档 LogicalModel；模型归档不删除 grant，鉴权查询通过模型 active/enabled 状态自动排除。
 - 所有时间使用 UTC Unix 毫秒并由服务端生成。
 - 所有配置写入与成功 audit 位于同一个 SQLite 事务；audit 只记录 id、revision、变更字段和稳定 reason，不记录名称、模型名、raw key、digest、完整 public-id、请求 body 或 Prompt。

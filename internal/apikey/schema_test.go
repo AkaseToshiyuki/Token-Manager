@@ -33,6 +33,14 @@ INSERT INTO api_key_credentials (
           'aes-256-gcm', ?, ?, 100, 100)`, digest, nonce, ciphertext); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`
+INSERT INTO api_key_credentials (
+    id, api_key_id, secret_digest, key_id, envelope_version, algorithm,
+    nonce, ciphertext, valid_from, created_at
+) VALUES ('credential-2', 'key-1', ?, '0123456789abcdef0123456789abcdef', 1,
+          'aes-256-gcm', ?, ?, 101, 101)`, digest, nonce, ciphertext); err == nil {
+		t.Fatal("schema allowed two current credentials for one API Key")
+	}
 	for name, statement := range map[string]string{
 		"priority":          `UPDATE api_keys SET priority = 11, revision = 2 WHERE id = 'key-1'`,
 		"revision skip":     `UPDATE api_keys SET name = 'other', revision = 3 WHERE id = 'key-1'`,
