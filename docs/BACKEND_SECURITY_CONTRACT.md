@@ -505,6 +505,8 @@ JSON 请求必须为 `application/json`、拒绝未知字段并遵守管理请�
 
 成功返回 201 和 Backend resource。测试返回 200，但不包含 secret、不建立 Backend，也不返回上游原始 body。
 
+测试响应只包含可提交验证快照的安全投影：effective provider、confidence、health state/reason/latency、模型数量以及类型化 evidence；不返回模型端点原始字段、响应 header/body 或 Bearer。管理员确认创建时服务端必须重新探测，不能把客户端回传的 test 响应当作可信证明。
+
 ### 9.3 PATCH 请求
 
 PATCH 至少包含 revision 和一个变更字段：
@@ -517,6 +519,10 @@ PATCH 至少包含 revision 和一个变更字段：
 ```
 
 成功返回 200 和新 revision。空 PATCH、未知字段或试图修改 id/timestamp/effective provider/health 均返回 validation error。
+
+PATCH 是字段级部分更新：省略字段保持原值；`credential` 省略表示 preserve，`{"type":"none"}` 表示 clear，`{"type":"bearer","secret":"..."}` 表示 replace。目标为 disabled 时配置和凭据在一个 revision 内提交且不发网络请求；连接边界改变后清除旧 effective provider/confidence。目标为 enabled 时，只有单独改名可 carry 已有证明，其他连接、provider、credential 或 disabled→enabled 变化必须先重新探测再以 CAS 提交。
+
+`POST /backends/{id}/probe` 不增加配置 revision：它按当前 revision 先执行一次持久化健康探测；仅当健康结果可用时再执行完整模型发现。hard failure 会保存健康结果并返回对应 502/504，取消和 stale 结果不伪造失败。该入口和后台 monitor 共用 per-Backend/global permit。
 
 ### 9.4 Resource 最小响应
 
@@ -544,6 +550,8 @@ PATCH 至少包含 revision 和一个变更字段：
 ```
 
 归档成功返回 204。列表默认排除归档项，首切片不接受 `include_archived`。
+
+模型和健康事件读取使用有界游标分页：`limit` 默认 100、范围 1–200；模型以 `(upstream_model_id,id)` 升序并使用不透明 cursor，健康事件以 id 倒序并使用 `before_id`。非法、重复或未知 query 参数返回 `validation_failed`。响应分别为 `{"items":[],"next_cursor":null}` 与 `{"items":[],"next_before_id":null}`。
 
 ### 9.5 错误 envelope 与状态码
 
