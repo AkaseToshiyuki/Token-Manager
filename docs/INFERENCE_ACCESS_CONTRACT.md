@@ -22,7 +22,7 @@
 
 - Claude/OpenAI 的工具、结构化内容块、多模态、thinking/reasoning 等扩展能力。
 - 等待老化、同级 per-Key DRR、RPM/TPM/每 Key 并发/Token 限额执行、引擎压力采集与透明重试。
-- Token 预计算聚合/用量 CSV、额度、计费 Web、adjustment 和邮件告警；价格、实时账本、内部账单 API 与账单 CSV 已实现。
+- Token 预计算聚合/用量 CSV、额度和 adjustment；价格、实时账本、内部账单 API/Web/CSV 与邮件告警已实现。
 - capability 探测与需要能力条件的路由。
 
 ## 2. 逻辑模型

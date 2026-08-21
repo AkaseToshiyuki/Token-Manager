@@ -246,6 +246,151 @@ export interface UsageQueryInput {
   backend_id?: string;
 }
 
+export interface PricingModelRate {
+  logical_model_id: string;
+  input_rate: number;
+  output_rate: number;
+}
+
+export interface PricingVersion {
+  id: string;
+  plan_id: string;
+  version: number;
+  allow_estimated: boolean;
+  default_input_rate: number;
+  default_output_rate: number;
+  model_rates: PricingModelRate[];
+  created_at: number;
+}
+
+export interface PricingPlan {
+  id: string;
+  name: string;
+  currency: string;
+  status: 'active';
+  revision: number;
+  versions: PricingVersion[];
+  created_at: number;
+  updated_at: number;
+  archived_at: null;
+}
+
+export interface PricingVersionInput {
+  allow_estimated: boolean;
+  default_input_rate: number;
+  default_output_rate: number;
+  model_rates: PricingModelRate[];
+}
+
+export interface PricingAssignment {
+  id: string;
+  api_key_id: string;
+  api_key_name: string;
+  api_key_prefix: string;
+  pricing_version_id: string;
+  plan_id: string;
+  plan_name: string;
+  plan_version: number;
+  currency: string;
+  valid_from: number;
+}
+
+export interface InvoiceLine {
+  logical_model_id: string;
+  logical_model_name: string;
+  pricing_version_id: string;
+  pricing_plan_name: string;
+  pricing_plan_version: number;
+  usage_accuracy: 'exact' | 'estimated';
+  request_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  input_rate: number;
+  output_rate: number;
+  input_amount: number;
+  output_amount: number;
+  total_amount: number;
+}
+
+export interface Invoice {
+  id: string;
+  api_key_id: string;
+  api_key_name: string;
+  api_key_prefix: string;
+  currency: string;
+  period_start: number;
+  period_end: number;
+  status: 'finalized';
+  request_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  input_amount: number;
+  output_amount: number;
+  total_amount: number;
+  created_by_admin_id: string;
+  created_at: number;
+  finalized_at: number;
+  lines?: InvoiceLine[];
+}
+
+export interface Incident {
+  id: string;
+  kind: 'backend_health';
+  severity: 'critical';
+  resource_type: 'backend';
+  resource_id: string;
+  resource_name: string;
+  status: 'open' | 'acknowledged' | 'resolved';
+  reason_code: string;
+  revision: number;
+  opened_at: number;
+  last_observed_at: number;
+  acknowledged_at: number | null;
+  acknowledged_by_admin_id: string | null;
+  resolved_at: number | null;
+}
+
+export interface SMTPSettings {
+  configured: boolean;
+  enabled: boolean;
+  revision: number;
+  host: string;
+  port: number;
+  tls_mode: 'starttls' | 'tls' | '';
+  username: string;
+  password_configured: boolean;
+  from_address: string;
+  recipients: string[] | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SMTPSettingsInput {
+  revision: number;
+  enabled: boolean;
+  host: string;
+  port: number;
+  tls_mode: 'starttls' | 'tls';
+  username: string;
+  password?: string | null;
+  from_address: string;
+  recipients: string[];
+}
+
+export interface NotificationDelivery {
+  id: string;
+  incident_id: string | null;
+  event_type: 'incident_opened' | 'incident_resolved' | 'test';
+  status: 'pending' | 'sending' | 'sent' | 'failed';
+  attempt_count: number;
+  next_attempt_at: number;
+  last_error_code: string | null;
+  created_at: number;
+  sent_at: number | null;
+}
+
 interface ErrorEnvelope {
   error?: {
     code?: unknown;
@@ -656,6 +801,174 @@ function parseUsageReport(body: unknown): UsageReport {
   };
 }
 
+function invalidBillingResponse(): never {
+  throw new AdminApiError(
+    'invalid_response',
+    '管理服务返回了无效的计费数据，请检查服务版本。',
+    200,
+  );
+}
+
+function nonnegativeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+function parsePricingVersion(body: unknown): PricingVersion {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    typeof body.plan_id !== 'string' ||
+    !nonnegativeInteger(body.version) ||
+    typeof body.allow_estimated !== 'boolean' ||
+    !nonnegativeInteger(body.default_input_rate) ||
+    !nonnegativeInteger(body.default_output_rate) ||
+    !Array.isArray(body.model_rates) ||
+    !nonnegativeInteger(body.created_at)
+  ) {
+    return invalidBillingResponse();
+  }
+  const modelRates = body.model_rates.map((rate) => {
+    if (
+      !isRecord(rate) ||
+      typeof rate.logical_model_id !== 'string' ||
+      !nonnegativeInteger(rate.input_rate) ||
+      !nonnegativeInteger(rate.output_rate)
+    ) {
+      return invalidBillingResponse();
+    }
+    return rate as unknown as PricingModelRate;
+  });
+  return { ...(body as unknown as PricingVersion), model_rates: modelRates };
+}
+
+function parsePricingPlan(body: unknown): PricingPlan {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    typeof body.name !== 'string' ||
+    typeof body.currency !== 'string' ||
+    body.status !== 'active' ||
+    !nonnegativeInteger(body.revision) ||
+    !Array.isArray(body.versions) ||
+    !nonnegativeInteger(body.created_at) ||
+    !nonnegativeInteger(body.updated_at)
+  ) {
+    return invalidBillingResponse();
+  }
+  return { ...(body as unknown as PricingPlan), versions: body.versions.map(parsePricingVersion) };
+}
+
+function parsePricingAssignment(body: unknown): PricingAssignment {
+  if (
+    !isRecord(body) ||
+    [
+      'id',
+      'api_key_id',
+      'api_key_name',
+      'api_key_prefix',
+      'pricing_version_id',
+      'plan_id',
+      'plan_name',
+      'currency',
+    ].some((field) => typeof body[field] !== 'string') ||
+    !nonnegativeInteger(body.plan_version) ||
+    !nonnegativeInteger(body.valid_from)
+  ) {
+    return invalidBillingResponse();
+  }
+  return body as unknown as PricingAssignment;
+}
+
+function parseInvoice(body: unknown): Invoice {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    typeof body.api_key_id !== 'string' ||
+    typeof body.api_key_name !== 'string' ||
+    typeof body.api_key_prefix !== 'string' ||
+    typeof body.currency !== 'string' ||
+    body.status !== 'finalized' ||
+    !nonnegativeInteger(body.period_start) ||
+    !nonnegativeInteger(body.period_end) ||
+    !nonnegativeInteger(body.request_count) ||
+    !nonnegativeInteger(body.total_tokens) ||
+    !nonnegativeInteger(body.total_amount) ||
+    !(body.lines === undefined || Array.isArray(body.lines))
+  ) {
+    return invalidBillingResponse();
+  }
+  return body as unknown as Invoice;
+}
+
+function invalidAlertResponse(): never {
+  throw new AdminApiError(
+    'invalid_response',
+    '管理服务返回了无效的告警数据，请检查服务版本。',
+    200,
+  );
+}
+
+function parseIncident(body: unknown): Incident {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    body.kind !== 'backend_health' ||
+    body.severity !== 'critical' ||
+    body.resource_type !== 'backend' ||
+    typeof body.resource_id !== 'string' ||
+    typeof body.resource_name !== 'string' ||
+    !['open', 'acknowledged', 'resolved'].includes(String(body.status)) ||
+    typeof body.reason_code !== 'string' ||
+    !nonnegativeInteger(body.revision) ||
+    !nonnegativeInteger(body.opened_at) ||
+    !nonnegativeInteger(body.last_observed_at)
+  ) {
+    return invalidAlertResponse();
+  }
+  return body as unknown as Incident;
+}
+
+function parseSMTPSettings(body: unknown): SMTPSettings {
+  if (
+    !isRecord(body) ||
+    typeof body.configured !== 'boolean' ||
+    typeof body.enabled !== 'boolean' ||
+    !nonnegativeInteger(body.revision) ||
+    typeof body.host !== 'string' ||
+    !nonnegativeInteger(body.port) ||
+    !['', 'starttls', 'tls'].includes(String(body.tls_mode)) ||
+    typeof body.username !== 'string' ||
+    typeof body.password_configured !== 'boolean' ||
+    typeof body.from_address !== 'string' ||
+    !(
+      body.recipients === null ||
+      (Array.isArray(body.recipients) &&
+        body.recipients.every((value) => typeof value === 'string'))
+    )
+  ) {
+    return invalidAlertResponse();
+  }
+  return body as unknown as SMTPSettings;
+}
+
+function parseDelivery(body: unknown): NotificationDelivery {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    !(body.incident_id === null || typeof body.incident_id === 'string') ||
+    !['incident_opened', 'incident_resolved', 'test'].includes(String(body.event_type)) ||
+    !['pending', 'sending', 'sent', 'failed'].includes(String(body.status)) ||
+    !nonnegativeInteger(body.attempt_count) ||
+    !nonnegativeInteger(body.next_attempt_at) ||
+    !(body.last_error_code === null || typeof body.last_error_code === 'string') ||
+    !nonnegativeInteger(body.created_at) ||
+    !(body.sent_at === null || nonnegativeInteger(body.sent_at))
+  ) {
+    return invalidAlertResponse();
+  }
+  return body as unknown as NotificationDelivery;
+}
+
 function mutationHeaders(): HeadersInit {
   const csrfToken = readCookie('tm_admin_csrf');
   if (!csrfToken) {
@@ -965,6 +1278,196 @@ export async function getUsageReport(
     fetcher,
   );
   return parseUsageReport(body);
+}
+
+export async function listPricingPlans(fetcher?: Fetcher): Promise<PricingPlan[]> {
+  const body = await request(
+    '/api/admin/v1/pricing-plans',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidBillingResponse();
+  return body.items.map(parsePricingPlan);
+}
+
+export async function createPricingPlan(
+  input: { name: string; currency: string } & PricingVersionInput,
+  fetcher?: Fetcher,
+): Promise<PricingPlan> {
+  return parsePricingPlan(
+    await request(
+      '/api/admin/v1/pricing-plans',
+      {
+        method: 'POST',
+        headers: mutationHeaders(),
+        body: JSON.stringify(input),
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function createPricingVersion(
+  planID: string,
+  revision: number,
+  input: PricingVersionInput,
+  fetcher?: Fetcher,
+): Promise<PricingPlan> {
+  return parsePricingPlan(
+    await request(
+      `/api/admin/v1/pricing-plans/${encodeURIComponent(planID)}/versions`,
+      {
+        method: 'POST',
+        headers: mutationHeaders(),
+        body: JSON.stringify({ revision, ...input }),
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function listPricingAssignments(fetcher?: Fetcher): Promise<PricingAssignment[]> {
+  const body = await request(
+    '/api/admin/v1/pricing-assignments',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidBillingResponse();
+  return body.items.map(parsePricingAssignment);
+}
+
+export async function setPricingAssignment(
+  apiKeyID: string,
+  expectedAssignmentID: string | null,
+  pricingVersionID: string | null,
+  fetcher?: Fetcher,
+): Promise<PricingAssignment | null> {
+  const body = await request(
+    `/api/admin/v1/api-keys/${encodeURIComponent(apiKeyID)}/pricing`,
+    {
+      method: 'POST',
+      headers: mutationHeaders(),
+      body: JSON.stringify({
+        expected_assignment_id: expectedAssignmentID,
+        pricing_version_id: pricingVersionID,
+      }),
+    },
+    fetcher,
+  );
+  if (!isRecord(body) || !(body.assignment === null || isRecord(body.assignment)))
+    return invalidBillingResponse();
+  return body.assignment === null ? null : parsePricingAssignment(body.assignment);
+}
+
+export async function listInvoices(fetcher?: Fetcher): Promise<Invoice[]> {
+  const body = await request(
+    '/api/admin/v1/invoices',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidBillingResponse();
+  return body.items.map(parseInvoice);
+}
+
+export async function generateInvoice(
+  input: { api_key_id: string; currency: string; period_start: number; period_end: number },
+  fetcher?: Fetcher,
+): Promise<Invoice> {
+  return parseInvoice(
+    await request(
+      '/api/admin/v1/invoices',
+      {
+        method: 'POST',
+        headers: mutationHeaders(),
+        body: JSON.stringify(input),
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function listIncidents(fetcher?: Fetcher): Promise<Incident[]> {
+  const body = await request(
+    '/api/admin/v1/incidents',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidAlertResponse();
+  return body.items.map(parseIncident);
+}
+
+export async function acknowledgeIncident(
+  id: string,
+  revision: number,
+  fetcher?: Fetcher,
+): Promise<Incident> {
+  return parseIncident(
+    await request(
+      `/api/admin/v1/incidents/${encodeURIComponent(id)}/acknowledge`,
+      {
+        method: 'POST',
+        headers: mutationHeaders(),
+        body: JSON.stringify({ revision }),
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function getSMTPSettings(fetcher?: Fetcher): Promise<SMTPSettings> {
+  return parseSMTPSettings(
+    await request(
+      '/api/admin/v1/notification-settings/smtp',
+      {
+        method: 'GET',
+        cache: 'no-store',
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function updateSMTPSettings(
+  input: SMTPSettingsInput,
+  fetcher?: Fetcher,
+): Promise<SMTPSettings> {
+  return parseSMTPSettings(
+    await request(
+      '/api/admin/v1/notification-settings/smtp',
+      {
+        method: 'PUT',
+        headers: mutationHeaders(),
+        body: JSON.stringify(input),
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function testSMTPSettings(fetcher?: Fetcher): Promise<NotificationDelivery> {
+  return parseDelivery(
+    await request(
+      '/api/admin/v1/notification-settings/smtp/test',
+      {
+        method: 'POST',
+        headers: mutationHeaders(),
+        body: '{}',
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function listNotificationDeliveries(
+  fetcher?: Fetcher,
+): Promise<NotificationDelivery[]> {
+  const body = await request(
+    '/api/admin/v1/notification-deliveries',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidAlertResponse();
+  return body.items.map(parseDelivery);
 }
 
 export function adminErrorMessage(error: unknown): string {

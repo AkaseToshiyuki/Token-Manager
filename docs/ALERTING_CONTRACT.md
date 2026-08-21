@@ -1,6 +1,6 @@
 # TokenManager 告警与邮件契约
 
-状态：阶段 7 后端健康 incident、SMTP channel、durable outbox、异步重试与 Owner 管理 API 已实现；告警 Web 仍为规划
+状态：阶段 7 后端健康 incident、SMTP channel、durable outbox、异步重试与 Owner 管理 API/Web 已实现
 
 日期：2026-08-21
 

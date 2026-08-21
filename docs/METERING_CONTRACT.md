@@ -59,7 +59,7 @@ output_tps_milli = round_half_up(output_tokens * 1_000_000_000 / generation_dura
 
 当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态、不可删除约束，OpenAI/Claude JSON/SSE 代理的 request、attempt、终态、可信 usage 和时间精确度接线，以及 Owner 管理统计查询与 Web 仪表盘。计量创建失败时请求在进入上游前失败关闭；终态持久化失败会生成脱敏服务日志，恢复/outbox 仍为规划。
 
-以下仍为规划：崩溃恢复、终态 outbox、1m/1h/1d 预计算 rollup、用量 CSV、per-Key 限额、计费 Web、adjustment 与告警。价格管理、Key 时段绑定和适用价格 usage 的 append-only ledger 已实现；ledger 可生成幂等 finalized 内部账单并导出账单 CSV，规则见定价与账单契约。
+以下仍为规划：崩溃恢复、终态 outbox、1m/1h/1d 预计算 rollup、用量 CSV、per-Key 限额与 adjustment。价格管理/Key 时段绑定 Web 和适用价格 usage 的 append-only ledger 已实现；ledger 可生成幂等 finalized 内部账单并通过 Web 导出账单 CSV，规则见定价与账单契约。
 
 ## 7. 管理统计查询
 

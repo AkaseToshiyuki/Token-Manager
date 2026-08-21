@@ -55,6 +55,8 @@ import BackendsPage from './BackendsPage';
 import APIKeysPage from './APIKeysPage';
 import ModelsPage from './ModelsPage';
 import UsagePage from './UsagePage';
+import BillingPage from './BillingPage';
+import AlertsPage from './AlertsPage';
 import { pageHref, resolvePage, type PageId } from './navigation';
 
 type NavItem = {
@@ -1095,6 +1097,8 @@ function PageContent({
   if (page === 'models') return <ModelsPage />;
   if (page === 'keys') return <APIKeysPage />;
   if (page === 'usage') return <UsagePage />;
+  if (page === 'billing') return <BillingPage />;
+  if (page === 'alerts') return <AlertsPage />;
   return <PlannedPage page={page} />;
 }
 
