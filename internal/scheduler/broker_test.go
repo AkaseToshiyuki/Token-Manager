@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"context"
 	"errors"
 	"math"
 	"runtime"
@@ -227,6 +228,164 @@ func TestBrokerConcurrentAcquireNeverOversells(t *testing.T) {
 	}
 }
 
+func TestBrokerQueueOrdersByPriorityThenFIFO(t *testing.T) {
+	broker := NewBroker()
+	target := candidate("queued", 100, 1)
+	blocker, err := broker.TryAcquire([]Candidate{target}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		name  string
+		lease *Lease
+		err   error
+	}
+	results := make(chan result, 3)
+	start := func(name string, priority int) {
+		go func() {
+			lease, err := broker.Acquire(context.Background(), []Candidate{target}, 1, priority)
+			results <- result{name: name, lease: lease, err: err}
+		}()
+	}
+	start("low-first", 8)
+	waitForQueued(t, broker, 1)
+	start("high-first", 1)
+	waitForQueued(t, broker, 2)
+	start("high-second", 1)
+	waitForQueued(t, broker, 3)
+	if snapshot := broker.QueueSnapshot(); snapshot.ByPriority[1] != 2 || snapshot.ByPriority[8] != 1 || snapshot.EstimatedWork != 3 {
+		t.Fatalf("priority snapshot = %+v", snapshot)
+	}
+	blocker.Release()
+
+	for _, expected := range []string{"high-first", "high-second", "low-first"} {
+		select {
+		case acquired := <-results:
+			if acquired.err != nil || acquired.name != expected || acquired.lease == nil {
+				t.Fatalf("acquired=%s err=%v, want %s", acquired.name, acquired.err, expected)
+			}
+			acquired.lease.Release()
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for %s", expected)
+		}
+	}
+	if snapshot := broker.QueueSnapshot(); snapshot.Waiting != 0 {
+		t.Fatalf("final queue = %+v", snapshot)
+	}
+}
+
+func TestBrokerQueueSkipsBlockedUnrelatedModel(t *testing.T) {
+	broker := NewBroker()
+	blocked := candidate("blocked", 100, 1)
+	blocker, err := broker.TryAcquire([]Candidate{blocked}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	blockedResult := make(chan error, 1)
+	go func() {
+		_, err := broker.Acquire(ctx, []Candidate{blocked}, 1, 0)
+		blockedResult <- err
+	}()
+	waitForQueued(t, broker, 1)
+
+	independent := candidate("independent", 100, 1)
+	independent.LogicalModelID = "logical-2"
+	lease, err := broker.Acquire(context.Background(), []Candidate{independent}, 1, 10)
+	if err != nil || lease == nil {
+		t.Fatalf("independent lease=%+v err=%v", lease, err)
+	}
+	lease.Release()
+	cancel()
+	if err := <-blockedResult; !errors.Is(err, context.Canceled) {
+		t.Fatalf("blocked cancel error = %v", err)
+	}
+	blocker.Release()
+}
+
+func TestBrokerQueueIsBoundedAndCancellationDoesNotLeakCapacity(t *testing.T) {
+	broker := NewBroker()
+	broker.maxQueued = 1
+	target := candidate("bounded", 100, 1)
+	blocker, err := broker.TryAcquire([]Candidate{target}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() {
+		_, err := broker.Acquire(ctx, []Candidate{target}, 1, 5)
+		first <- err
+	}()
+	waitForQueued(t, broker, 1)
+	if _, err := broker.Acquire(context.Background(), []Candidate{target}, 1, 5); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("full queue error = %v", err)
+	}
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled waiter error = %v", err)
+	}
+	if snapshot := broker.QueueSnapshot(); snapshot.Waiting != 0 {
+		t.Fatalf("queue after cancel = %+v", snapshot)
+	}
+	blocker.Release()
+	replacement, err := broker.TryAcquire([]Candidate{target}, 1)
+	if err != nil {
+		t.Fatalf("capacity leaked after cancellation: %v", err)
+	}
+	replacement.Release()
+}
+
+func TestBrokerQueueWorkLimitDoesNotRejectImmediateCapacity(t *testing.T) {
+	broker := NewBroker()
+	broker.maxQueueWork = 1
+	target := candidate("work-limit", 100, 1)
+	immediate, err := broker.Acquire(context.Background(), []Candidate{target}, 2, 5)
+	if err != nil || immediate == nil {
+		t.Fatalf("immediate oversized work lease=%+v err=%v", immediate, err)
+	}
+	if _, err := broker.Acquire(context.Background(), []Candidate{target}, 2, 5); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("queued work limit error = %v", err)
+	}
+	if snapshot := broker.QueueSnapshot(); snapshot.Waiting != 0 || snapshot.EstimatedWork != 0 {
+		t.Fatalf("rejected work remained queued: %+v", snapshot)
+	}
+	immediate.Release()
+}
+
+func TestBrokerQueueCancellationDispatchRaceDoesNotOversell(t *testing.T) {
+	for iteration := range 200 {
+		broker := NewBroker()
+		target := candidate("race", 100, 1)
+		blocker, err := broker.TryAcquire([]Candidate{target}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		result := make(chan *Lease, 1)
+		go func() {
+			lease, _ := broker.Acquire(ctx, []Candidate{target}, 1, 5)
+			result <- lease
+		}()
+		waitForQueued(t, broker, 1)
+		if iteration%2 == 0 {
+			cancel()
+			blocker.Release()
+		} else {
+			blocker.Release()
+			cancel()
+		}
+		if lease := <-result; lease != nil {
+			lease.Release()
+		}
+		replacement, err := broker.TryAcquire([]Candidate{target}, 1)
+		if err != nil {
+			t.Fatalf("iteration %d leaked capacity: %v", iteration, err)
+		}
+		replacement.Release()
+	}
+}
+
 func TestBrokerRejectsInvalidInputs(t *testing.T) {
 	valid := candidate("valid", 100, 1)
 	tests := []struct {
@@ -257,4 +416,24 @@ func TestBrokerRejectsInvalidInputs(t *testing.T) {
 			}
 		})
 	}
+	for _, priority := range []int{-1, 11} {
+		if _, err := NewBroker().Acquire(context.Background(), []Candidate{valid}, 1, priority); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("priority %d error = %v", priority, err)
+		}
+	}
+	if _, err := NewBroker().Acquire(nil, []Candidate{valid}, 1, 0); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("nil context error = %v", err)
+	}
+}
+
+func waitForQueued(t *testing.T, broker *Broker, expected int) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if snapshot := broker.QueueSnapshot(); snapshot.Waiting == expected {
+			return
+		}
+		runtime.Gosched()
+	}
+	t.Fatalf("queue did not reach %d: %+v", expected, broker.QueueSnapshot())
 }

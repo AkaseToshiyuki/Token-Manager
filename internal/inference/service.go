@@ -79,35 +79,52 @@ func (service *Service) ServeChat(
 		return
 	}
 	defer clear(raw)
-	dispatch, err := service.catalog.GetDispatchModel(request.Context(), parsed.Model, principal.ModelGrants)
+	ctx, cancel := context.WithTimeout(request.Context(), maximumInferenceDuration)
+	defer cancel()
+	dispatch, err := service.catalog.GetDispatchModel(ctx, parsed.Model, principal.ModelGrants)
 	if err != nil {
-		service.writeDispatchError(response, err)
+		service.writeCatalogError(response, request, err)
 		return
 	}
-	candidates := make([]scheduler.Candidate, len(dispatch.Targets))
-	for index, target := range dispatch.Targets {
-		candidates[index] = scheduler.Candidate{
-			LogicalModelID: dispatch.ID, LogicalModelRevision: dispatch.Revision,
-			TargetID: target.PhysicalModelID, BackendID: target.BackendID,
-			BackendRevision: target.BackendRevision, Weight: target.Weight,
-			MaxConcurrency: target.MaxConcurrency,
-		}
-	}
-	lease, err := service.broker.TryAcquire(candidates, estimatedWork)
-	if err != nil {
-		if errors.Is(err, scheduler.ErrNoCapacity) {
-			response.Header().Set("Retry-After", "1")
-			writeChatError(response, http.StatusTooManyRequests, "capacity_exhausted", "All eligible model targets are currently at capacity.")
+	candidates := schedulerCandidates(dispatch)
+	var lease *scheduler.Lease
+	var target catalog.DispatchTarget
+	for {
+		lease, err = service.broker.Acquire(ctx, candidates, estimatedWork, principal.Priority)
+		if err != nil {
+			if errors.Is(err, scheduler.ErrQueueFull) {
+				response.Header().Set("Retry-After", "1")
+				writeChatError(response, http.StatusTooManyRequests, "queue_full", "The inference queue is currently full.")
+				return
+			}
+			if errors.Is(err, context.Canceled) && request.Context().Err() != nil {
+				return
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				writeChatError(response, http.StatusGatewayTimeout, "queue_timeout", "The request did not receive model capacity before the deadline.")
+				return
+			}
+			service.writeDispatchError(response, err)
 			return
 		}
-		service.writeDispatchError(response, err)
-		return
-	}
-	target, ok := dispatchTargetForLease(dispatch.Targets, lease.Candidate())
-	if !ok {
+		refreshed, refreshErr := service.catalog.GetDispatchModel(ctx, parsed.Model, principal.ModelGrants)
+		if refreshErr != nil {
+			lease.Release()
+			service.writeCatalogError(response, request, refreshErr)
+			return
+		}
+		candidate := lease.Candidate()
+		var current bool
+		if refreshed.ID == candidate.LogicalModelID && refreshed.Revision == candidate.LogicalModelRevision {
+			target, current = dispatchTargetForLease(refreshed.Targets, candidate)
+		}
+		if current {
+			dispatch = refreshed
+			break
+		}
 		lease.Release()
-		writeChatError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
-		return
+		dispatch = refreshed
+		candidates = schedulerCandidates(dispatch)
 	}
 	upstreamBody, err := rewriteChatModel(parsed, target.UpstreamModelID)
 	if err != nil {
@@ -118,8 +135,6 @@ func (service *Service) ServeChat(
 	defer clear(upstreamBody)
 
 	startedAt := service.now()
-	ctx, cancel := context.WithTimeout(request.Context(), maximumInferenceDuration)
-	defer cancel()
 	var forwarded responseObservation
 	var operationErr error
 	credentialErr := service.catalog.WithEnabledCredentialAtRevision(
@@ -179,6 +194,30 @@ func (service *Service) ServeChat(
 		return
 	}
 	service.writeProxyError(response, request, operationErr)
+}
+
+func (service *Service) writeCatalogError(response http.ResponseWriter, request *http.Request, err error) {
+	if errors.Is(err, context.Canceled) && request.Context().Err() != nil {
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		writeChatError(response, http.StatusGatewayTimeout, "request_timeout", "The request did not complete before the deadline.")
+		return
+	}
+	service.writeDispatchError(response, err)
+}
+
+func schedulerCandidates(dispatch catalog.DispatchModel) []scheduler.Candidate {
+	candidates := make([]scheduler.Candidate, len(dispatch.Targets))
+	for index, target := range dispatch.Targets {
+		candidates[index] = scheduler.Candidate{
+			LogicalModelID: dispatch.ID, LogicalModelRevision: dispatch.Revision,
+			TargetID: target.PhysicalModelID, BackendID: target.BackendID,
+			BackendRevision: target.BackendRevision, Weight: target.Weight,
+			MaxConcurrency: target.MaxConcurrency,
+		}
+	}
+	return candidates
 }
 
 func dispatchTargetForLease(targets []catalog.DispatchTarget, candidate scheduler.Candidate) (catalog.DispatchTarget, bool) {

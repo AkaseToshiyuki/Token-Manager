@@ -3,6 +3,7 @@
 package scheduler
 
 import (
+	"context"
 	"errors"
 	"math"
 	"sort"
@@ -13,16 +14,20 @@ import (
 )
 
 const (
-	maximumIdentifierBytes = 128
-	ewmaAlpha              = 0.2
-	maximumErrorPenalty    = 30.0
-	scoreEpsilon           = 1e-12
+	maximumIdentifierBytes  = 128
+	ewmaAlpha               = 0.2
+	maximumErrorPenalty     = 30.0
+	scoreEpsilon            = 1e-12
+	maximumPriority         = 10
+	defaultMaximumQueued    = 4096
+	defaultMaximumQueueWork = 1_048_576.0
 )
 
 var (
 	ErrInvalidInput = errors.New("invalid scheduler input")
 	ErrNoCandidates = errors.New("no routing candidates")
 	ErrNoCapacity   = errors.New("no routing capacity")
+	ErrQueueFull    = errors.New("scheduler queue is full")
 )
 
 // Candidate is an immutable, already-authorized and already-health-filtered
@@ -58,13 +63,35 @@ type targetState struct {
 
 // Broker owns all live target capacity for one TokenManager process.
 type Broker struct {
-	mu     sync.Mutex
-	states map[generationKey]*targetState
-	cursor uint64
+	mu           sync.Mutex
+	states       map[generationKey]*targetState
+	cursor       uint64
+	waiters      []*waiter
+	nextSequence uint64
+	maxQueued    int
+	queuedWork   float64
+	maxQueueWork float64
 }
 
 func NewBroker() *Broker {
-	return &Broker{states: make(map[generationKey]*targetState)}
+	return &Broker{
+		states: make(map[generationKey]*targetState), maxQueued: defaultMaximumQueued,
+		maxQueueWork: defaultMaximumQueueWork,
+	}
+}
+
+type waiter struct {
+	priority   int
+	sequence   uint64
+	candidates []Candidate
+	keys       []generationKey
+	work       float64
+	result     chan acquireResult
+}
+
+type acquireResult struct {
+	lease *Lease
+	err   error
 }
 
 // Lease is an opaque, idempotently releasable capacity claim.
@@ -95,35 +122,103 @@ type TargetSnapshot struct {
 	ErrorPenalty  time.Duration
 }
 
+// QueueSnapshot is a bounded aggregate and contains no principal or request
+// identifiers.
+type QueueSnapshot struct {
+	Waiting       int
+	EstimatedWork float64
+	ByPriority    [maximumPriority + 1]int
+}
+
 // TryAcquire chooses the lowest-score non-saturated candidate and atomically
 // claims one unit of its hard concurrency capacity.
 func (broker *Broker) TryAcquire(candidates []Candidate, estimatedWork float64) (*Lease, error) {
 	if broker == nil || broker.states == nil || !finitePositive(estimatedWork) {
 		return nil, ErrInvalidInput
 	}
-	if len(candidates) == 0 {
-		return nil, ErrNoCandidates
-	}
-	keys := make([]generationKey, len(candidates))
-	active := make(map[generationKey]struct{}, len(candidates))
-	for index, candidate := range candidates {
-		key, err := validateCandidate(candidate)
-		if err != nil {
-			return nil, err
-		}
-		if index > 0 && (candidate.LogicalModelID != candidates[0].LogicalModelID ||
-			candidate.LogicalModelRevision != candidates[0].LogicalModelRevision) {
-			return nil, ErrInvalidInput
-		}
-		if _, duplicate := active[key]; duplicate {
-			return nil, ErrInvalidInput
-		}
-		keys[index] = key
-		active[key] = struct{}{}
+	keys, err := validateCandidates(candidates)
+	if err != nil {
+		return nil, err
 	}
 
 	broker.mu.Lock()
 	defer broker.mu.Unlock()
+	return broker.tryAcquireLocked(candidates, keys, estimatedWork)
+}
+
+// Acquire joins the bounded process-local queue and waits for a capacity
+// lease. Smaller priority values dispatch first; equal priorities are FIFO.
+func (broker *Broker) Acquire(
+	ctx context.Context,
+	candidates []Candidate,
+	estimatedWork float64,
+	priority int,
+) (*Lease, error) {
+	if broker == nil || broker.states == nil || broker.maxQueued < 1 || !finitePositive(broker.maxQueueWork) || ctx == nil ||
+		!finitePositive(estimatedWork) || priority < 0 || priority > maximumPriority {
+		return nil, ErrInvalidInput
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	keys, err := validateCandidates(candidates)
+	if err != nil {
+		return nil, err
+	}
+	waiting := &waiter{
+		priority: priority, candidates: append([]Candidate(nil), candidates...),
+		keys: append([]generationKey(nil), keys...), work: estimatedWork,
+		result: make(chan acquireResult, 1),
+	}
+	broker.mu.Lock()
+	waiting.sequence = broker.nextSequence
+	broker.nextSequence++
+	broker.waiters = append(broker.waiters, waiting)
+	broker.queuedWork += waiting.work
+	broker.dispatchWaitersLocked()
+	if broker.containsWaiterLocked(waiting) &&
+		(len(broker.waiters) > broker.maxQueued || broker.queuedWork > broker.maxQueueWork) {
+		broker.removeWaiterLocked(waiting)
+		broker.mu.Unlock()
+		return nil, ErrQueueFull
+	}
+	broker.mu.Unlock()
+
+	select {
+	case result := <-waiting.result:
+		if err := ctx.Err(); err != nil {
+			if result.lease != nil {
+				result.lease.Release()
+			}
+			return nil, err
+		}
+		return result.lease, result.err
+	case <-ctx.Done():
+		broker.mu.Lock()
+		removed := broker.removeWaiterLocked(waiting)
+		if removed {
+			broker.dispatchWaitersLocked()
+		}
+		broker.mu.Unlock()
+		if !removed {
+			result := <-waiting.result
+			if result.lease != nil {
+				result.lease.Release()
+			}
+		}
+		return nil, ctx.Err()
+	}
+}
+
+func (broker *Broker) tryAcquireLocked(
+	candidates []Candidate,
+	keys []generationKey,
+	estimatedWork float64,
+) (*Lease, error) {
+	active := make(map[generationKey]struct{}, len(keys))
+	for _, key := range keys {
+		active[key] = struct{}{}
+	}
 	logicalModelID := candidates[0].LogicalModelID
 	for key, state := range broker.states {
 		if key.logicalModelID == logicalModelID && state.inflight == 0 {
@@ -163,6 +258,49 @@ func (broker *Broker) TryAcquire(candidates []Candidate, estimatedWork float64) 
 	return &Lease{
 		broker: broker, key: keys[selected], candidate: candidates[selected], work: estimatedWork,
 	}, nil
+}
+
+func (broker *Broker) dispatchWaitersLocked() {
+	sort.SliceStable(broker.waiters, func(left, right int) bool {
+		if broker.waiters[left].priority != broker.waiters[right].priority {
+			return broker.waiters[left].priority < broker.waiters[right].priority
+		}
+		return broker.waiters[left].sequence < broker.waiters[right].sequence
+	})
+	for index := 0; index < len(broker.waiters); {
+		waiting := broker.waiters[index]
+		lease, err := broker.tryAcquireLocked(waiting.candidates, waiting.keys, waiting.work)
+		if errors.Is(err, ErrNoCapacity) {
+			index++
+			continue
+		}
+		broker.removeWaiterAtLocked(index)
+		waiting.result <- acquireResult{lease: lease, err: err}
+	}
+}
+
+func (broker *Broker) removeWaiterLocked(target *waiter) bool {
+	for index, waiting := range broker.waiters {
+		if waiting == target {
+			broker.removeWaiterAtLocked(index)
+			return true
+		}
+	}
+	return false
+}
+
+func (broker *Broker) removeWaiterAtLocked(index int) {
+	broker.queuedWork = math.Max(0, broker.queuedWork-broker.waiters[index].work)
+	broker.waiters = append(broker.waiters[:index], broker.waiters[index+1:]...)
+}
+
+func (broker *Broker) containsWaiterLocked(target *waiter) bool {
+	for _, waiting := range broker.waiters {
+		if waiting == target {
+			return true
+		}
+	}
+	return false
 }
 
 func predictionScore(state *targetState, estimatedWork float64) float64 {
@@ -210,6 +348,7 @@ func (broker *Broker) complete(key generationKey, work float64, observation Obse
 	if state == nil {
 		return
 	}
+	defer broker.dispatchWaitersLocked()
 	if state.inflight > 0 {
 		state.inflight--
 	}
@@ -272,6 +411,43 @@ func (broker *Broker) Snapshot() []TargetSnapshot {
 		return first.BackendRevision < second.BackendRevision
 	})
 	return result
+}
+
+func (broker *Broker) QueueSnapshot() QueueSnapshot {
+	if broker == nil {
+		return QueueSnapshot{}
+	}
+	broker.mu.Lock()
+	defer broker.mu.Unlock()
+	result := QueueSnapshot{Waiting: len(broker.waiters), EstimatedWork: broker.queuedWork}
+	for _, waiting := range broker.waiters {
+		result.ByPriority[waiting.priority]++
+	}
+	return result
+}
+
+func validateCandidates(candidates []Candidate) ([]generationKey, error) {
+	if len(candidates) == 0 {
+		return nil, ErrNoCandidates
+	}
+	keys := make([]generationKey, len(candidates))
+	active := make(map[generationKey]struct{}, len(candidates))
+	for index, candidate := range candidates {
+		key, err := validateCandidate(candidate)
+		if err != nil {
+			return nil, err
+		}
+		if index > 0 && (candidate.LogicalModelID != candidates[0].LogicalModelID ||
+			candidate.LogicalModelRevision != candidates[0].LogicalModelRevision) {
+			return nil, ErrInvalidInput
+		}
+		if _, duplicate := active[key]; duplicate {
+			return nil, ErrInvalidInput
+		}
+		keys[index] = key
+		active[key] = struct{}{}
+	}
+	return keys, nil
 }
 
 func validateCandidate(candidate Candidate) (generationKey, error) {

@@ -10,7 +10,9 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
@@ -18,15 +20,17 @@ import (
 )
 
 type fakeInferenceCatalog struct {
-	dispatch      catalog.DispatchModel
-	dispatchErr   error
-	credentialErr error
-	credential    []byte
+	dispatch         catalog.DispatchModel
+	dispatchSequence []catalog.DispatchModel
+	dispatchErr      error
+	credentialErr    error
+	credential       []byte
 
-	mu       sync.Mutex
-	grants   []string
-	model    string
-	callback int
+	mu            sync.Mutex
+	grants        []string
+	model         string
+	dispatchCalls int
+	callback      int
 }
 
 func (fake *fakeInferenceCatalog) GetDispatchModel(
@@ -38,7 +42,13 @@ func (fake *fakeInferenceCatalog) GetDispatchModel(
 	defer fake.mu.Unlock()
 	fake.model = model
 	fake.grants = append(fake.grants[:0], grants...)
-	return fake.dispatch, fake.dispatchErr
+	dispatch := fake.dispatch
+	if len(fake.dispatchSequence) > 0 {
+		index := min(fake.dispatchCalls, len(fake.dispatchSequence)-1)
+		dispatch = fake.dispatchSequence[index]
+	}
+	fake.dispatchCalls++
+	return dispatch, fake.dispatchErr
 }
 
 func (fake *fakeInferenceCatalog) WithEnabledCredentialAtRevision(
@@ -122,6 +132,45 @@ func TestServiceProxiesBoundedSSEAndHidesTopology(t *testing.T) {
 	}
 }
 
+func TestServiceRefreshesQueuedGenerationBeforeBorrowingCredential(t *testing.T) {
+	var staleCalls atomic.Int64
+	stale := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		staleCalls.Add(1)
+	}))
+	defer stale.Close()
+	var currentCalls atomic.Int64
+	current := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		currentCalls.Add(1)
+		var body struct {
+			Model string `json:"model"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil || body.Model != "physical/current" {
+			t.Errorf("current upstream body = %+v err=%v", body, err)
+		}
+		response.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(response, `{"model":"physical/current","choices":[]}`)
+	}))
+	defer current.Close()
+	oldDispatch := inferenceCatalogForURL(stale.URL).dispatch
+	newDispatch := oldDispatch
+	newDispatch.Revision = 2
+	newDispatch.Targets = append([]catalog.DispatchTarget(nil), oldDispatch.Targets...)
+	newDispatch.Targets[0].PhysicalModelID = "physical-2"
+	newDispatch.Targets[0].BaseURL = current.URL
+	newDispatch.Targets[0].UpstreamModelID = "physical/current"
+	fake := &fakeInferenceCatalog{dispatchSequence: []catalog.DispatchModel{oldDispatch, newDispatch, newDispatch}}
+	service, err := NewService(fake, scheduler.NewBroker(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := serveChat(service, apikey.Principal{ModelGrants: []string{"logical-1"}},
+		`{"model":"logical/chat","messages":[{"role":"user","content":"hello"}]}`)
+	if response.Code != http.StatusOK || staleCalls.Load() != 0 || currentCalls.Load() != 1 ||
+		strings.Contains(response.Body.String(), "physical/current") {
+		t.Fatalf("response=%d body=%s stale/current=%d/%d", response.Code, response.Body.String(), staleCalls.Load(), currentCalls.Load())
+	}
+}
+
 func TestServiceMapsCatalogAndUpstreamFailuresWithoutLeaks(t *testing.T) {
 	tests := map[string]struct {
 		dispatchErr   error
@@ -131,6 +180,7 @@ func TestServiceMapsCatalogAndUpstreamFailuresWithoutLeaks(t *testing.T) {
 	}{
 		"not granted":           {dispatchErr: catalog.ErrLogicalModelNotFound, wantCode: http.StatusNotFound},
 		"no live target":        {dispatchErr: catalog.ErrLogicalModelUnavailable, wantCode: http.StatusServiceUnavailable},
+		"catalog deadline":      {dispatchErr: context.DeadlineExceeded, wantCode: http.StatusGatewayTimeout},
 		"stale credential view": {credentialErr: catalog.ErrBackendNotEnabled, wantCode: http.StatusServiceUnavailable},
 		"upstream secret error": {status: http.StatusInternalServerError, wantCode: http.StatusBadGateway},
 	}
@@ -161,10 +211,13 @@ func TestServiceMapsCatalogAndUpstreamFailuresWithoutLeaks(t *testing.T) {
 
 func TestServiceEnforcesHardTargetCapacityAndReleasesLease(t *testing.T) {
 	started := make(chan struct{})
-	release := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var calls atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
-		close(started)
-		<-release
+		if calls.Add(1) == 1 {
+			close(started)
+			<-releaseFirst
+		}
 		response.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(response, `{"model":"p","choices":[],"usage":{"completion_tokens":0}}`)
 	}))
@@ -173,19 +226,32 @@ func TestServiceEnforcesHardTargetCapacityAndReleasesLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	principal := apikey.Principal{ModelGrants: []string{"logical-1"}}
+	principal := apikey.Principal{Priority: 7, ModelGrants: []string{"logical-1"}}
 	firstDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		firstDone <- serveChat(service, principal, `{"model":"logical/chat","messages":[{"role":"user","content":"first"}]}`)
 	}()
 	<-started
-	second := serveChat(service, principal, `{"model":"logical/chat","messages":[{"role":"user","content":"second"}]}`)
-	if second.Code != http.StatusTooManyRequests || second.Header().Get("Retry-After") != "1" {
-		t.Fatalf("second response=%d headers=%v body=%s", second.Code, second.Header(), second.Body.String())
+	secondDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		secondDone <- serveChat(service, principal, `{"model":"logical/chat","messages":[{"role":"user","content":"second"}]}`)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for service.broker.QueueSnapshot().Waiting != 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
 	}
-	close(release)
+	if snapshot := service.broker.QueueSnapshot(); snapshot.Waiting != 1 || snapshot.ByPriority[7] != 1 {
+		t.Fatalf("second request was not queued: %+v", snapshot)
+	}
+	close(releaseFirst)
 	if first := <-firstDone; first.Code != http.StatusOK {
 		t.Fatalf("first response=%d body=%s", first.Code, first.Body.String())
+	}
+	if second := <-secondDone; second.Code != http.StatusOK {
+		t.Fatalf("second response=%d body=%s", second.Code, second.Body.String())
+	}
+	if calls.Load() != 2 || service.broker.QueueSnapshot().Waiting != 0 {
+		t.Fatalf("upstream calls/queue = %d/%+v", calls.Load(), service.broker.QueueSnapshot())
 	}
 }
 
