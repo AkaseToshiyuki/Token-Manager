@@ -30,6 +30,32 @@ function resource(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function logicalModel() {
+  return {
+    id: 'logical-1',
+    name: 'chat/default',
+    description: 'Default agent route',
+    enabled: true,
+    revision: 1,
+    targets: [
+      {
+        physical_model_id: 'physical-1',
+        backend_id: 'backend-1',
+        backend_name: 'Local vLLM',
+        upstream_model_id: 'Qwen2.5-7B-Instruct',
+        availability: 'available',
+        enabled: true,
+        weight: 100,
+        max_concurrency: 2,
+        created_at: 1_725_000_000_000,
+        updated_at: 1_725_000_000_000,
+      },
+    ],
+    created_at: 1_725_000_000_000,
+    updated_at: 1_725_000_000_000,
+  };
+}
+
 function response(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -64,6 +90,7 @@ describe('API Key management page', () => {
       if (url === '/api/admin/v1/api-keys' && init?.method === 'GET') {
         return response({ items: [resource()] });
       }
+      if (url === '/api/admin/v1/logical-models') return response({ items: [] });
       if (url === '/api/admin/v1/api-keys/key-1/reveal') {
         return response({ resource: resource(), api_key: initialRaw });
       }
@@ -100,6 +127,9 @@ describe('API Key management page', () => {
       const url = requestURL(input);
       requests.push({ url, init });
       if (url === '/api/admin/v1/api-keys' && init?.method === 'GET') return response({ items });
+      if (url === '/api/admin/v1/logical-models') {
+        return response({ items: [logicalModel()] });
+      }
       if (url === '/api/admin/v1/api-keys' && init?.method === 'POST') {
         items = [resource()];
         return response({ resource: resource(), api_key: initialRaw }, 201);
@@ -121,6 +151,7 @@ describe('API Key management page', () => {
     await screen.findByText('尚未创建 API Key');
     await user.click(screen.getByRole('button', { name: '创建 API Key' }));
     await user.type(screen.getByLabelText('名称'), 'Team Agent');
+    await user.click(screen.getByRole('checkbox', { name: /chat\/default/ }));
     await user.click(screen.getByRole('button', { name: '创建并显示 Key' }));
     expect(await screen.findByText(initialRaw)).toBeTruthy();
 
@@ -131,7 +162,7 @@ describe('API Key management page', () => {
       name: 'Team Agent',
       priority: 5,
       scopes: ['openai'],
-      model_grants: [],
+      model_grants: ['logical-1'],
       expires_at: null,
       limits: {
         max_concurrency: null,

@@ -19,9 +19,11 @@ import {
   type APIKeyLimits,
   type APIKeyResource,
   type APIKeyScope,
+  type LogicalModelResource,
   adminErrorMessage,
   createAPIKey,
   listAPIKeys,
+  listLogicalModels,
   patchAPIKey,
   revealAPIKey,
   revokeAPIKey,
@@ -33,7 +35,7 @@ type KeyFormState = {
   priority: string;
   openai: boolean;
   claude: boolean;
-  grants: string;
+  grants: string[];
   expiresAt: string;
   maxConcurrency: string;
   requestsPerMinute: string;
@@ -47,7 +49,7 @@ const emptyForm: KeyFormState = {
   priority: '5',
   openai: true,
   claude: false,
-  grants: '',
+  grants: [],
   expiresAt: '',
   maxConcurrency: '',
   requestsPerMinute: '',
@@ -84,7 +86,7 @@ function formFor(resource: APIKeyResource | null): KeyFormState {
     priority: String(resource.priority),
     openai: resource.scopes.includes('openai'),
     claude: resource.scopes.includes('claude'),
-    grants: resource.model_grants.join('\n'),
+    grants: resource.model_grants,
     expiresAt: dateTimeInput(resource.expires_at),
     maxConcurrency: resource.limits.max_concurrency?.toString() ?? '',
     requestsPerMinute: resource.limits.requests_per_minute?.toString() ?? '',
@@ -104,11 +106,6 @@ function inputFromForm(form: KeyFormState): { input?: APIKeyInput; error?: strin
   if (form.openai) scopes.push('openai');
   if (form.claude) scopes.push('claude');
   if (scopes.length === 0) return { error: '至少选择一个 API 格式。' };
-  const grants = form.grants
-    .split(/[\n,]/)
-    .map((value) => value.trim())
-    .filter(Boolean);
-  if (new Set(grants).size !== grants.length) return { error: '模型授权 ID 不能重复。' };
   const limitValues = limitFields.map(([field]) => integerOrNull(form[field]));
   if (limitValues.some((value) => Number.isNaN(value))) {
     return { error: '限额必须留空或输入正整数。' };
@@ -130,7 +127,7 @@ function inputFromForm(form: KeyFormState): { input?: APIKeyInput; error?: strin
       name: form.name.trim(),
       priority,
       scopes,
-      model_grants: grants,
+      model_grants: form.grants,
       expires_at: expiresAt,
       limits,
     },
@@ -150,12 +147,14 @@ function formatDate(value: number | null): string {
 
 function KeyEditor({
   editing,
+  logicalModels,
   onCancel,
   onSaved,
   onIssued,
   onConflict,
 }: {
   editing: APIKeyResource | null;
+  logicalModels: LogicalModelResource[];
   onCancel: () => void;
   onSaved: (resource: APIKeyResource) => void;
   onIssued: (title: string, value: string) => void;
@@ -164,6 +163,10 @@ function KeyEditor({
   const [form, setForm] = useState<KeyFormState>(() => formFor(editing));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const unavailableGrants = useMemo(() => {
+    const available = new Set(logicalModels.map((model) => model.id));
+    return form.grants.filter((grant) => !available.has(grant));
+  }, [form.grants, logicalModels]);
 
   useEffect(() => {
     setForm(formFor(editing));
@@ -174,8 +177,21 @@ function KeyEditor({
     setForm((current) => ({ ...current, [field]: value }));
   };
 
+  const toggleGrant = (id: string, selected: boolean) => {
+    setForm((current) => ({
+      ...current,
+      grants: selected
+        ? [...new Set([...current.grants, id])].sort()
+        : current.grants.filter((grant) => grant !== id),
+    }));
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (unavailableGrants.length > 0) {
+      setError('存在已归档或不可用的模型授权，请取消这些授权后再保存。');
+      return;
+    }
     const parsed = inputFromForm(form);
     if (!parsed.input) {
       setError(parsed.error ?? '请检查表单。');
@@ -281,18 +297,46 @@ function KeyEditor({
             </span>
           </label>
         </fieldset>
-        <div className="form-field">
-          <label htmlFor="key-grants">逻辑模型 ID</label>
-          <textarea
-            id="key-grants"
-            value={form.grants}
-            onChange={(event) => set('grants', event.target.value)}
-            placeholder="每行一个 ID；留空表示无模型权限"
-            disabled={saving}
-            rows={3}
-          />
-          <small>当前输入 LogicalModel 的稳定 ID，不是上游 model name。</small>
-        </div>
+        <fieldset className="key-model-field">
+          <legend>逻辑模型权限</legend>
+          <p>仅勾选的 LogicalModel 可被该 Key 使用；不勾选表示无模型权限。</p>
+          {logicalModels.length === 0 && unavailableGrants.length === 0 ? (
+            <div className="key-model-field__empty">尚无可授权的逻辑模型，请先建立模型路由池。</div>
+          ) : (
+            <div className="key-model-options">
+              {logicalModels.map((model) => (
+                <label key={model.id}>
+                  <input
+                    type="checkbox"
+                    checked={form.grants.includes(model.id)}
+                    onChange={(event) => toggleGrant(model.id, event.target.checked)}
+                    disabled={saving}
+                  />
+                  <span>
+                    <strong>{model.name}</strong>
+                    <small>
+                      {model.enabled ? '已启用' : '已停用'} · {model.targets.length} 个路由目标
+                    </small>
+                  </span>
+                </label>
+              ))}
+              {unavailableGrants.map((id) => (
+                <label className="key-model-option--unavailable" key={id}>
+                  <input
+                    type="checkbox"
+                    checked
+                    onChange={() => toggleGrant(id, false)}
+                    disabled={saving}
+                  />
+                  <span>
+                    <strong>不可用模型授权</strong>
+                    <small>内部 ID {id} · 请取消后保存</small>
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+        </fieldset>
         <div className="form-field">
           <label htmlFor="key-expiry">过期时间</label>
           <input
@@ -496,6 +540,7 @@ function RotationDialog({
 
 export default function APIKeysPage() {
   const [items, setItems] = useState<APIKeyResource[]>([]);
+  const [logicalModels, setLogicalModels] = useState<LogicalModelResource[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -509,7 +554,9 @@ export default function APIKeysPage() {
     setLoading(true);
     setError('');
     try {
-      setItems(await listAPIKeys());
+      const [keys, models] = await Promise.all([listAPIKeys(), listLogicalModels()]);
+      setItems(keys);
+      setLogicalModels(models);
     } catch (cause) {
       setError(adminErrorMessage(cause));
     } finally {
@@ -537,10 +584,10 @@ export default function APIKeysPage() {
   };
 
   const conflict = async (message: string) => {
-    setError(message);
     setEditorOpen(false);
     setEditing(null);
     await load();
+    setError(message);
   };
 
   const reveal = async (resource: APIKeyResource) => {
@@ -654,6 +701,7 @@ export default function APIKeysPage() {
         <KeyEditor
           key={editing?.id ?? 'new'}
           editing={editing}
+          logicalModels={logicalModels}
           onCancel={() => {
             setEditorOpen(false);
             setEditing(null);
