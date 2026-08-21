@@ -157,6 +157,84 @@ ORDER BY p.upstream_model_id COLLATE BINARY`, backendID)
 	return models, nil
 }
 
+func (repository *Repository) ListModelsPage(
+	ctx context.Context,
+	backendID string,
+	limit int,
+	after *ModelCursor,
+) (ModelPage, error) {
+	if strings.TrimSpace(backendID) == "" || limit < 1 || limit > 200 {
+		return ModelPage{}, fmt.Errorf("%w: invalid model page", ErrInvalidInput)
+	}
+	if after != nil && (len(after.UpstreamModelID) == 0 || len(after.UpstreamModelID) > 512 ||
+		len(after.ID) == 0 || len(after.ID) > 128) {
+		return ModelPage{}, fmt.Errorf("%w: invalid model cursor", ErrInvalidInput)
+	}
+	if _, err := repository.Get(ctx, backendID); err != nil {
+		return ModelPage{}, err
+	}
+	query := `
+SELECT
+    p.id, p.backend_id, p.upstream_model_id, p.owned_by, p.availability,
+    p.first_seen_at, p.last_seen_at, p.unavailable_since, p.metadata_json
+FROM physical_models AS p
+JOIN backends AS b ON b.id = p.backend_id
+WHERE p.backend_id = ? AND b.archived_at IS NULL`
+	arguments := []any{backendID}
+	if after != nil {
+		query += ` AND (
+    p.upstream_model_id COLLATE BINARY > ? OR
+    (p.upstream_model_id = ? COLLATE BINARY AND p.id > ? COLLATE BINARY)
+)`
+		arguments = append(arguments, after.UpstreamModelID, after.UpstreamModelID, after.ID)
+	}
+	query += ` ORDER BY p.upstream_model_id COLLATE BINARY, p.id COLLATE BINARY LIMIT ?`
+	arguments = append(arguments, limit+1)
+	rows, err := repository.db.QueryContext(ctx, query, arguments...)
+	if err != nil {
+		return ModelPage{}, fmt.Errorf("list PhysicalModel page: %w", err)
+	}
+	defer rows.Close()
+	items := make([]PhysicalModel, 0, limit+1)
+	for rows.Next() {
+		model, err := scanPhysicalModel(rows)
+		if err != nil {
+			return ModelPage{}, fmt.Errorf("scan PhysicalModel page: %w", err)
+		}
+		items = append(items, model)
+	}
+	if err := rows.Err(); err != nil {
+		return ModelPage{}, fmt.Errorf("iterate PhysicalModel page: %w", err)
+	}
+	page := ModelPage{Items: items}
+	if len(items) > limit {
+		last := items[limit-1]
+		page.Items = items[:limit]
+		page.NextCursor = &ModelCursor{UpstreamModelID: last.UpstreamModelID, ID: last.ID}
+	}
+	return page, nil
+}
+
+func (repository *Repository) GetModelSummary(ctx context.Context, backendID string) (ModelSummary, error) {
+	if strings.TrimSpace(backendID) == "" {
+		return ModelSummary{}, fmt.Errorf("%w: Backend id must not be empty", ErrInvalidInput)
+	}
+	if _, err := repository.Get(ctx, backendID); err != nil {
+		return ModelSummary{}, err
+	}
+	var summary ModelSummary
+	if err := repository.db.QueryRowContext(ctx, `
+SELECT
+    COALESCE(SUM(CASE WHEN availability = 'available' THEN 1 ELSE 0 END), 0),
+    COALESCE(SUM(CASE WHEN availability = 'unavailable' THEN 1 ELSE 0 END), 0)
+FROM physical_models WHERE backend_id = ?`, backendID).Scan(
+		&summary.Available, &summary.Unavailable,
+	); err != nil {
+		return ModelSummary{}, fmt.Errorf("summarize PhysicalModels: %w", err)
+	}
+	return summary, nil
+}
+
 func validateModelSnapshot(input []DiscoveredModel) ([]DiscoveredModel, error) {
 	if len(input) > maximumModelsPerSnapshot {
 		return nil, fmt.Errorf("%w: model snapshot exceeds %d entries", ErrInvalidInput, maximumModelsPerSnapshot)

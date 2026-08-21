@@ -61,8 +61,8 @@ const (
 )
 
 type CredentialView struct {
-	Type       CredentialType
-	Configured bool
+	Type       CredentialType `json:"type"`
+	Configured bool           `json:"configured"`
 }
 
 // CredentialInput is write-only input. Backend values returned by the
@@ -278,6 +278,38 @@ type PhysicalModel struct {
 	LastSeenAt       int64
 	UnavailableSince *int64
 	MetadataJSON     string
+}
+
+type ModelCursor struct {
+	UpstreamModelID string
+	ID              string
+}
+
+type ModelPage struct {
+	Items      []PhysicalModel
+	NextCursor *ModelCursor
+}
+
+type ModelSummary struct {
+	Available   int
+	Unavailable int
+}
+
+type HealthEvent struct {
+	ID                   int64
+	BackendID            string
+	PreviousHealthState  HealthState
+	HealthState          HealthState
+	PreviousCircuitState CircuitState
+	CircuitState         CircuitState
+	ReasonCode           HealthReasonCode
+	ObservedAt           int64
+	BackendRevision      int64
+}
+
+type HealthEventPage struct {
+	Items        []HealthEvent
+	NextBeforeID *int64
 }
 
 var (
