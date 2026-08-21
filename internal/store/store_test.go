@@ -116,6 +116,7 @@ func TestCatalogHardeningMigrationQuarantinesLegacyEnabledAndRepairsWatermarks(t
 
 	legacy := testMigrationMap(t)
 	delete(legacy, "0005_catalog_hardening.sql")
+	delete(legacy, "0006_health_state_version.sql")
 	if err := Migrate(ctx, database, legacy); err != nil {
 		t.Fatalf("apply legacy migrations: %v", err)
 	}
@@ -199,6 +200,35 @@ SELECT COUNT(*) FROM backend_health_events WHERE backend_id = 'legacy-enabled'`)
 	}
 	if auditCount != 1 || eventCount != 1 {
 		t.Fatalf("quarantine audit/events = %d/%d, want 1/1", auditCount, eventCount)
+	}
+	var stateVersion int64
+	if err := database.QueryRowContext(ctx, `
+SELECT state_version FROM backend_health WHERE backend_id = 'missing-health'`).Scan(&stateVersion); err != nil {
+		t.Fatal(err)
+	}
+	if stateVersion != 1 {
+		t.Fatalf("migrated health state version = %d, want 1", stateVersion)
+	}
+	if _, err := database.ExecContext(ctx, `
+UPDATE backend_health SET last_discovery_at = last_discovery_at + 1
+WHERE backend_id = 'missing-health'`); err != nil {
+		t.Fatalf("discovery-only update: %v", err)
+	}
+	if _, err := database.ExecContext(ctx, `
+UPDATE backend_health SET last_reason_code = 'probe_ok'
+WHERE backend_id = 'missing-health'`); err == nil {
+		t.Fatal("health mutation without state version advance was accepted")
+	}
+	if _, err := database.ExecContext(ctx, `
+UPDATE backend_health SET
+    last_reason_code = 'probe_ok', state_version = state_version + 1
+WHERE backend_id = 'missing-health'`); err != nil {
+		t.Fatalf("versioned health mutation: %v", err)
+	}
+	if _, err := database.ExecContext(ctx, `
+UPDATE backend_health SET updated_at = updated_at + 1, state_version = state_version + 1
+WHERE backend_id = 'missing-health'`); err == nil {
+		t.Fatal("discovery-only mutation advanced health state version")
 	}
 	if _, err := database.ExecContext(ctx, `
 UPDATE backends SET enabled = 1 WHERE id = 'missing-health'`); err == nil {

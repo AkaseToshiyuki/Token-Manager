@@ -660,7 +660,10 @@ ON CONFLICT(backend_id) DO UPDATE SET
 
 func advanceHealthRevision(ctx context.Context, tx *sql.Tx, backendID string, revision, now int64) error {
 	result, err := tx.ExecContext(ctx, `
-UPDATE backend_health SET backend_revision = ?, updated_at = MAX(updated_at, ?) WHERE backend_id = ?`, revision, now, backendID)
+UPDATE backend_health SET
+    backend_revision = ?, state_version = state_version + 1,
+    updated_at = MAX(updated_at, ?)
+WHERE backend_id = ?`, revision, now, backendID)
 	if err != nil {
 		return fmt.Errorf("advance Backend health revision: %w", err)
 	}

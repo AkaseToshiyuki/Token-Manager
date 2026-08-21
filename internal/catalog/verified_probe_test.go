@@ -182,6 +182,7 @@ type persistedHealthRow struct {
 	reason          string
 	circuitOpenTill sql.NullInt64
 	revision        int64
+	stateVersion    int64
 	updatedAt       int64
 	watermark       sql.NullInt64
 }
@@ -192,11 +193,11 @@ func readHealthRow(t *testing.T, database *sql.DB, backendID string) persistedHe
 	if err := database.QueryRow(`
 SELECT health_state, circuit_state, consecutive_failures, consecutive_successes,
        last_probe_at, last_success_at, last_latency_ms, last_reason_code,
-       circuit_open_until, backend_revision, updated_at, last_discovery_at
+       circuit_open_until, backend_revision, state_version, updated_at, last_discovery_at
 FROM backend_health WHERE backend_id = ?`, backendID).Scan(
 		&row.health, &row.circuit, &row.failures, &row.successes,
 		&row.lastProbe, &row.lastSuccess, &row.latency, &row.reason,
-		&row.circuitOpenTill, &row.revision, &row.updatedAt, &row.watermark,
+		&row.circuitOpenTill, &row.revision, &row.stateVersion, &row.updatedAt, &row.watermark,
 	); err != nil {
 		t.Fatal(err)
 	}

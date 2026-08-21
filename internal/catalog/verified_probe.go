@@ -306,7 +306,8 @@ UPDATE backend_health SET
         ELSE last_success_at
     END,
     last_latency_ms = ?, last_reason_code = ?, circuit_open_until = NULL,
-    backend_revision = ?, updated_at = MAX(updated_at, ?), last_discovery_at = ?
+    backend_revision = ?, state_version = state_version + 1,
+    updated_at = MAX(updated_at, ?), last_discovery_at = ?
 WHERE backend_id = ?`,
 		next.health, observedAt, next.health, observedAt, resetLastSuccess,
 		snapshot.LatencyMillis, snapshot.ReasonCode,

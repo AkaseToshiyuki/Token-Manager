@@ -145,7 +145,8 @@ func TestHealthResetAppendsOnlyActualTransitionWithStableReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := database.DB().Exec(`
-UPDATE backend_health SET health_state = 'unhealthy', circuit_state = 'open'
+UPDATE backend_health SET
+    health_state = 'unhealthy', circuit_state = 'open', state_version = state_version + 1
 WHERE backend_id = ?`, draft.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +201,9 @@ func TestDisableArchiveAndProviderChangeAppendStableTransitions(t *testing.T) {
 
 	providerChanged := createTestBackend(t, repository, "provider-event", "http://localhost:8102", NoCredential())
 	if _, err := database.DB().Exec(`
-UPDATE backend_health SET circuit_state = 'open' WHERE backend_id = ?`, providerChanged.ID); err != nil {
+UPDATE backend_health SET
+    circuit_state = 'open', state_version = state_version + 1
+WHERE backend_id = ?`, providerChanged.ID); err != nil {
 		t.Fatal(err)
 	}
 	clock.Advance(time.Second)

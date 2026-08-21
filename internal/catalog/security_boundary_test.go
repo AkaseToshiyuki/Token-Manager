@@ -94,7 +94,8 @@ UPDATE backends SET pending_verification_mode = 'probe' WHERE id = ?`, backend.I
 UPDATE backend_health SET
     health_state = 'healthy', circuit_state = 'closed', last_probe_at = ?,
     last_success_at = ?, last_latency_ms = 1, last_reason_code = 'probe_ok',
-    backend_revision = ?, updated_at = ?, last_discovery_at = ?
+    backend_revision = ?, state_version = state_version + 1,
+    updated_at = ?, last_discovery_at = ?
 WHERE backend_id = ?`, observed, observed, backend.Revision, observed, observed, backend.ID); err != nil {
 		t.Fatalf("write raw probe health: %v", err)
 	}

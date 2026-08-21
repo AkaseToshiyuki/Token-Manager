@@ -35,7 +35,7 @@ UPDATE backend_health SET
     health_state = ?, circuit_state = 'closed', consecutive_failures = 0,
     consecutive_successes = 0, last_probe_at = NULL, last_success_at = NULL,
     last_latency_ms = NULL, last_reason_code = ?, circuit_open_until = NULL,
-    backend_revision = ?, updated_at = ?
+    backend_revision = ?, state_version = state_version + 1, updated_at = ?
 WHERE backend_id = ?`, next.health, reasonCode, revision, now, backendID)
 	if err != nil {
 		return fmt.Errorf("reset Backend health state: %w", err)
