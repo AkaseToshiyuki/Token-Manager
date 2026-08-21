@@ -12,7 +12,7 @@ BIN_DIR := bin
 BINARY := $(BIN_DIR)/tokenmanager
 GO_PACKAGES := ./cmd/... ./internal/... ./migrations
 
-.PHONY: help deps dev fmt fmt-check lint test test-go test-web test-race \
+.PHONY: help deps dev fmt fmt-check lint test test-go test-web test-install test-race \
 	go-check web-install web-check web-build web-embed build check ci clean
 
 help: ## 显示可用命令
@@ -49,6 +49,9 @@ test-go: ## 运行 Go 单元测试
 test-web: ## 运行前端单元测试
 	$(NPM) --prefix $(WEB_DIR) test
 
+test-install: ## 运行安装与服务脚本回归测试
+	./scripts/install_test.sh
+
 test-race: ## 使用 Go race detector 运行测试
 	$(GO) test -race $(GO_PACKAGES)
 
@@ -83,7 +86,7 @@ build: web-embed ## 构建包含管理面板资源的 TokenManager 二进制
 	mkdir -p $(BIN_DIR)
 	$(GO) build -tags webui -trimpath -o $(BINARY) ./cmd/tokenmanager
 
-check: go-check web-check ## 运行本地提交前检查
+check: go-check web-check test-install ## 运行本地提交前检查
 
 ci: deps check test-race build ## 运行与 CI 相同的完整门禁
 

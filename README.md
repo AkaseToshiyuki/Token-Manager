@@ -70,6 +70,7 @@ make dev
 - [逻辑模型与 API Key 安全契约](docs/INFERENCE_ACCESS_CONTRACT.md)
 - [调度与容量租约契约](docs/SCHEDULER_CONTRACT.md)
 - [定价与账单契约](docs/BILLING_CONTRACT.md)
+- [本地安装与服务管理](docs/DEPLOYMENT.md)
 
 ## 项目边界
 
