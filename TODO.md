@@ -50,7 +50,7 @@
 - [~] scope、模型 ACL、优先级和基础限额（配置/principal 已完成，推理端执行规划）
 - [x] GET /v1/models：独立 Bearer 鉴权、scope、ACL 与实时可路由过滤
 - [ ] POST /v1/chat/completions JSON/SSE
-- [ ] 上游取消、超时、错误映射和首 Token 后不重试
+- [~] 安全流式上游传输、取消与超时已完成；协议错误映射和首 Token 后语义待接线
 
 ## 阶段 4：调度与路由
 

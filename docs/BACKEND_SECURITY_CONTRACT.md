@@ -138,6 +138,20 @@ DNS 解析和连接必须同时执行策略，不能只在保存时检查：
 
 调用方 context 更早取消时必须立即取消 DNS、连接和读取。响应超过上限时停止读取并关闭响应体。
 
+### 3.5 推理流式 HTTP 通道
+
+推理代理复用 3.1–3.4 节的 canonical origin、逐连接 DNS/IP 校验、禁用环境代理、系统 CA、禁止重定向和凭据边界，但与短时 ProbeClient 使用独立 Transport/连接池：
+
+- 首个实现只允许代码内固定的 `POST /v1/chat/completions`，不接受 query、fragment 或调用方提供的任意 header/path。
+- JSON 请求体必须为 1–1 MiB；协议层先完成 strict JSON 校验和 model 重写，再把 byte slice 借给传输层。
+- 调用方 context 必须带未来 deadline，且剩余时间不超过 10 分钟；取消或 deadline 必须关闭上游请求与响应体。
+- DNS、connect、TLS 上限继续分别为 2/2/3 秒；推理专用 response header 上限为 10 分钟，实际仍受调用方更早 deadline 限制。
+- 响应体不在传输层缓存，只在回调生命周期内借用 `io.Reader`；协议层负责 JSON/SSE 单事件边界、总响应上限和脱敏 model 重写。
+- 回调错误、上游正文、响应 header 和完整 URL不得进入返回 error；传输层只返回稳定错误分类。
+- 推理 Transport 在单次调用结束时关闭 idle connections。Backend revision、enabled 和凭据必须在网络调用前通过 `WithEnabledCredentialAtRevision` 再校验，借用凭据覆盖整个网络回调并在返回后清零。
+
+此安全流式传输通道已实现并通过取消、重定向、deadline、大小边界和错误脱敏测试；Chat Completions handler 接线完成前仍不得写成对外已可用。
+
 ## 4. Backend 凭据 envelope
 
 ### 4.1 支持类型

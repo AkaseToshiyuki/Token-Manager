@@ -1,6 +1,7 @@
 package upstreamhttp
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -23,7 +24,9 @@ const (
 	defaultIdleConnTimeout       = 30 * time.Second
 	defaultMaxResponseHeaders    = 64 << 10
 	maximumProbeBodyBytes        = 2 << 20
+	maximumInferenceBodyBytes    = 1 << 20
 	maximumBearerTokenBytes      = 4096
+	maximumInferenceDuration     = 10 * time.Minute
 	probeUserAgent               = "TokenManager/1"
 )
 
@@ -71,6 +74,22 @@ type Response struct {
 	StatusCode int
 	Header     http.Header
 	Body       []byte
+}
+
+// StreamingRequest is the single inference POST shape accepted by the
+// transport. JSONBody and BearerToken are borrowed until PostStream returns.
+type StreamingRequest struct {
+	Path        string
+	BearerToken []byte
+	JSONBody    []byte
+}
+
+// StreamingResponse is borrowed only for the PostStream callback lifetime.
+// Callers must consume Body synchronously and must not retain Header or Body.
+type StreamingResponse struct {
+	StatusCode int
+	Header     http.Header
+	Body       io.Reader
 }
 
 // Client owns an isolated connection pool for one canonical Backend.
@@ -210,6 +229,73 @@ func (client *Client) Get(ctx context.Context, input Request) (Response, error) 
 		Header:     response.Header.Clone(),
 		Body:       body,
 	}, nil
+}
+
+// PostStream performs a bounded-deadline, same-origin inference POST without
+// buffering the response body. Callback failures are replaced with a stable
+// transport error so upstream data cannot escape through an error chain.
+func (client *Client) PostStream(
+	ctx context.Context,
+	input StreamingRequest,
+	callback func(StreamingResponse) error,
+) error {
+	if client == nil || client.transport == nil || ctx == nil || callback == nil ||
+		len(input.JSONBody) == 0 || len(input.JSONBody) > maximumInferenceBodyBytes {
+		return newError(CodeInvalidRequest)
+	}
+	deadline, ok := ctx.Deadline()
+	remaining := time.Until(deadline)
+	if !ok || remaining <= 0 || remaining > maximumInferenceDuration {
+		return newError(CodeInvalidRequest)
+	}
+	endpoint, err := parseEndpoint(input.Path)
+	if err != nil || endpoint.Path != "/v1/chat/completions" || endpoint.RawQuery != "" {
+		return newError(CodeInvalidRequest)
+	}
+	if err := validateBearerToken(input.BearerToken); err != nil {
+		return err
+	}
+
+	target := url.URL{Scheme: client.base.scheme, Host: client.base.urlHost, Path: endpoint.Path}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(input.JSONBody))
+	if err != nil {
+		return newError(CodeInvalidRequest)
+	}
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("User-Agent", probeUserAgent)
+	if len(input.BearerToken) != 0 {
+		request.Header.Set("Authorization", "Bearer "+string(input.BearerToken))
+	}
+
+	transport := client.transport.Clone()
+	transport.ResponseHeaderTimeout = maximumInferenceDuration
+	transport.MaxIdleConns = 1
+	transport.MaxIdleConnsPerHost = 1
+	defer transport.CloseIdleConnections()
+	streamClient := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	response, err := streamClient.Do(request)
+	if err != nil {
+		return classifyRequestError(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode >= 300 && response.StatusCode <= 399 {
+		return newError(CodeRedirectForbidden)
+	}
+	if err := callback(StreamingResponse{
+		StatusCode: response.StatusCode, Header: response.Header.Clone(), Body: response.Body,
+	}); err != nil {
+		if ctx.Err() != nil {
+			return classifyRequestError(ctx.Err())
+		}
+		return newError(CodeRequestFailed)
+	}
+	return nil
 }
 
 func applyOptionDefaults(options *Options) error {
