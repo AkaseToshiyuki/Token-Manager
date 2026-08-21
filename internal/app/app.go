@@ -21,6 +21,8 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/backendservice"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/config"
+	"github.com/AkaseToshiyuki/TokenManager/internal/inference"
+	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 	"github.com/AkaseToshiyuki/TokenManager/internal/security/masterkey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 	"github.com/AkaseToshiyuki/TokenManager/internal/store"
@@ -37,6 +39,7 @@ type App struct {
 	auth              *auth.Service
 	catalog           *catalog.Repository
 	apiKeys           *apikey.Repository
+	chat              *inference.Service
 	backendManagement *backendservice.ManagementService
 	healthMonitor     *backendservice.Monitor
 	discoveryMonitor  *backendservice.DiscoveryMonitor
@@ -101,6 +104,12 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize upstream policy: %w", err), database.Close())
 	}
+	chatService, err := inference.NewService(catalogRepository, scheduler.NewBroker(), inference.Options{
+		AdditionalAllowedCIDRs: allowedPrefixes,
+	})
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize inference service: %w", err), database.Close())
+	}
 	coordinator := backendservice.ProcessCoordinator()
 	prober, err := backendservice.NewProber(backendservice.Options{
 		AdditionalAllowedCIDRs: allowedPrefixes,
@@ -158,6 +167,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		auth:              authService,
 		catalog:           catalogRepository,
 		apiKeys:           apiKeyRepository,
+		chat:              chatService,
 		backendManagement: backendManagement,
 		healthMonitor:     healthMonitor,
 		discoveryMonitor:  discoveryMonitor,
@@ -192,7 +202,7 @@ func (a *App) buildListeners() error {
 		handler http.Handler
 	}{
 		{"admin", a.config.Listeners.Admin, server.NewAdminHandler(readiness, webui.Handler(), adminAPI)},
-		{"openai", a.config.Listeners.OpenAI, server.NewOpenAIHandler(a.apiKeys, a.catalog)},
+		{"openai", a.config.Listeners.OpenAI, server.NewOpenAIHandler(a.apiKeys, a.catalog, a.chat)},
 		{"anthropic", a.config.Listeners.Anthropic, server.NewAnthropicHandler()},
 	}
 	for _, definition := range definitions {

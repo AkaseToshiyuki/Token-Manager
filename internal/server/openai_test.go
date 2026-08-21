@@ -35,6 +35,23 @@ type stubOpenAIModelCatalog struct {
 	grants []string
 }
 
+type stubOpenAIChatHandler struct {
+	calls     int
+	principal apikey.Principal
+	request   *http.Request
+}
+
+func (stub *stubOpenAIChatHandler) ServeChat(
+	response http.ResponseWriter,
+	request *http.Request,
+	principal apikey.Principal,
+) {
+	stub.calls++
+	stub.principal = principal
+	stub.request = request
+	response.WriteHeader(http.StatusAccepted)
+}
+
 func (stub *stubOpenAIModelCatalog) ListRoutableLogicalModels(
 	_ context.Context,
 	grants []string,
@@ -201,6 +218,32 @@ func TestOpenAIChatPlaceholderAuthenticatesBeforeReturningNotImplemented(t *test
 	assertOpenAIError(t, response, http.StatusNotImplemented, "not_implemented")
 	if authenticator.calls != 1 {
 		t.Fatalf("authentication calls = %d", authenticator.calls)
+	}
+}
+
+func TestOpenAIChatAuthenticatesAndPassesPrincipalToProxy(t *testing.T) {
+	principal := apikey.Principal{
+		APIKeyID: "key-1", Priority: 2, Scopes: []apikey.Scope{apikey.ScopeOpenAI},
+		ModelGrants: []string{"logical-1"},
+	}
+	authenticator := &stubOpenAIAuthenticator{principal: principal}
+	chats := &stubOpenAIChatHandler{}
+	request := httptest.NewRequest(http.MethodPost, "http://tokenmanager.test/v1/chat/completions", strings.NewReader(`{"model":"chat"}`))
+	request.Header.Set("Authorization", "Bearer valid-key")
+	response := httptest.NewRecorder()
+	NewOpenAIHandler(authenticator, &stubOpenAIModelCatalog{}, chats).ServeHTTP(response, request)
+	if response.Code != http.StatusAccepted || chats.calls != 1 || !reflect.DeepEqual(chats.principal, principal) || chats.request == nil {
+		t.Fatalf("response=%d chat calls/principal/request=%d/%+v/%v", response.Code, chats.calls, chats.principal, chats.request)
+	}
+
+	deniedBody := &trackingReadCloser{}
+	denied := httptest.NewRequest(http.MethodPost, "http://tokenmanager.test/v1/chat/completions", nil)
+	denied.Body = deniedBody
+	deniedResponse := httptest.NewRecorder()
+	NewOpenAIHandler(authenticator, &stubOpenAIModelCatalog{}, chats).ServeHTTP(deniedResponse, denied)
+	assertOpenAIError(t, deniedResponse, http.StatusUnauthorized, "invalid_api_key")
+	if deniedBody.read || chats.calls != 1 {
+		t.Fatalf("unauthorized body/chat = %v/%d", deniedBody.read, chats.calls)
 	}
 }
 

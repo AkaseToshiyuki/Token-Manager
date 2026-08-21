@@ -1,0 +1,268 @@
+package inference
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
+)
+
+const (
+	maximumJSONResponseBytes = 16 << 20
+	maximumSSEEventBytes     = 1 << 20
+	maximumSSEResponseBytes  = 64 << 20
+)
+
+var (
+	errInvalidUpstreamResponse = errors.New("invalid upstream response")
+	errUpstreamOverloaded      = errors.New("upstream overloaded")
+	errUpstreamRejected        = errors.New("upstream rejected request")
+	errUpstreamFailed          = errors.New("upstream failed")
+)
+
+type responseObservation struct {
+	Started      bool
+	Completed    bool
+	FirstTokenAt time.Time
+	OutputTokens int64
+}
+
+func forwardChatResponse(
+	response http.ResponseWriter,
+	upstream upstreamhttp.StreamingResponse,
+	stream bool,
+	logicalModel string,
+	now func() time.Time,
+) (responseObservation, error) {
+	if upstream.StatusCode == http.StatusTooManyRequests {
+		return responseObservation{}, errUpstreamOverloaded
+	}
+	if upstream.StatusCode >= 400 && upstream.StatusCode < 500 {
+		return responseObservation{}, errUpstreamRejected
+	}
+	if upstream.StatusCode != http.StatusOK {
+		return responseObservation{}, errUpstreamFailed
+	}
+	mediaType, _, err := mime.ParseMediaType(upstream.Header.Get("Content-Type"))
+	if err != nil {
+		return responseObservation{}, errInvalidUpstreamResponse
+	}
+	if stream {
+		if mediaType != "text/event-stream" {
+			return responseObservation{}, errInvalidUpstreamResponse
+		}
+		return forwardChatSSE(response, upstream.Body, logicalModel, now)
+	}
+	if mediaType != "application/json" {
+		return responseObservation{}, errInvalidUpstreamResponse
+	}
+	return forwardChatJSON(response, upstream.Body, logicalModel, now)
+}
+
+func forwardChatJSON(
+	response http.ResponseWriter,
+	body io.Reader,
+	logicalModel string,
+	now func() time.Time,
+) (responseObservation, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, maximumJSONResponseBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > maximumJSONResponseBytes {
+		return responseObservation{}, errInvalidUpstreamResponse
+	}
+	defer clear(raw)
+	document, outputTokens, err := rewriteResponseDocument(raw, logicalModel, true)
+	if err != nil {
+		return responseObservation{}, err
+	}
+	response.Header().Set("Content-Type", "application/json")
+	response.Header().Set("Cache-Control", "no-store")
+	response.WriteHeader(http.StatusOK)
+	first := now()
+	if _, err := response.Write(document); err != nil {
+		clear(document)
+		return responseObservation{Started: true, FirstTokenAt: first}, err
+	}
+	clear(document)
+	return responseObservation{
+		Started: true, Completed: true, FirstTokenAt: first, OutputTokens: outputTokens,
+	}, nil
+}
+
+func forwardChatSSE(
+	response http.ResponseWriter,
+	body io.Reader,
+	logicalModel string,
+	now func() time.Time,
+) (responseObservation, error) {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64<<10), maximumSSEEventBytes)
+	lines := make([]string, 0, 2)
+	eventBytes := 0
+	totalBytes := 0
+	observation := responseObservation{}
+	done := false
+
+	process := func() error {
+		if len(lines) == 0 {
+			eventBytes = 0
+			return nil
+		}
+		dataLines := make([]string, 0, len(lines))
+		for _, line := range lines {
+			if strings.HasPrefix(line, ":") {
+				continue
+			}
+			if !strings.HasPrefix(line, "data:") {
+				return errInvalidUpstreamResponse
+			}
+			value := strings.TrimPrefix(line, "data:")
+			if strings.HasPrefix(value, " ") {
+				value = value[1:]
+			}
+			dataLines = append(dataLines, value)
+		}
+		lines = lines[:0]
+		eventBytes = 0
+		if len(dataLines) == 0 {
+			return nil
+		}
+		data := strings.Join(dataLines, "\n")
+		if data == "[DONE]" {
+			if done {
+				return errInvalidUpstreamResponse
+			}
+			done = true
+			return writeSSEData(response, []byte("[DONE]"), &observation, now)
+		}
+		if done {
+			return errInvalidUpstreamResponse
+		}
+		rewritten, outputTokens, err := rewriteResponseDocument([]byte(data), logicalModel, false)
+		if err != nil {
+			return err
+		}
+		defer clear(rewritten)
+		if outputTokens > observation.OutputTokens {
+			observation.OutputTokens = outputTokens
+		}
+		return writeSSEData(response, rewritten, &observation, now)
+	}
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		consumed := len(line) + 1
+		totalBytes += consumed
+		eventBytes += consumed
+		if totalBytes > maximumSSEResponseBytes || eventBytes > maximumSSEEventBytes {
+			return observation, errInvalidUpstreamResponse
+		}
+		if line == "" {
+			if err := process(); err != nil {
+				return observation, err
+			}
+			continue
+		}
+		lines = append(lines, line)
+	}
+	if err := scanner.Err(); err != nil {
+		return observation, errInvalidUpstreamResponse
+	}
+	if len(lines) > 0 {
+		if err := process(); err != nil {
+			return observation, err
+		}
+	}
+	if !done {
+		return observation, errInvalidUpstreamResponse
+	}
+	observation.Completed = true
+	return observation, nil
+}
+
+func writeSSEData(
+	response http.ResponseWriter,
+	data []byte,
+	observation *responseObservation,
+	now func() time.Time,
+) error {
+	if !observation.Started {
+		response.Header().Set("Content-Type", "text/event-stream")
+		response.Header().Set("Cache-Control", "no-store")
+		response.Header().Set("X-Accel-Buffering", "no")
+		response.WriteHeader(http.StatusOK)
+		observation.Started = true
+		observation.FirstTokenAt = now()
+	}
+	payload := append(append([]byte("data: "), data...), '\n', '\n')
+	defer clear(payload)
+	if _, err := response.Write(payload); err != nil {
+		return err
+	}
+	if err := http.NewResponseController(response).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
+}
+
+func rewriteResponseDocument(raw []byte, logicalModel string, requireChoices bool) ([]byte, int64, error) {
+	if err := rejectDuplicateJSONKeys(raw); err != nil {
+		return nil, 0, errInvalidUpstreamResponse
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var document map[string]json.RawMessage
+	if err := decoder.Decode(&document); err != nil || len(document) == 0 {
+		return nil, 0, errInvalidUpstreamResponse
+	}
+	if _, exists := document["error"]; exists {
+		return nil, 0, errUpstreamFailed
+	}
+	choices, choicesExist := document["choices"]
+	if requireChoices && !choicesExist {
+		return nil, 0, errInvalidUpstreamResponse
+	}
+	if choicesExist {
+		var values []json.RawMessage
+		if err := json.Unmarshal(choices, &values); err != nil {
+			return nil, 0, errInvalidUpstreamResponse
+		}
+	}
+	model, _ := json.Marshal(logicalModel)
+	document["model"] = model
+	outputTokens, err := completionTokens(document["usage"])
+	if err != nil {
+		return nil, 0, err
+	}
+	rewritten, err := json.Marshal(document)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: encode response", errInvalidUpstreamResponse)
+	}
+	return rewritten, outputTokens, nil
+}
+
+func completionTokens(raw json.RawMessage) (int64, error) {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return 0, nil
+	}
+	var usage struct {
+		CompletionTokens *int64 `json:"completion_tokens"`
+	}
+	if err := json.Unmarshal(raw, &usage); err != nil {
+		return 0, errInvalidUpstreamResponse
+	}
+	if usage.CompletionTokens == nil {
+		return 0, nil
+	}
+	if *usage.CompletionTokens < 0 {
+		return 0, errInvalidUpstreamResponse
+	}
+	return *usage.CompletionTokens, nil
+}

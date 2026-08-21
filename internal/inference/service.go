@@ -1,0 +1,260 @@
+// Package inference connects authenticated protocol requests to live Catalog
+// targets, process-local scheduling, and the constrained upstream transport.
+package inference
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/netip"
+	"time"
+
+	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
+	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
+)
+
+const maximumInferenceDuration = 10 * time.Minute
+
+type Catalog interface {
+	GetDispatchModel(context.Context, string, []string) (catalog.DispatchModel, error)
+	WithEnabledCredentialAtRevision(
+		context.Context,
+		string,
+		int64,
+		func(catalog.CredentialType, []byte) error,
+	) error
+}
+
+type Options struct {
+	AdditionalAllowedCIDRs []netip.Prefix
+	Resolver               upstreamhttp.Resolver
+	DialContext            upstreamhttp.DialContextFunc
+}
+
+type Service struct {
+	catalog    Catalog
+	broker     *scheduler.Broker
+	additional []netip.Prefix
+	resolver   upstreamhttp.Resolver
+	dial       upstreamhttp.DialContextFunc
+	now        func() time.Time
+}
+
+func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options) (*Service, error) {
+	if modelCatalog == nil || broker == nil {
+		return nil, errors.New("inference dependencies are required")
+	}
+	additional := make([]netip.Prefix, len(options.AdditionalAllowedCIDRs))
+	for index, prefix := range options.AdditionalAllowedCIDRs {
+		if !prefix.IsValid() || prefix.Addr().Is4In6() {
+			return nil, errors.New("inference destination prefix is invalid")
+		}
+		additional[index] = prefix.Masked()
+	}
+	return &Service{
+		catalog: modelCatalog, broker: broker, additional: additional,
+		resolver: options.Resolver, dial: options.DialContext, now: time.Now,
+	}, nil
+}
+
+// ServeChat handles one already-authenticated OpenAI request. The caller must
+// authenticate and check scope before invoking it; this method then owns the
+// first body read, live ACL resolution, lease, upstream, and response.
+func (service *Service) ServeChat(
+	response http.ResponseWriter,
+	request *http.Request,
+	principal apikey.Principal,
+) {
+	response.Header().Set("Cache-Control", "no-store")
+	if service == nil || service.catalog == nil || service.broker == nil || service.now == nil {
+		writeChatError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
+		return
+	}
+	parsed, raw, estimatedWork, err := readChatRequest(request)
+	if err != nil {
+		writeChatError(response, http.StatusBadRequest, "validation_failed", "The Chat Completions request is invalid or unsupported.")
+		return
+	}
+	defer clear(raw)
+	dispatch, err := service.catalog.GetDispatchModel(request.Context(), parsed.Model, principal.ModelGrants)
+	if err != nil {
+		service.writeDispatchError(response, err)
+		return
+	}
+	candidates := make([]scheduler.Candidate, len(dispatch.Targets))
+	for index, target := range dispatch.Targets {
+		candidates[index] = scheduler.Candidate{
+			LogicalModelID: dispatch.ID, LogicalModelRevision: dispatch.Revision,
+			TargetID: target.PhysicalModelID, BackendID: target.BackendID,
+			BackendRevision: target.BackendRevision, Weight: target.Weight,
+			MaxConcurrency: target.MaxConcurrency,
+		}
+	}
+	lease, err := service.broker.TryAcquire(candidates, estimatedWork)
+	if err != nil {
+		if errors.Is(err, scheduler.ErrNoCapacity) {
+			response.Header().Set("Retry-After", "1")
+			writeChatError(response, http.StatusTooManyRequests, "capacity_exhausted", "All eligible model targets are currently at capacity.")
+			return
+		}
+		service.writeDispatchError(response, err)
+		return
+	}
+	target, ok := dispatchTargetForLease(dispatch.Targets, lease.Candidate())
+	if !ok {
+		lease.Release()
+		writeChatError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
+		return
+	}
+	upstreamBody, err := rewriteChatModel(parsed, target.UpstreamModelID)
+	if err != nil {
+		lease.Release()
+		writeChatError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
+		return
+	}
+	defer clear(upstreamBody)
+
+	startedAt := service.now()
+	ctx, cancel := context.WithTimeout(request.Context(), maximumInferenceDuration)
+	defer cancel()
+	var forwarded responseObservation
+	var operationErr error
+	credentialErr := service.catalog.WithEnabledCredentialAtRevision(
+		ctx, target.BackendID, target.BackendRevision,
+		func(credentialType catalog.CredentialType, credential []byte) error {
+			client, err := upstreamhttp.New(ctx, target.BaseURL, upstreamhttp.Options{
+				AdditionalAllowedCIDRs: append([]netip.Prefix(nil), service.additional...),
+				Resolver:               service.resolver, DialContext: service.dial,
+			})
+			if err != nil {
+				operationErr = err
+				return err
+			}
+			defer client.CloseIdleConnections()
+			var bearer []byte
+			if credentialType == catalog.CredentialBearer {
+				bearer = credential
+			}
+			var forwardErr error
+			transportErr := client.PostStream(ctx, upstreamhttp.StreamingRequest{
+				Path: "/v1/chat/completions", BearerToken: bearer, JSONBody: upstreamBody,
+			}, func(upstream upstreamhttp.StreamingResponse) error {
+				forwarded, forwardErr = forwardChatResponse(response, upstream, parsed.Stream, dispatch.Name, service.now)
+				return forwardErr
+			})
+			if forwardErr != nil {
+				operationErr = forwardErr
+			} else {
+				operationErr = transportErr
+			}
+			return operationErr
+		},
+	)
+	if operationErr == nil && credentialErr != nil {
+		operationErr = credentialErr
+	}
+
+	observation := scheduler.Observation{Success: operationErr == nil && forwarded.Completed}
+	if !forwarded.FirstTokenAt.IsZero() {
+		observation.TimeToFirstToken = forwarded.FirstTokenAt.Sub(startedAt)
+		if observation.TimeToFirstToken < 0 {
+			observation.TimeToFirstToken = 0
+		}
+	}
+	observation.OutputTokens = forwarded.OutputTokens
+	if observation.OutputTokens > 0 {
+		observation.GenerationDuration = service.now().Sub(forwarded.FirstTokenAt)
+		if observation.GenerationDuration <= 0 {
+			observation.GenerationDuration = time.Nanosecond
+		}
+	}
+	_ = lease.Complete(observation)
+	if operationErr == nil {
+		return
+	}
+	if forwarded.Started {
+		return
+	}
+	service.writeProxyError(response, request, operationErr)
+}
+
+func dispatchTargetForLease(targets []catalog.DispatchTarget, candidate scheduler.Candidate) (catalog.DispatchTarget, bool) {
+	for _, target := range targets {
+		if target.PhysicalModelID == candidate.TargetID && target.BackendID == candidate.BackendID &&
+			target.BackendRevision == candidate.BackendRevision {
+			return target, true
+		}
+	}
+	return catalog.DispatchTarget{}, false
+}
+
+func (service *Service) writeDispatchError(response http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, catalog.ErrLogicalModelNotFound):
+		writeChatError(response, http.StatusNotFound, "logical_model_not_found", "The requested model does not exist or is not accessible.")
+	case errors.Is(err, catalog.ErrLogicalModelUnavailable), errors.Is(err, catalog.ErrBackendNotEnabled),
+		errors.Is(err, catalog.ErrStaleProbeResult), errors.Is(err, scheduler.ErrNoCandidates):
+		response.Header().Set("Retry-After", "1")
+		writeChatError(response, http.StatusServiceUnavailable, "model_unavailable", "The requested model has no available target.")
+	default:
+		writeChatError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
+	}
+}
+
+func (service *Service) writeProxyError(response http.ResponseWriter, request *http.Request, err error) {
+	if errors.Is(err, errUpstreamOverloaded) {
+		response.Header().Set("Retry-After", "1")
+		writeChatError(response, http.StatusTooManyRequests, "upstream_overloaded", "The selected model target is overloaded.")
+		return
+	}
+	if errors.Is(err, errUpstreamRejected) {
+		writeChatError(response, http.StatusBadGateway, "upstream_rejected_request", "The model target rejected the translated request.")
+		return
+	}
+	if errors.Is(err, errInvalidUpstreamResponse) || errors.Is(err, errUpstreamFailed) {
+		writeChatError(response, http.StatusBadGateway, "upstream_error", "The model target returned an invalid response.")
+		return
+	}
+	if code, ok := upstreamhttp.CodeOf(err); ok {
+		switch code {
+		case upstreamhttp.CodeCanceled:
+			if request.Context().Err() != nil {
+				return
+			}
+			writeChatError(response, http.StatusBadGateway, "upstream_canceled", "The model target canceled the request.")
+		case upstreamhttp.CodeTimeout:
+			writeChatError(response, http.StatusGatewayTimeout, "upstream_timeout", "The model target did not respond before the deadline.")
+		default:
+			writeChatError(response, http.StatusBadGateway, "upstream_error", "The model target could not complete the request.")
+		}
+		return
+	}
+	service.writeDispatchError(response, err)
+}
+
+func writeChatError(response http.ResponseWriter, status int, code, message string) {
+	response.Header().Set("Content-Type", "application/json")
+	response.Header().Set("Cache-Control", "no-store")
+	response.WriteHeader(status)
+	_ = jsonEncode(response, map[string]any{
+		"error": map[string]any{
+			"message": message, "type": chatErrorType(status), "param": nil, "code": code,
+		},
+	})
+}
+
+func chatErrorType(status int) string {
+	if status >= http.StatusInternalServerError {
+		return "server_error"
+	}
+	return "invalid_request_error"
+}
+
+func jsonEncode(response http.ResponseWriter, value any) error {
+	encoder := json.NewEncoder(response)
+	encoder.SetEscapeHTML(true)
+	return encoder.Encode(value)
+}

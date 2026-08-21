@@ -2,7 +2,7 @@
 
 TokenManager 规划为一个面向 llama.cpp、vLLM 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
 
-> 当前状态：阶段 1 与阶段 2 的后端目录切片已完成。工程可构建运行，并已提供安全的首次 Owner、后端接入与加密凭据、provider/模型发现、主动健康监测、熔断、物理模型到逻辑模型路由池的管理 API/Web、API Key 安全存储与 Owner 管理，以及独立 Bearer 鉴权和 ACL 过滤的 OpenAI `GET /v1/models`；生成代理、调度、计量和计费仍是规划。
+> 当前状态：阶段 1 与阶段 2 的后端目录切片已完成，阶段 3 已提供首个可用生成链路。工程可构建运行，并已提供安全的首次 Owner、后端接入与加密凭据、provider/模型发现、主动健康监测、熔断、物理模型到逻辑模型路由池的管理 API/Web、API Key 安全存储与 Owner 管理、独立 Bearer 鉴权和 ACL 过滤的 OpenAI `GET /v1/models`，以及文本子集 `POST /v1/chat/completions` JSON/SSE 代理与进程内容量负载选择；Claude、中央优先队列、精确计量和计费仍是规划。
 
 ## V1 目标
 
@@ -23,7 +23,7 @@ TokenManager 规划为一个面向 llama.cpp、vLLM 和通用 OpenAI-compatible 
 | OpenAI-compatible API | 0.0.0.0:9091 | 可修改、禁用或与其他协议共用监听器 |
 | Claude-compatible API | 0.0.0.0:9092 | 可修改、禁用或与其他协议共用监听器 |
 
-管理监听器和管理员鉴权已实现；OpenAI listener 的 `GET /v1/models` 已可用并要求 API Key Bearer 鉴权。OpenAI Chat Completions 与 Claude Messages 仍返回明确的 `501 not_implemented`，不会伪装成可用生成代理。
+管理监听器和管理员鉴权已实现；OpenAI listener 的 `GET /v1/models` 与文本子集 `POST /v1/chat/completions` 已可用并要求 API Key Bearer 鉴权。Chat 支持 JSON 与 SSE，执行实时模型 ACL、健康目标解析、物理/逻辑模型名重写及硬并发容量租约；工具、多模态、中央优先队列、精确计量仍明确标为规划。Claude Messages 仍返回 `501 not_implemented`。
 
 ## 首次启动
 

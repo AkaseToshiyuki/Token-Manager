@@ -18,12 +18,24 @@ type OpenAIModelCatalog interface {
 	ListRoutableLogicalModels(context.Context, []string) ([]catalog.RoutableLogicalModel, error)
 }
 
+type OpenAIChatHandler interface {
+	ServeChat(http.ResponseWriter, *http.Request, apikey.Principal)
+}
+
 type inferencePrincipalKey struct{}
 
 // NewOpenAIHandler exposes the OpenAI-compatible inference security domain.
 // Every implemented or placeholder inference route performs API Key and scope
 // authentication before any handler can inspect a request body.
-func NewOpenAIHandler(authenticator OpenAIAuthenticator, models OpenAIModelCatalog) http.Handler {
+func NewOpenAIHandler(
+	authenticator OpenAIAuthenticator,
+	models OpenAIModelCatalog,
+	chatHandlers ...OpenAIChatHandler,
+) http.Handler {
+	var chats OpenAIChatHandler
+	if len(chatHandlers) > 0 {
+		chats = chatHandlers[0]
+	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /v1/models", requireOpenAIPrincipal(authenticator, http.HandlerFunc(
 		func(response http.ResponseWriter, request *http.Request) {
@@ -47,8 +59,17 @@ func NewOpenAIHandler(authenticator OpenAIAuthenticator, models OpenAIModelCatal
 		},
 	)))
 	mux.Handle("POST /v1/chat/completions", requireOpenAIPrincipal(authenticator, http.HandlerFunc(
-		func(response http.ResponseWriter, _ *http.Request) {
-			writeOpenAIError(response, http.StatusNotImplemented, "not_implemented", "Chat Completions is not implemented yet.")
+		func(response http.ResponseWriter, request *http.Request) {
+			principal, ok := request.Context().Value(inferencePrincipalKey{}).(apikey.Principal)
+			if !ok {
+				writeOpenAIError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
+				return
+			}
+			if chats == nil {
+				writeOpenAIError(response, http.StatusNotImplemented, "not_implemented", "Chat Completions is not implemented yet.")
+				return
+			}
+			chats.ServeChat(response, request, principal)
 		},
 	)))
 	return mux

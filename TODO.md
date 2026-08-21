@@ -47,16 +47,16 @@
 - [x] API Key 创建、按需查看、轮换、撤销、过期和生命周期仓库
 - [x] Owner API Key 管理 API，包含显式、受 CSRF 保护并受审计的按需查看
 - [x] API Key Web 管理页：创建、修改、LogicalModel ACL、查看/复制、轮换和撤销
-- [~] scope、模型 ACL、优先级和基础限额（配置/principal 已完成，推理端执行规划）
+- [~] scope 与模型 ACL 已在推理端执行；优先级和基础限额已有配置/principal，队列执行规划
 - [x] GET /v1/models：独立 Bearer 鉴权、scope、ACL 与实时可路由过滤
-- [ ] POST /v1/chat/completions JSON/SSE
+- [x] POST /v1/chat/completions 文本子集 JSON/SSE
 - [~] 安全流式上游传输、取消与超时已完成；协议错误映射和首 Token 后语义待接线
 
 ## 阶段 4：调度与路由
 
 - [ ] 模型池中央有界队列
 - [ ] 0–10 优先级、DRR 公平和等待老化
-- [~] 容量租约与工作量评分已完成；请求估算接线和 per-key 限制规划
+- [~] 容量租约、工作量评分与 Chat 请求估算接线已完成；per-key 限制规划
 - [ ] 声明式规则、静态校验和 route explain
 - [~] 预测完成时间负载选择已完成；故障改投规划
 

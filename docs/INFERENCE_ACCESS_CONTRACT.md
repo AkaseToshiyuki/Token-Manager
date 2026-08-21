@@ -1,12 +1,12 @@
 # TokenManager 逻辑模型与 API Key 安全契约
 
-状态：阶段 3 实现基线；本文中标注“规划”的代理、调度和计量能力尚不可用
+状态：阶段 3 实现中；本文中标注“规划”的代理、调度和计量能力尚不可用
 
 日期：2026-08-21
 
 本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
 
-当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL 勾选器的 Web 管理页和 OpenAI `GET /v1/models` 已实现；生成代理仍为规划。
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL 勾选器的 Web 管理页、OpenAI `GET /v1/models` 与文本子集 `POST /v1/chat/completions` JSON/SSE 代理已实现；Claude 适配、中央优先队列和精确计量仍为规划。
 
 ## 1. 本切片范围
 
@@ -20,7 +20,7 @@
 
 以下能力仍为规划，不能因为本切片保存了配置就宣称已经执行：
 
-- `POST /v1/chat/completions` 与 `POST /v1/messages` 的 JSON/SSE 代理。
+- Claude `POST /v1/messages` JSON/SSE 代理，以及 OpenAI Chat 的工具、多模态等扩展能力。
 - 优先队列、RPM/TPM/并发/Token 限额执行、压力均衡与透明重试。
 - Token 统计、价格、额度、账单和邮件告警。
 - capability 探测与需要能力条件的路由。
@@ -247,6 +247,22 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 - 排序按 LogicalModel name 的 byte 升序，响应 `Cache-Control: no-store`。
 
 同名无权限与不存在模型在后续生成端点统一返回 404。模型在鉴权后、调度前被禁用时，运行时必须再次读取可路由快照并返回可重试的 503，而不是使用过期目标。
+
+## 8.1 `POST /v1/chat/completions` 首个兼容范围
+
+首个生成切片支持 llama.cpp、vLLM 和通用 OpenAI-compatible 上游共同具备的文本 Chat Completions 子集：
+
+- strict JSON，最大 1 MiB；顶层必需 `model` 和非空 `messages`。
+- message 只接受 `system`、`user`、`assistant` 的字符串 `content`，以及可选、受限长度的 `name`；工具角色、typed content blocks、图片/音频等多模态内容为规划。
+- 支持 `stream`、`temperature`、`top_p`、`max_tokens`、`max_completion_tokens`、`stop`、`presence_penalty`、`frequency_penalty`、`seed`、`user` 和 `stream_options.include_usage`；`n` 只允许 1。
+- `max_tokens` 与 `max_completion_tokens` 不能同时出现；未给输出上限时调度估算使用 512，调度估算上限为 4096，但不会私自向上游添加或缩小调用方输出限制。
+- tools/tool_choice、response_format、logprobs、top_logprobs、reasoning/thinking 以及任何未知字段在 capability 系统实现前返回 400，不得静默忽略或透传。
+- 派发前按稳定 model name 与 principal grants 重新读取 Catalog；无权限与不存在统一 404，有授权但无实时目标返回 503。
+- 当前容量租约饱和返回 429 和 `Retry-After: 1`；中央优先队列接线仍为规划。
+- 选定目标后以精确 Backend revision 借用凭据并重写请求 `model` 为真实上游 id；响应 JSON/SSE 中的 `model` 必须重写回稳定 LogicalModel name。
+- JSON 响应最大 16 MiB；SSE 单事件最大 1 MiB、总流最大 64 MiB，总调用 deadline 为 10 分钟。
+- 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；首个 SSE 事件之后发生错误只终止流，不拼接 JSON 错误，也不透明重试。
+- 当前切片不保存 Prompt 或响应正文。Token 精确计量、透明故障改投、优先队列和 per-Key 限额仍为规划。
 
 ## 9. 错误与安全响应
 
