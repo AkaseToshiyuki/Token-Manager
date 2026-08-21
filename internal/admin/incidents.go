@@ -12,8 +12,15 @@ import (
 func (handler *handler) registerIncidentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/v1/incidents", handler.listIncidents)
 	mux.HandleFunc("POST /api/admin/v1/incidents/{id}/acknowledge", handler.acknowledgeIncident)
+	mux.HandleFunc("GET /api/admin/v1/notification-settings/smtp", handler.getSMTPSettings)
+	mux.HandleFunc("PUT /api/admin/v1/notification-settings/smtp", handler.updateSMTPSettings)
+	mux.HandleFunc("POST /api/admin/v1/notification-settings/smtp/test", handler.testSMTPSettings)
+	mux.HandleFunc("GET /api/admin/v1/notification-deliveries", handler.listNotificationDeliveries)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/incidents", "GET", http.MethodGet)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/incidents/{id}/acknowledge", "POST", http.MethodPost)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/notification-settings/smtp", "GET, PUT", http.MethodGet, http.MethodPut)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/notification-settings/smtp/test", "POST", http.MethodPost)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/notification-deliveries", "GET", http.MethodGet)
 }
 
 func (handler *handler) listIncidents(response http.ResponseWriter, request *http.Request) {

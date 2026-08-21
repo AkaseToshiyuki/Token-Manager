@@ -2,10 +2,12 @@ package alerts
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"time"
 )
@@ -13,8 +15,31 @@ import (
 const maximumIncidentList = 500
 
 type Repository struct {
-	db  *sql.DB
-	now func() time.Time
+	db     *sql.DB
+	now    func() time.Time
+	random io.Reader
+	cipher *secretCipher
+}
+
+func WithRandom(source io.Reader) Option {
+	return func(repository *Repository) error {
+		if source == nil {
+			return ErrInvalidInput
+		}
+		repository.random = source
+		return nil
+	}
+}
+
+func WithMasterKey(masterKey []byte) Option {
+	return func(repository *Repository) error {
+		cipher, err := newSecretCipher(masterKey)
+		if err != nil {
+			return err
+		}
+		repository.cipher = &cipher
+		return nil
+	}
 }
 
 type Option func(*Repository) error
@@ -33,7 +58,7 @@ func NewRepository(database *sql.DB, options ...Option) (*Repository, error) {
 	if database == nil {
 		return nil, ErrInvalidInput
 	}
-	repository := &Repository{db: database, now: time.Now}
+	repository := &Repository{db: database, now: time.Now, random: rand.Reader}
 	for _, option := range options {
 		if option == nil {
 			return nil, ErrInvalidInput
@@ -118,14 +143,14 @@ func reconcileHealthEvent(ctx context.Context, tx *sql.Tx, event healthEvent) er
 	if !failing && !recovered {
 		return nil
 	}
-	var incidentID string
+	var incidentID, resourceName string
 	var status IncidentStatus
 	var revision, openedAt, lastObservedAt int64
 	err := tx.QueryRowContext(ctx, `
-SELECT id, status, revision, opened_at, last_observed_at
+SELECT id, resource_name, status, revision, opened_at, last_observed_at
 FROM alert_incidents
 WHERE kind = 'backend_health' AND resource_type = 'backend' AND resource_id = ?
-  AND status IN ('open', 'acknowledged')`, event.backendID).Scan(&incidentID, &status, &revision, &openedAt, &lastObservedAt)
+  AND status IN ('open', 'acknowledged')`, event.backendID).Scan(&incidentID, &resourceName, &status, &revision, &openedAt, &lastObservedAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("read active alert incident: %w", err)
 	}
@@ -143,7 +168,7 @@ INSERT INTO alert_incidents(
 			if err := appendIncidentEvent(ctx, tx, incidentID, "opened", event.reasonCode, nil, &event.id, event.observedAt); err != nil {
 				return err
 			}
-			return nil
+			return enqueueIncidentNotification(ctx, tx, incidentID, "incident_opened", event.backendID, event.backendName, event.reasonCode, event.observedAt)
 		}
 		observedAt := max(lastObservedAt, event.observedAt)
 		if _, err := tx.ExecContext(ctx, `
@@ -170,7 +195,10 @@ WHERE id = ? AND revision = ? AND status IN ('open', 'acknowledged')`,
 	if changed, _ := result.RowsAffected(); changed != 1 {
 		return ErrRevisionConflict
 	}
-	return appendIncidentEvent(ctx, tx, incidentID, "resolved", event.reasonCode, nil, &event.id, resolvedAt)
+	if err := appendIncidentEvent(ctx, tx, incidentID, "resolved", event.reasonCode, nil, &event.id, resolvedAt); err != nil {
+		return err
+	}
+	return enqueueIncidentNotification(ctx, tx, incidentID, "incident_resolved", event.backendID, resourceName, event.reasonCode, resolvedAt)
 }
 
 func (repository *Repository) ListIncidents(ctx context.Context) ([]Incident, error) {

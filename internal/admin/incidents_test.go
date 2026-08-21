@@ -53,7 +53,10 @@ INSERT INTO backend_health_events(
 ) VALUES ('backend-alert', 'unknown', 'unhealthy', 'closed', 'open', 'circuit_opened', 100, 1)`); err != nil {
 		t.Fatal(err)
 	}
-	repository, err := alerts.NewRepository(database.DB(), alerts.WithClock(func() time.Time { return time.UnixMilli(200) }))
+	repository, err := alerts.NewRepository(database.DB(),
+		alerts.WithClock(func() time.Time { return time.UnixMilli(200) }),
+		alerts.WithMasterKey([]byte("0123456789abcdef0123456789abcdef")),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,4 +98,32 @@ INSERT INTO backend_health_events(
 	assertErrorCode(t, stale, http.StatusConflict, "revision_conflict")
 	wrongMethod := serve(t, handler, http.MethodDelete, "/api/admin/v1/incidents/"+incident.ID+"/acknowledge", "", headers, session, csrf)
 	assertErrorCode(t, wrongMethod, http.StatusMethodNotAllowed, "method_not_allowed")
+
+	unconfigured := serve(t, handler, http.MethodGet, "/api/admin/v1/notification-settings/smtp", "", nil, session)
+	if unconfigured.Code != http.StatusOK || !strings.Contains(unconfigured.Body.String(), `"configured":false`) {
+		t.Fatalf("unconfigured SMTP=%d body=%s", unconfigured.Code, unconfigured.Body.String())
+	}
+	configured := serve(t, handler, http.MethodPut, "/api/admin/v1/notification-settings/smtp", `{
+        "revision":0,"enabled":true,"host":"smtp.example.test","port":587,
+        "tls_mode":"starttls","username":"mailer@example.test","password":"smtp-secret-value",
+        "from_address":"mailer@example.test","recipients":["owner@example.test"]
+    }`, headers, session, csrf)
+	if configured.Code != http.StatusOK || strings.Contains(configured.Body.String(), "smtp-secret-value") ||
+		!strings.Contains(configured.Body.String(), `"password_configured":true`) {
+		t.Fatalf("configured SMTP=%d body=%s", configured.Code, configured.Body.String())
+	}
+	var ciphertext []byte
+	if err := database.DB().QueryRow(`SELECT password_ciphertext FROM notification_channel_versions WHERE version = 1`).Scan(&ciphertext); err != nil ||
+		strings.Contains(string(ciphertext), "smtp-secret-value") {
+		t.Fatalf("SMTP ciphertext err=%v value=%q", err, ciphertext)
+	}
+	testDelivery := serve(t, handler, http.MethodPost, "/api/admin/v1/notification-settings/smtp/test", `{}`, headers, session, csrf)
+	if testDelivery.Code != http.StatusAccepted || !strings.Contains(testDelivery.Body.String(), `"status":"pending"`) {
+		t.Fatalf("SMTP test delivery=%d body=%s", testDelivery.Code, testDelivery.Body.String())
+	}
+	deliveries := serve(t, handler, http.MethodGet, "/api/admin/v1/notification-deliveries", "", nil, session)
+	if deliveries.Code != http.StatusOK || !strings.Contains(deliveries.Body.String(), `"event_type":"test"`) ||
+		strings.Contains(deliveries.Body.String(), "smtp-secret-value") {
+		t.Fatalf("notification deliveries=%d body=%s", deliveries.Code, deliveries.Body.String())
+	}
 }

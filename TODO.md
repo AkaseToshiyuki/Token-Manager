@@ -82,7 +82,7 @@
 - [~] Key 时段绑定、CAS 管理 API 与 accepted-at 实际结算已完成；额度预占规划
 - [~] usage 同事务 append-only ledger 与幂等 finalized 内部账单已完成；adjustment/作废规划
 - [~] Owner 账单管理 API 与 CSV 对账已完成；计费 Web 规划
-- [~] 后端健康 incident、持久化 cursor、去重/恢复和 Owner 确认 API 已完成；SMTP、outbox、退避和 Web 规划
+- [~] 后端 incident、SMTP 加密配置、durable outbox、TLS 投递、退避/去重/恢复和 Owner API 已完成；告警 Web 规划
 
 ## 阶段 8：部署与发布
 

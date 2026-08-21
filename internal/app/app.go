@@ -99,6 +99,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	keyMaterial := key.Bytes()
 	catalogRepository, catalogErr := catalog.NewRepository(database.DB(), keyMaterial)
 	apiKeyRepository, apiKeyErr := apikey.NewRepository(database.DB(), keyMaterial)
+	alertRepository, alertErr := alerts.NewRepository(database.DB(), alerts.WithMasterKey(keyMaterial))
 	clear(keyMaterial)
 	key.Destroy()
 	if catalogErr != nil {
@@ -106,6 +107,9 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	}
 	if apiKeyErr != nil {
 		return nil, errors.Join(fmt.Errorf("initialize API Key repository: %w", apiKeyErr), database.Close())
+	}
+	if alertErr != nil {
+		return nil, errors.Join(fmt.Errorf("initialize alert repository: %w", alertErr), database.Close())
 	}
 	allowedPrefixes, err := cfg.AdditionalAllowedPrefixes()
 	if err != nil {
@@ -119,11 +123,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize billing repository: %w", err), database.Close())
 	}
-	alertRepository, err := alerts.NewRepository(database.DB())
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("initialize alert repository: %w", err), database.Close())
-	}
-	alertWorker, err := alerts.NewWorker(alertRepository, func(err error) {
+	alertWorker, err := alerts.NewWorker(alertRepository, alerts.SMTPSender{}, func(err error) {
 		logger.Error("reconcile alert incidents", "component", "alerts", "error", err)
 	})
 	if err != nil {

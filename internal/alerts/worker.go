@@ -13,6 +13,7 @@ const (
 
 type Worker struct {
 	repository *Repository
+	sender     MessageSender
 	onError    func(error)
 	interval   time.Duration
 
@@ -22,11 +23,11 @@ type Worker struct {
 	done    chan struct{}
 }
 
-func NewWorker(repository *Repository, onError func(error)) (*Worker, error) {
-	if repository == nil {
+func NewWorker(repository *Repository, sender MessageSender, onError func(error)) (*Worker, error) {
+	if repository == nil || sender == nil {
 		return nil, ErrInvalidInput
 	}
-	return &Worker{repository: repository, onError: onError, interval: defaultReconcileInterval}, nil
+	return &Worker{repository: repository, sender: sender, onError: onError, interval: defaultReconcileInterval}, nil
 }
 
 func (worker *Worker) Start(parent context.Context) error {
@@ -55,6 +56,7 @@ func (worker *Worker) run(ctx context.Context, done chan struct{}) {
 		close(done)
 	}()
 	worker.reconcile(ctx)
+	worker.dispatch(ctx)
 	ticker := time.NewTicker(worker.interval)
 	defer ticker.Stop()
 	for {
@@ -63,6 +65,22 @@ func (worker *Worker) run(ctx context.Context, done chan struct{}) {
 			return
 		case <-ticker.C:
 			worker.reconcile(ctx)
+			worker.dispatch(ctx)
+		}
+	}
+}
+
+func (worker *Worker) dispatch(ctx context.Context) {
+	for range 20 {
+		processed, err := worker.repository.DispatchOne(ctx, worker.sender)
+		if err != nil {
+			if ctx.Err() == nil && worker.onError != nil {
+				worker.onError(err)
+			}
+			return
+		}
+		if !processed {
+			return
 		}
 	}
 }
