@@ -184,6 +184,7 @@ func (a *App) buildListeners() error {
 		MaxJSONBodyBytes: a.config.Security.MaxJSONBodyBytes,
 		Backends:         a.backendManagement,
 		APIKeys:          a.apiKeys,
+		Catalog:          a.catalog,
 	})
 	definitions := []struct {
 		name    string

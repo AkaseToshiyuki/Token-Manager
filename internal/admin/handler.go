@@ -17,6 +17,7 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
 	"github.com/AkaseToshiyuki/TokenManager/internal/backendservice"
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 )
 
@@ -32,11 +33,15 @@ type Options struct {
 	MaxJSONBodyBytes int64
 	Backends         *backendservice.ManagementService
 	APIKeys          *apikey.Repository
+	Catalog          *catalog.Repository
 }
 
 // NewHandler returns the stage-one management API.
 func NewHandler(service *auth.Service, options Options) http.Handler {
-	handler := &handler{auth: service, options: options, backends: options.Backends, apiKeys: options.APIKeys}
+	handler := &handler{
+		auth: service, options: options, backends: options.Backends,
+		apiKeys: options.APIKeys, catalog: options.Catalog,
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/admin/v1/setup/status", handler.setupStatus)
 	mux.HandleFunc("POST /api/admin/v1/setup/admin", handler.setupOwner)
@@ -48,6 +53,9 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	}
 	if options.APIKeys != nil {
 		handler.registerAPIKeyRoutes(mux)
+	}
+	if options.Catalog != nil {
+		handler.registerLogicalModelRoutes(mux)
 	}
 	for _, path := range []string{
 		"/api/admin/v1/setup/status", "/api/admin/v1/setup/admin",
@@ -70,6 +78,7 @@ type handler struct {
 	options  Options
 	backends *backendservice.ManagementService
 	apiKeys  *apikey.Repository
+	catalog  *catalog.Repository
 }
 
 type authResponse struct {

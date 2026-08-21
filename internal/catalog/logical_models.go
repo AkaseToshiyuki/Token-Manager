@@ -79,11 +79,28 @@ func (repository *Repository) GetLogicalModel(ctx context.Context, logicalModelI
 	if strings.TrimSpace(logicalModelID) == "" || len(logicalModelID) > 128 {
 		return LogicalModel{}, fmt.Errorf("%w: LogicalModel id is invalid", ErrInvalidInput)
 	}
-	return logicalModelByID(ctx, repository.db, logicalModelID, false)
+	tx, err := repository.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return LogicalModel{}, fmt.Errorf("begin LogicalModel read: %w", err)
+	}
+	defer tx.Rollback()
+	model, err := logicalModelByID(ctx, tx, logicalModelID, false)
+	if err != nil {
+		return LogicalModel{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return LogicalModel{}, fmt.Errorf("commit LogicalModel read: %w", err)
+	}
+	return model, nil
 }
 
 func (repository *Repository) ListLogicalModels(ctx context.Context) ([]LogicalModel, error) {
-	rows, err := repository.db.QueryContext(ctx, logicalModelSelect+`
+	tx, err := repository.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin LogicalModel list: %w", err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, logicalModelSelect+`
 WHERE archived_at IS NULL ORDER BY name COLLATE BINARY LIMIT ?`, maximumLogicalModels+1)
 	if err != nil {
 		return nil, fmt.Errorf("list LogicalModels: %w", err)
@@ -108,11 +125,14 @@ WHERE archived_at IS NULL ORDER BY name COLLATE BINARY LIMIT ?`, maximumLogicalM
 		return nil, fmt.Errorf("%w: active LogicalModel limit exceeded", ErrLogicalModelConflict)
 	}
 	for index := range models {
-		targets, err := routeTargetsForLogicalModel(ctx, repository.db, models[index].ID)
+		targets, err := routeTargetsForLogicalModel(ctx, tx, models[index].ID)
 		if err != nil {
 			return nil, err
 		}
 		models[index].Targets = targets
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit LogicalModel list: %w", err)
 	}
 	return models, nil
 }
