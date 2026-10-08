@@ -28,6 +28,8 @@
 
 验收：`make check`、`make build` 通过；前端 9 个文件 / 25 项测试通过；store/catalog/provider/backendservice/admin/apikey/quota/inference 的 race 检查通过。受控服务覆盖三种引擎的识别→健康→目录→验证落库，包括 SGLang 新旧端点；带关联数据的升级、外键失败回滚、分组批量事务回滚、鉴权/CSRF、限额热更新和 Key 独立计数有自动化测试。Chromium 的 1440px / 390px 分组界面检查无横向溢出或页面异常。日志位于 `/tmp/tokenmanager-final-check.log`、`/tmp/tokenmanager-feature-race.log`、`/tmp/tokenmanager-final-build.log`，截图为 `/tmp/tokenmanager-groups-{1440,390}.png`（临时文件可能被清理）。未连接真实 GPU 服务；工具、多模态和引擎私有端点仍非本轮兼容范围。
 
+本机更新记录（Server 兼容与分组功能）：已更新 `/home/yang/.local/tokenmanager` 并重启原 user service；管理入口仍为 `http://192.168.6.222:9090`。数据库已升级至 schema 16，integrity/foreign-key 检查通过；healthz/readyz 正常，未登录访问分组 API 返回 401。配置、主密钥和既有管理员记录与升级前一致。停服备份位于 `/home/yang/.local/tokenmanager/backups/compat-groups-20261008-VAA1eA5A/`，包含配套旧二进制、数据库、配置和主密钥，仅限本机受限访问。真实模型接入仍待部署者提供运行中的服务。
+
 ### 管理面视觉规范（2026-10-08）
 
 - 使用中性灰白底色、低饱和强调色、细边框和紧凑布局；状态色仅用于需要辨别的状态。
