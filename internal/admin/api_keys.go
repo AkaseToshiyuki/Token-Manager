@@ -121,6 +121,7 @@ type apiKeyResourceResponse struct {
 }
 
 func (handler *handler) registerAPIKeyRoutes(mux *http.ServeMux) {
+	handler.registerAPIKeyGroupRoutes(mux)
 	mux.HandleFunc("GET /api/admin/v1/api-keys", handler.listAPIKeys)
 	mux.HandleFunc("POST /api/admin/v1/api-keys", handler.createAPIKey)
 	mux.HandleFunc("GET /api/admin/v1/api-keys/{id}", handler.getAPIKey)

@@ -31,6 +31,8 @@
 
 ## 阶段 2：后端与健康
 
+- [x] SGLang server 自动/手工接入、新旧指纹与 readiness 兼容、`/v1` 输入规范化（受控服务验收；真实 GPU 服务待部署者验证）
+
 - [x] Backend CRUD、凭据加密和 URL 安全策略
 - [x] llama.cpp、vLLM、generic provider adapters
 - [x] /v1/models 自动发现和完整快照持久化
@@ -42,6 +44,8 @@
 - [~] 网关 inflight/queue/TTFT/TPS/错误压力采集、负载评分与 Owner API/Web 已完成；上游 slots/KV/metrics 和被动熔断规划
 
 ## 阶段 3：OpenAI 与 API Key
+
+- [x] API Key 分组与原子批量并发/RPM/Token 限额；运行中启用限额不漏算已有请求
 
 - [x] API Key schema、严格格式、HMAC 摘要与可查看加密封存
 - [x] API Key 创建、按需查看、轮换、撤销、过期和生命周期仓库

@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import APIKeyGroups from './APIKeyGroups';
 import {
   AdminApiError,
   type APIKeyInput,
@@ -692,6 +693,16 @@ export default function APIKeysPage() {
           </span>
         </article>
       </section>
+
+      <APIKeyGroups
+        keys={items}
+        onChanged={async () => {
+          setEditorOpen(false);
+          setEditing(null);
+          setRotationTarget(null);
+          await load();
+        }}
+      />
 
       {editorOpen && (
         <KeyEditor

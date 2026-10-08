@@ -95,6 +95,15 @@ master key 不可用或 metadata 不匹配时，进程必须像后端凭据解�
 
 ## 4. API Key 资源与生命周期
 
+### 2026-10-08 分组批量管理契约
+
+- 分组是管理维度，不是共享配额池。每个 Key 最多属于一个组，独立计数和计费；入组/离组不改变已有权限、优先级、限额或凭据。新建 Key 后可在成员管理中加入组。
+- Owner 可创建/重命名/删除分组及编辑成员；删除分组仅解除成员关系，不撤销 Key。组名大小写不敏感唯一，成员变更、重命名和批量操作需要组 revision 乐观锁。跨组移动需先移出原组。
+- `GET/POST /api/admin/v1/api-key-groups`、`PATCH/DELETE /api/admin/v1/api-key-groups/{id}`、`PUT /api/admin/v1/api-key-groups/{id}/members`、`PATCH /api/admin/v1/api-key-groups/{id}/limits`；仅 Owner 会话，所有写操作检查 CSRF/Origin，响应 no-store。
+- 批量限额支持并发、RPM、TPM、日/月 Token；省略字段保持原值，显式 null 表示取消该限额，正整数设置新值。必须至少提交一项。组限额操作是对当前未撤销成员的一次原子更新，不自动影响以后入组的 Key。不修改模型权限、协议、优先级或账单。
+- 组更新和所有受影响 Key revision/audit 在一个事务中提交；失败全部回滚。旧 Key 编辑请求因 revision 过期返回冲突。审计仅保存资源 ID、字段名和计数，不保存凭据。
+- 新请求使用更新后的限额；已受理请求不强制中断。当前进程中已运行请求、已缓存窗口和预占必须在限额切换后继续计数，不能通过批量调额重置用量；运行中不设限的 Key 后续设限也受此约束。
+
 API Key 资源包含：
 
 - 稳定 id、管理员可读 name、显示 prefix。
@@ -321,6 +330,8 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 访问日志只能包含 request id、listener、method、路由模板、status、duration 和经过授权的 API Key 显示 prefix。禁止记录 Authorization、x-api-key、Cookie、query、body、Prompt、响应正文、digest 或完整 public-id。
 
 ## 10. 必须通过的测试
+
+运行中调整限额：所有正式 API Key（包括当前不限额的 Key）持续维护并发与 UTC 分钟/日/月窗口，请求进入时载入持久化基线并预留估算 Token，完成时校正实际 Token。新启用或降低限额不得漏算已有请求；基线读取失败时拒绝准入。窗口内仅首次载入基线，不因分组修改重置计数；无 API Key ID 的开发 principal 保持不限额旁路。
 
 - 格式解析拒绝所有长度、分隔符、字符集和重复 header 变体；不存在的 public-id 也执行固定形状摘要工作。
 - 10,000 次生成无 public-id/secret 重复；故障 reader 不产生部分资源。

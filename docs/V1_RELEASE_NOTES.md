@@ -19,6 +19,15 @@
 
 ## 1. 已交付能力
 
+### Server 兼容与 API Key 分组（2026-10-08）
+
+- llama.cpp、vLLM、SGLang 与通用 OpenAI-compatible 服务可通过同源根地址或 `/v1` API base 接入。新增 SGLang 自动/手工选择、`/model_info` / 旧版 `/get_model_info` 指纹，以及 `/ready` / 旧版 `/health` 检查；模型发现与纯文本 JSON/SSE 继续使用 OpenAI-compatible 接口。
+- API Keys 页面提供分组创建、重命名、删除和成员选择。按组原子修改并发、RPM、TPM、UTC 日/月 Token 限额；每项支持保持原值、设置或取消限制。每个 Key 独立计数和计费，删除组不撤销 Key，加入组不自动继承限额。
+- 修正运行中启用限额漏算已有请求的问题：正式 Key 在不限额时也维护并发及时间窗口；批量修改不重置用量。管理 Cookie、Owner/CSRF、追加审计和凭据不变性边界保持独立。
+- 增量迁移 0015/0016 保留已有数据与安全触发器；迁移失败原子回滚并恢复外键约束。升级前应备份数据库、配置和主密钥；降级应恢复配套备份，不直接让旧二进制读新 schema。
+
+验收：`make check`、`make build` 通过；前端 9 个文件 / 25 项测试通过；store/catalog/provider/backendservice/admin/apikey/quota/inference 的 race 检查通过。受控服务覆盖三种引擎的识别→健康→目录→验证落库，包括 SGLang 新旧端点；带关联数据的升级、外键失败回滚、分组批量事务回滚、鉴权/CSRF、限额热更新和 Key 独立计数有自动化测试。Chromium 的 1440px / 390px 分组界面检查无横向溢出或页面异常。日志位于 `/tmp/tokenmanager-final-check.log`、`/tmp/tokenmanager-feature-race.log`、`/tmp/tokenmanager-final-build.log`，截图为 `/tmp/tokenmanager-groups-{1440,390}.png`（临时文件可能被清理）。未连接真实 GPU 服务；工具、多模态和引擎私有端点仍非本轮兼容范围。
+
 ### 管理面视觉规范（2026-10-08）
 
 - 使用中性灰白底色、低饱和强调色、细边框和紧凑布局；状态色仅用于需要辨别的状态。
@@ -33,7 +42,7 @@
 | 原始需求 | V1 交付结果 |
 |---|---|
 | 首次管理员 | 无默认账户；一次性 setup token 创建唯一 Owner，初始化完成后入口永久关闭；提供登录、退出和本机密码恢复。 |
-| 多后端与路由 | 可登记多个 llama.cpp、vLLM 或通用 OpenAI-compatible 地址，加密保存凭据，自动发现物理模型并组成稳定 LogicalModel 池；内置路由只选择健康目标，并按硬并发、权重、inflight work、TTFT、TPS 与错误惩罚预测完成时间。 |
+| 多后端与路由 | 可登记多个 llama.cpp、vLLM、SGLang 或通用 OpenAI-compatible 地址，加密保存凭据，自动发现物理模型并组成稳定 LogicalModel 池；内置路由只选择健康目标，并按硬并发、权重、inflight work、TTFT、TPS 与错误惩罚预测完成时间。 |
 | 状态监测与通知 | 主动健康探测、熔断/恢复、持久化 incident、确认流程、加密 SMTP 配置、测试邮件、durable outbox、退避重试与恢复通知均已接线。 |
 | 兼容 API | OpenAI `GET /v1/models`、`POST /v1/chat/completions` 和 Claude `POST /v1/messages` 的纯文本 JSON/SSE 子集可用；两种协议可使用不同端口。 |
 | API Key | Owner 可在创建后随时对未撤销 Key 执行显式、CSRF 保护且受审计的查看；支持创建、轮换、撤销、过期、协议 scope、LogicalModel ACL、0–10 优先级，以及并发/RPM/TPM/UTC 日月 Token 限额。管理 Cookie 不能调用推理接口。 |

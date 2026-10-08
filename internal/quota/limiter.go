@@ -91,7 +91,7 @@ func (limiter *Limiter) Admit(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if noLimits(limits) {
+	if apiKeyID == "" && noLimits(limits) {
 		return &Reservation{}, nil
 	}
 	if !validID(apiKeyID) {
@@ -113,21 +113,21 @@ func (limiter *Limiter) Admit(
 
 	var minute, day, month *usageWindow
 	var err error
-	if limits.RequestsPerMinute != nil || limits.TokensPerMinute != nil {
+	{
 		start := acceptedAt.Truncate(time.Minute)
 		minute, err = limiter.loadWindow(ctx, state, apiKeyID, "minute", start, start.Add(time.Minute))
 		if err != nil {
 			return nil, err
 		}
 	}
-	if limits.DailyTokenLimit != nil {
+	{
 		start := time.Date(acceptedAt.Year(), acceptedAt.Month(), acceptedAt.Day(), 0, 0, 0, 0, time.UTC)
 		day, err = limiter.loadWindow(ctx, state, apiKeyID, "day", start, start.AddDate(0, 0, 1))
 		if err != nil {
 			return nil, err
 		}
 	}
-	if limits.MonthlyTokenLimit != nil {
+	{
 		start := time.Date(acceptedAt.Year(), acceptedAt.Month(), 1, 0, 0, 0, 0, time.UTC)
 		month, err = limiter.loadWindow(ctx, state, apiKeyID, "month", start, start.AddDate(0, 1, 0))
 		if err != nil {
@@ -150,17 +150,12 @@ func (limiter *Limiter) Admit(
 	}
 
 	reservation := &Reservation{limiter: limiter, keyID: apiKeyID}
-	if limits.MaxConcurrency != nil {
-		state.inflight++
-		reservation.inflight = true
-	}
+	state.inflight++
+	reservation.inflight = true
 	if minute != nil {
 		minute.requests = saturatingAdd(minute.requests, 1)
 	}
 	for _, check := range checks {
-		if check.limit == nil {
-			continue
-		}
 		check.window.reservedTokens = saturatingAdd(check.window.reservedTokens, estimatedTokens)
 		reservation.windows = append(reservation.windows, windowReservation{
 			window: check.window, tokens: estimatedTokens,

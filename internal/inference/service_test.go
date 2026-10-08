@@ -307,7 +307,7 @@ func TestServiceRejectsOpenAIQuotaBeforeMeteringQueueAndUpstream(t *testing.T) {
 		!strings.Contains(response.Body.String(), `"code":"token_rate_limit_exceeded"`) {
 		t.Fatalf("quota response=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
 	}
-	if upstreamCalls.Load() != 0 || usage.calls.Load() != 1 || service.broker.QueueSnapshot().Waiting != 0 {
+	if upstreamCalls.Load() != 0 || usage.calls.Load() != 3 || service.broker.QueueSnapshot().Waiting != 0 {
 		t.Fatalf("quota rejection reached downstream: upstream=%d baseline=%d queue=%+v", upstreamCalls.Load(), usage.calls.Load(), service.broker.QueueSnapshot())
 	}
 	meter.mu.Lock()

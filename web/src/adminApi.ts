@@ -1371,6 +1371,83 @@ export async function listAPIKeys(fetcher?: Fetcher): Promise<APIKeyResource[]> 
   return body.items.map(parseAPIKey);
 }
 
+export interface APIKeyGroup {
+  id: string;
+  name: string;
+  revision: number;
+  member_ids: string[];
+  created_at: number;
+  updated_at: number;
+}
+
+function parseAPIKeyGroup(body: unknown): APIKeyGroup {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    !body.id ||
+    typeof body.name !== 'string' ||
+    !body.name ||
+    !Number.isSafeInteger(body.revision) ||
+    Number(body.revision) < 1 ||
+    !Array.isArray(body.member_ids) ||
+    !body.member_ids.every((id) => typeof id === 'string' && id.length > 0) ||
+    new Set(body.member_ids).size !== body.member_ids.length ||
+    !Number.isSafeInteger(body.created_at) ||
+    !Number.isSafeInteger(body.updated_at)
+  )
+    return invalidAPIKeyResponse();
+  return {
+    id: body.id,
+    name: body.name,
+    revision: Number(body.revision),
+    member_ids: body.member_ids as string[],
+    created_at: Number(body.created_at),
+    updated_at: Number(body.updated_at),
+  };
+}
+
+export async function listAPIKeyGroups(fetcher?: Fetcher): Promise<APIKeyGroup[]> {
+  const body = await request(
+    '/api/admin/v1/api-key-groups',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidAPIKeyResponse();
+  return body.items.map(parseAPIKeyGroup);
+}
+
+export async function createAPIKeyGroup(name: string, fetcher?: Fetcher): Promise<APIKeyGroup> {
+  return parseAPIKeyGroup(
+    await request(
+      '/api/admin/v1/api-key-groups',
+      { method: 'POST', headers: mutationHeaders(), body: JSON.stringify({ name }) },
+      fetcher,
+    ),
+  );
+}
+
+export async function updateAPIKeyGroup(
+  group: APIKeyGroup,
+  change:
+    | { name: string }
+    | { member_ids: string[] }
+    | { limits: Partial<APIKeyLimits> }
+    | { delete: true },
+  fetcher?: Fetcher,
+): Promise<void> {
+  const deleting = 'delete' in change;
+  const suffix = 'member_ids' in change ? '/members' : 'limits' in change ? '/limits' : '';
+  await request(
+    `/api/admin/v1/api-key-groups/${encodeURIComponent(group.id)}${suffix}`,
+    {
+      method: deleting ? 'DELETE' : 'member_ids' in change ? 'PUT' : 'PATCH',
+      headers: mutationHeaders(),
+      body: JSON.stringify({ revision: group.revision, ...(deleting ? {} : change) }),
+    },
+    fetcher,
+  );
+}
+
 export async function createAPIKey(input: APIKeyInput, fetcher?: Fetcher): Promise<IssuedAPIKey> {
   const body = await request(
     '/api/admin/v1/api-keys',
