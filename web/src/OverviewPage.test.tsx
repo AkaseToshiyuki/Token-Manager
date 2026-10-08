@@ -2,12 +2,6 @@ import { cleanup, render, screen, within, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import OverviewPage from './OverviewPage';
-import type { AuthSession } from './adminApi';
-
-const session: AuthSession = {
-  authenticated: true,
-  user: { id: 'owner', username: 'owner', display_name: '管理员', role: 'owner' },
-};
 const overview = {
   generated_at: 1791388800000,
   from: 1791302400000,
@@ -58,7 +52,7 @@ describe('live overview', () => {
         return response(url.endsWith('/overview') ? overview : pressure);
       }),
     );
-    render(<OverviewPage session={session} />);
+    render(<OverviewPage />);
     expect(await screen.findByText('1 个待处理告警')).toBeTruthy();
     expect(screen.getByText('75.0%')).toBeTruthy();
     expect(screen.getByText('70.0%')).toBeTruthy();
@@ -67,6 +61,9 @@ describe('live overview', () => {
       within(screen.getByRole('region', { name: '关键指标' })).getByText('1,500'),
     ).toBeTruthy();
     expect(screen.queryByText('调度器未启用')).toBeNull();
+    expect(screen.queryByText(/欢迎回来|INFERENCE WORKSPACE|GET CONNECTED/)).toBeNull();
+    expect(screen.getByText(/仅统计已收到的完整 usage/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: '用量分析' }).getAttribute('href')).toBe('#/usage');
   });
 
   it('retains old values and labels a failed refresh as stale', async () => {
@@ -79,7 +76,7 @@ describe('live overview', () => {
           : response(url.endsWith('/overview') ? overview : pressure),
       ),
     );
-    render(<OverviewPage session={session} />);
+    render(<OverviewPage />);
     await screen.findByText('1 个待处理告警');
     fail = true;
     await userEvent.setup().click(screen.getByRole('button', { name: '刷新总览' }));
@@ -96,7 +93,7 @@ describe('live overview', () => {
           : response({ error: { code: 'unavailable' } }, 503),
       ),
     );
-    render(<OverviewPage session={session} />);
+    render(<OverviewPage />);
     await screen.findByRole('alert');
     expect(within(screen.getByRole('region', { name: '关键指标' })).getAllByText('—')).toHaveLength(
       4,
@@ -127,7 +124,7 @@ describe('live overview', () => {
       'fetch',
       vi.fn(async (url: string) => response(url.endsWith('/overview') ? empty : pressure)),
     );
-    render(<OverviewPage session={session} />);
+    render(<OverviewPage />);
     expect(await screen.findByText(/还没有推理请求/)).toBeTruthy();
     expect(screen.queryByText('0.0%')).toBeNull();
   });
@@ -142,7 +139,7 @@ describe('live overview', () => {
       return new Promise<Response>(() => {});
     });
     vi.stubGlobal('fetch', fetchMock);
-    const view = render(<OverviewPage session={session} />);
+    const view = render(<OverviewPage />);
     await act(async () => {
       vi.advanceTimersByTime(60000);
     });

@@ -134,7 +134,6 @@ function PricingEditor({
     >
       <div className="panel__heading">
         <div>
-          <span className="eyebrow">不可变费率快照</span>
           <h2>{plan ? `${plan.name} · 新版本` : '创建价格方案'}</h2>
         </div>
         <button className="icon-button" type="button" onClick={onCancel} aria-label="关闭价格编辑">
@@ -336,9 +335,8 @@ export default function BillingPage() {
     <div className="page management-page">
       <section className="management-heading">
         <div>
-          <span className="eyebrow">成本治理</span>
           <h2>计费与账单</h2>
-          <p>费率以整数 microunits 保存；调价只创建新版本，不改写历史账本。</p>
+          <p>调价仅影响新版本，不改写历史账单。</p>
         </div>
         <div>
           <button
@@ -380,7 +378,6 @@ export default function BillingPage() {
       <section className="panel management-section">
         <div className="panel__heading">
           <div>
-            <span className="eyebrow">价格目录</span>
             <h2>版本化价格方案</h2>
           </div>
         </div>
@@ -414,7 +411,6 @@ export default function BillingPage() {
       <section className="panel management-section">
         <div className="panel__heading">
           <div>
-            <span className="eyebrow">Key 绑定</span>
             <h2>当前生效价格</h2>
           </div>
         </div>
@@ -459,8 +455,7 @@ export default function BillingPage() {
       <section className="panel management-section">
         <div className="panel__heading">
           <div>
-            <span className="eyebrow">内部对账</span>
-            <h2>生成 finalized 账单</h2>
+            <h2>生成账单</h2>
           </div>
         </div>
         <form className="invoice-form" onSubmit={(event) => void createInvoice(event)}>

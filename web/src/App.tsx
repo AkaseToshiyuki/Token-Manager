@@ -4,11 +4,8 @@ import {
   BarChart3,
   Bell,
   Check,
-  ChevronRight,
   CircleDollarSign,
   ClipboardList,
-  Command,
-  Database,
   Gauge,
   KeyRound,
   LogIn,
@@ -55,7 +52,6 @@ type NavItem = {
   id: PageId;
   label: string;
   icon: LucideIcon;
-  phase?: number;
 };
 
 type HealthState = 'checking' | 'reachable' | 'unreachable';
@@ -71,95 +67,28 @@ type DashboardPage = Exclude<PageId, 'overview' | 'setup' | 'login'>;
 
 const primaryNavigation: NavItem[] = [
   { id: 'overview', label: '运行总览', icon: Gauge },
-  { id: 'backends', label: '后端服务', icon: Server, phase: 2 },
-  { id: 'models', label: '模型与路由', icon: Route, phase: 2 },
-  { id: 'keys', label: 'API Keys', icon: KeyRound, phase: 3 },
+  { id: 'backends', label: '后端服务', icon: Server },
+  { id: 'models', label: '模型与路由', icon: Route },
+  { id: 'keys', label: 'API Keys', icon: KeyRound },
 ];
 
 const operationNavigation: NavItem[] = [
-  { id: 'usage', label: '用量分析', icon: BarChart3, phase: 5 },
-  { id: 'billing', label: '计费与账单', icon: CircleDollarSign, phase: 7 },
-  { id: 'alerts', label: '告警中心', icon: Bell, phase: 7 },
-  { id: 'audit', label: '审计日志', icon: ClipboardList, phase: 1 },
+  { id: 'usage', label: '用量分析', icon: BarChart3 },
+  { id: 'billing', label: '计费与账单', icon: CircleDollarSign },
+  { id: 'alerts', label: '告警中心', icon: Bell },
+  { id: 'audit', label: '审计日志', icon: ClipboardList },
 ];
 
-const pageMeta: Record<
-  DashboardPage,
-  {
-    title: string;
-    eyebrow: string;
-    description: string;
-    phase: number;
-    icon: LucideIcon;
-    items: string[];
-  }
-> = {
-  backends: {
-    title: '后端服务',
-    eyebrow: '资源目录',
-    description: '登记 llama.cpp、vLLM 与通用 OpenAI-compatible 服务，统一查看健康与压力。',
-    phase: 2,
-    icon: Server,
-    items: ['安全连接测试', '自动发现物理模型', '健康状态与熔断记录'],
-  },
-  models: {
-    title: '模型与路由',
-    eyebrow: '流量控制',
-    description: '把物理模型编排为稳定的逻辑模型，并通过声明式规则解释每一次路由选择。',
-    phase: 2,
-    icon: Route,
-    items: ['逻辑模型映射', '能力矩阵与证据', '路由规则试算'],
-  },
-  keys: {
-    title: 'API Keys',
-    eyebrow: '访问控制',
-    description: '创建可撤销凭据，为每个调用方配置模型权限、优先级和使用限额。',
-    phase: 3,
-    icon: KeyRound,
-    items: ['Owner 显式按需查看', '模型与端点 ACL', '0–10 优先级和额度'],
-  },
-  usage: {
-    title: '用量分析',
-    eyebrow: '可观测性',
-    description: '按 Key、逻辑模型与物理后端查看 Token、TTFT 和生成速度。',
-    phase: 5,
-    icon: BarChart3,
-    items: ['输入与输出 Token', '多时间窗口聚合', '精确值与估算值标记'],
-  },
-  billing: {
-    title: '计费与账单',
-    eyebrow: '成本治理',
-    description: '设置版本化输入输出价格，监控额度并生成可追溯的内部账单。',
-    phase: 7,
-    icon: CircleDollarSign,
-    items: ['按模型独立定价', '不可变费率快照', 'Web / CSV 账单'],
-  },
-  alerts: {
-    title: '告警中心',
-    eyebrow: '事件响应',
-    description: '集中查看后端故障、恢复和额度事件，并管理邮件投递状态。',
-    phase: 7,
-    icon: Bell,
-    items: ['事件聚合与去重', '持续时间和冷却', 'SMTP 投递记录'],
-  },
-  audit: {
-    title: '审计日志',
-    eyebrow: '安全审计',
-    description: '追踪管理员配置变更和敏感操作，默认不记录 Prompt、响应或完整凭据。',
-    phase: 1,
-    icon: ClipboardList,
-    items: ['追加式事件记录', '敏感字段脱敏', '按操作者和资源筛选'],
-  },
-  settings: {
-    title: '系统设置',
-    eyebrow: '控制平面',
-    description: '管理监听器、安全边界、数据保留和运行参数。',
-    phase: 1,
-    icon: Settings,
-    items: ['监听端口与代理信任', '会话与安全策略', '备份和数据保留'],
-  },
+const pageMeta: Record<DashboardPage, { title: string; icon: LucideIcon }> = {
+  backends: { title: '后端服务', icon: Server },
+  models: { title: '模型与路由', icon: Route },
+  keys: { title: 'API Keys', icon: KeyRound },
+  usage: { title: '用量分析', icon: BarChart3 },
+  billing: { title: '计费与账单', icon: CircleDollarSign },
+  alerts: { title: '告警中心', icon: Bell },
+  audit: { title: '审计日志', icon: ClipboardList },
+  settings: { title: '系统设置', icon: Settings },
 };
-
 function currentPageFromLocation(): PageId {
   if (typeof window === 'undefined') return 'overview';
   return resolvePage(window.location.hash);
@@ -259,12 +188,10 @@ function Sidebar({
   activePage,
   open,
   onClose,
-  health,
 }: {
   activePage: PageId;
   open: boolean;
   onClose: () => void;
-  health: HealthState;
 }) {
   return (
     <>
@@ -287,30 +214,11 @@ function Sidebar({
             </span>
             <span>
               <strong>TokenManager</strong>
-              <small>Inference control plane</small>
             </span>
           </a>
           <button className="icon-button sidebar__close" onClick={onClose} aria-label="关闭导航">
             <X size={20} />
           </button>
-        </div>
-
-        <div className="environment-card">
-          <div className="environment-card__icon">
-            <Command size={18} />
-          </div>
-          <div>
-            <span>推理网关</span>
-            <small>
-              <StatusDot state={health} />
-              {health === 'checking'
-                ? '正在探测'
-                : health === 'reachable'
-                  ? '服务可达'
-                  : '尚未连接'}
-            </small>
-          </div>
-          <ChevronRight size={16} aria-hidden="true" />
         </div>
 
         <div className="sidebar__scroll">
@@ -339,13 +247,6 @@ function Sidebar({
             <span>系统设置</span>
             <span className="nav-link__phase">规划</span>
           </a>
-          <div className="release-card">
-            <div className="release-card__topline">
-              <span>TokenManager</span>
-              <strong>单实例</strong>
-            </div>
-            <small>模型接入 · 路由 · 计量</small>
-          </div>
         </div>
       </aside>
     </>
@@ -396,6 +297,13 @@ function Header({
           className="health-pill"
           type="button"
           onClick={onRefresh}
+          aria-label={
+            health === 'checking'
+              ? '检查网关状态'
+              : health === 'reachable'
+                ? '网关正常，重新检查'
+                : '网关未连接，重新检查'
+          }
           title={checkedAt ? `上次检查：${checkedAt.toLocaleTimeString('zh-CN')}` : '检查服务状态'}
         >
           <StatusDot state={health} />
@@ -430,7 +338,6 @@ function AuthBrand() {
       </span>
       <span>
         <strong>TokenManager</strong>
-        <small>Inference control plane</small>
       </span>
     </div>
   );
@@ -449,9 +356,6 @@ function AuthFrame({ children }: { children: ReactNode }) {
       <main id="main-content" className="auth-shell__main">
         {children}
       </main>
-      <footer className="auth-shell__footer">
-        管理会话与推理 API Key 相互隔离 · 不在 localStorage 保存密码或令牌
-      </footer>
     </div>
   );
 }
@@ -529,30 +433,16 @@ function SetupPage({
           <span className="auth-copy__icon">
             <UserRoundCog size={29} aria-hidden="true" />
           </span>
-          <span className="eyebrow">首次安全初始化</span>
           <h1 id="setup-title">创建系统唯一的初始 Owner</h1>
           <p>
             TokenManager 不提供默认账户。输入部署时生成的一次性 setup
             token，成功后初始化入口会永久关闭。
           </p>
-          <ul className="security-list">
-            <li>
-              <Check size={16} aria-hidden="true" /> 密码使用 Argon2id 摘要保存
-            </li>
-            <li>
-              <Check size={16} aria-hidden="true" /> 管理会话使用 HttpOnly Cookie
-            </li>
-            <li>
-              <Check size={16} aria-hidden="true" /> 不记录密码或 setup token
-            </li>
-          </ul>
         </section>
 
         <section className="panel auth-card" aria-label="Owner 初始化表单">
           <div className="auth-card__heading">
-            <span className="eyebrow">Owner 账户</span>
-            <h2>建立管理边界</h2>
-            <p>所有字段仅提交给当前地址下的 TokenManager 管理 API。</p>
+            <h2>管理员账户</h2>
           </div>
           {error && <FormAlert message={error} />}
           <form className="auth-form" onSubmit={(event) => void submit(event)} noValidate>
@@ -685,24 +575,11 @@ function LoginPage({
           <span className="auth-copy__icon">
             <LogIn size={29} aria-hidden="true" />
           </span>
-          <span className="eyebrow">管理控制台</span>
           <h1 id="login-title">登录 TokenManager</h1>
-          <p>使用 Owner 管理员账户进入控制平面。推理 API Key 不能用于此处登录。</p>
-          <div className="auth-boundary">
-            <ShieldCheck size={20} aria-hidden="true" />
-            <span>
-              <strong>独立管理鉴权</strong>
-              <small>会话凭据不会提供给推理端点</small>
-            </span>
-          </div>
+          <p>使用管理员账户登录，不支持推理 API Key。</p>
         </section>
 
         <section className="panel auth-card" aria-label="管理员登录表单">
-          <div className="auth-card__heading">
-            <span className="eyebrow">安全会话</span>
-            <h2>管理员登录</h2>
-            <p>登录状态由安全 Cookie 维护，本页面不会持久化密码。</p>
-          </div>
           {notice && (
             <div className="form-notice" role="status">
               <Check size={17} aria-hidden="true" />
@@ -761,7 +638,6 @@ function StartupPage({ error, onRetry }: { error?: string; onRetry: () => void }
             <span className="startup-card__icon startup-card__icon--error">
               <AlertTriangle size={25} aria-hidden="true" />
             </span>
-            <span className="eyebrow">启动检查失败</span>
             <h1>无法确认系统状态</h1>
             <p role="alert">{error}</p>
             <button className="button button--primary" type="button" onClick={onRetry}>
@@ -773,9 +649,7 @@ function StartupPage({ error, onRetry }: { error?: string; onRetry: () => void }
             <span className="startup-card__icon">
               <RefreshCw className="spin" size={25} aria-hidden="true" />
             </span>
-            <span className="eyebrow">安全启动检查</span>
             <h1>正在确认初始化与会话状态</h1>
-            <p>正在连接本机 TokenManager 管理服务…</p>
           </div>
         )}
       </section>
@@ -793,44 +667,19 @@ function PlannedPage({ page }: { page: DashboardPage }) {
         <span className="planned-hero__icon">
           <Icon size={28} strokeWidth={1.6} />
         </span>
-        <span className="eyebrow">{meta.eyebrow}</span>
         <h2>{meta.title}</h2>
-        <p>{meta.description}</p>
-        <span className="stage-badge stage-badge--accent">规划 · 阶段 {meta.phase}</span>
+        <p>规划中，暂未开放。</p>
       </section>
-      <section className="panel planned-capabilities">
-        <div className="panel__heading">
-          <div>
-            <span className="eyebrow">能力范围</span>
-            <h2>此模块将包含</h2>
-          </div>
-        </div>
-        <div className="capability-grid">
-          {meta.items.map((item, index) => (
-            <div key={item}>
-              <span>0{index + 1}</span>
-              <strong>{item}</strong>
-              <small>后续阶段实现并提供验收证据</small>
-            </div>
-          ))}
-        </div>
-        <a className="back-link" href={pageHref('overview')}>
-          返回运行总览
-          <ArrowRight size={16} />
-        </a>
-      </section>
+      <a className="back-link" href={pageHref('overview')}>
+        返回运行总览
+        <ArrowRight size={16} />
+      </a>
     </div>
   );
 }
 
-function PageContent({
-  page,
-  session,
-}: {
-  page: 'overview' | DashboardPage;
-  session: AuthSession;
-}) {
-  if (page === 'overview') return <OverviewPage session={session} />;
+function PageContent({ page }: { page: 'overview' | DashboardPage }) {
+  if (page === 'overview') return <OverviewPage />;
   if (page === 'backends') return <BackendsPage />;
   if (page === 'models') return <ModelsPage />;
   if (page === 'keys') return <APIKeysPage />;
@@ -980,7 +829,6 @@ export default function App() {
         activePage={activePage}
         open={mobileNavOpen}
         onClose={() => setMobileNavOpen(false)}
-        health={health}
       />
       <div className="app-main">
         <Header
@@ -1008,14 +856,8 @@ export default function App() {
               <Check size={17} aria-hidden="true" /> {auth.notice}
             </div>
           )}
-          <PageContent page={activePage} session={auth.session} />
+          <PageContent page={activePage} />
         </main>
-        <footer className="app-footer">
-          <span>TokenManager · Local inference gateway</span>
-          <span>
-            <Database size={14} /> SQLite WAL · 单实例
-          </span>
-        </footer>
       </div>
     </div>
   );

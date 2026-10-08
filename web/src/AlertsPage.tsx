@@ -192,9 +192,7 @@ export default function AlertsPage() {
     <div className="page management-page">
       <section className="management-heading">
         <div>
-          <span className="eyebrow">事件响应</span>
           <h2>告警中心</h2>
-          <p>Incident 始终保存在管理面；邮件失败不会阻塞模型探测或推理。</p>
         </div>
         <button
           className="button button--secondary"
@@ -221,7 +219,6 @@ export default function AlertsPage() {
         <div className="panel management-section">
           <div className="panel__heading">
             <div>
-              <span className="eyebrow">Incident</span>
               <h2>后端健康事件</h2>
             </div>
             <span className="stage-badge">
@@ -262,13 +259,12 @@ export default function AlertsPage() {
                 )}
               </article>
             ))}
-            {incidents.length === 0 && <p className="management-empty">尚无后端故障 incident。</p>}
+            {incidents.length === 0 && <p className="management-empty">暂无后端故障。</p>}
           </div>
         </div>
         <div className="panel management-section">
           <div className="panel__heading">
             <div>
-              <span className="eyebrow">安全邮件通道</span>
               <h2>SMTP 设置</h2>
             </div>
             {settings?.configured && (
@@ -407,7 +403,6 @@ export default function AlertsPage() {
       <section className="panel management-section">
         <div className="panel__heading">
           <div>
-            <span className="eyebrow">Durable outbox</span>
             <h2>邮件投递记录</h2>
           </div>
           <Mail size={18} />

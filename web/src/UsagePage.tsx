@@ -150,7 +150,6 @@ function UsageChart({ report }: { report: UsageReport }) {
     <section className="panel usage-chart-panel" aria-labelledby="usage-chart-title">
       <div className="panel__heading">
         <div>
-          <span className="eyebrow">时间序列</span>
           <h2 id="usage-chart-title">输入与输出 Token</h2>
         </div>
         <div className="usage-legend" aria-label="图例">
@@ -190,13 +189,11 @@ function UsageChart({ report }: { report: UsageReport }) {
 
 function DimensionTable({
   title,
-  eyebrow,
   icon: Icon,
   items,
   requestLabel = '请求',
 }: {
   title: string;
-  eyebrow: string;
   icon: LucideIcon;
   items: UsageDimension[];
   requestLabel?: string;
@@ -205,7 +202,6 @@ function DimensionTable({
     <section className="panel usage-dimension">
       <div className="panel__heading">
         <div>
-          <span className="eyebrow">{eyebrow}</span>
           <h2>
             <Icon size={16} />
             {title}
@@ -272,7 +268,6 @@ function RuntimePressurePanel({
     <section className="panel runtime-pressure" aria-label="实时路由压力">
       <div className="panel__heading">
         <div>
-          <span className="eyebrow">进程内即时快照</span>
           <h2>
             <Gauge size={16} />
             实时路由压力
@@ -438,9 +433,7 @@ export default function UsagePage() {
     <div className="page page--usage">
       <section className="usage-heading">
         <div>
-          <span className="eyebrow">可观测性</span>
           <h2>用量分析</h2>
-          <p>按 Key、逻辑模型与实际后端观察 Token、延迟和生成速度。</p>
         </div>
         <button
           className="button button--secondary"
@@ -553,21 +546,10 @@ export default function UsagePage() {
           </section>
           <UsageChart report={report} />
           <div className="usage-dimensions">
-            <DimensionTable
-              title="API Key 用量"
-              eyebrow="调用方"
-              icon={KeyRound}
-              items={report.by_api_key}
-            />
-            <DimensionTable
-              title="逻辑模型用量"
-              eyebrow="路由入口"
-              icon={Route}
-              items={report.by_logical_model}
-            />
+            <DimensionTable title="API Key 用量" icon={KeyRound} items={report.by_api_key} />
+            <DimensionTable title="逻辑模型用量" icon={Route} items={report.by_logical_model} />
             <DimensionTable
               title="后端推理压力"
-              eyebrow="实际 Attempt"
               icon={Server}
               items={report.by_backend}
               requestLabel="Attempt"

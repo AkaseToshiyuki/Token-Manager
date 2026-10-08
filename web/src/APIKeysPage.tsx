@@ -226,7 +226,6 @@ function KeyEditor({
     <section className="panel key-editor" aria-labelledby="key-editor-title">
       <div className="panel__heading">
         <div>
-          <span className="eyebrow">{editing ? '修改访问策略' : '发放凭据'}</span>
           <h2 id="key-editor-title">{editing ? `编辑 ${editing.name}` : '创建 API Key'}</h2>
         </div>
         <button
@@ -299,7 +298,7 @@ function KeyEditor({
         </fieldset>
         <fieldset className="key-model-field">
           <legend>逻辑模型权限</legend>
-          <p>仅勾选的 LogicalModel 可被该 Key 使用；不勾选表示无模型权限。</p>
+          <p>仅可访问勾选的模型；不勾选则无模型权限。</p>
           {logicalModels.length === 0 && unavailableGrants.length === 0 ? (
             <div className="key-model-field__empty">尚无可授权的逻辑模型，请先建立模型路由池。</div>
           ) : (
@@ -435,7 +434,7 @@ function SecretDialog({
         </div>
         <span className="eyebrow">敏感凭据 · 60 秒后自动关闭</span>
         <h2 id="secret-title">{title}</h2>
-        <p>该凭据由 Owner 显式查看，本页不会写入 localStorage、sessionStorage 或 URL。</p>
+        <p>请勿将完整 Key 分享给无关人员。</p>
         <code className="secret-value">{value}</code>
         <div className="secret-dialog__actions">
           <button className="button button--primary" type="button" onClick={() => void copy()}>
@@ -496,7 +495,6 @@ function RotationDialog({
         <div className="secret-dialog__icon">
           <RotateCw size={24} />
         </div>
-        <span className="eyebrow">凭据轮换</span>
         <h2 id="rotate-title">轮换 {resource.name}</h2>
         <p>新 Key 会立即生效，旧 Key 仅在下方重叠窗口内继续可用。</p>
         {error && (
@@ -636,9 +634,7 @@ export default function APIKeysPage() {
     <div className="page key-page">
       <header className="key-heading">
         <div>
-          <span className="eyebrow">访问控制 · Owner</span>
           <h2>API Keys</h2>
-          <p>为每个调用方分配协议、模型、优先级和限额，并在需要时显式查看当前 Key。</p>
         </div>
         <button
           className="button button--primary"
@@ -715,7 +711,6 @@ export default function APIKeysPage() {
       <section className="panel key-list" aria-labelledby="key-list-title">
         <div className="key-list__heading">
           <div>
-            <span className="eyebrow">凭据目录</span>
             <h2 id="key-list-title">活动 API Keys</h2>
           </div>
           <button
@@ -739,7 +734,7 @@ export default function APIKeysPage() {
               <KeyRound size={23} />
             </span>
             <h3>尚未创建 API Key</h3>
-            <p>创建第一个凭据，为调用方配置独立的访问边界。</p>
+            <p>创建 Key 并分配模型权限后即可调用。</p>
           </div>
         ) : (
           <div className="key-grid">
