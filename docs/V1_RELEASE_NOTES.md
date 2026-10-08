@@ -13,6 +13,10 @@
 
 本轮验收：`umask 077; make check` 通过（全部 Go 测试、静态检查、前端 8 文件 / 23 测试、安装脚本回归）；`go test -race ./internal/inference ./internal/metering ./internal/admin` 通过。Chromium 使用合成数据验证 1440px 桌面与 390px 手机、无横向溢出/脚本异常、刷新失败保留旧值。浏览器截图不代表生产数据；真实模型兼容和压力验收未在本轮执行。
 
+本轮本机试用验收（2026-10-08）：`make build` 通过，安装器备份旧二进制并保留原配置/数据库；启动现有用户服务及管理面代理，观测到 `0.0.0.0:9090` 对外监听、内部管理端 `127.0.0.1:19090`、推理端口 9091/9092。页面返回 200，`/healthz` 返回 `ok`，系统已初始化；匿名总览及 OpenAI 模型列表均返回 401。用户服务当前运行但仍未启用开机自启（沿用原设置）；从本机访问局域网地址成功不代表已验证其他机器的防火墙连通性。
+
+本轮临时证据：`/tmp/tokenmanager-check-20261008.log`、`/tmp/tokenmanager-race-20261008.log`、`/tmp/tokenmanager-build-20261008.log`；截图位于 `/tmp/tokenmanager-review-eDMDlJgR/overview-{desktop,mobile}.png`（临时文件可能被系统清理）。后续仍需对真实上游进行压力、故障恢复和协议兼容验收。
+
 ## 1. 已交付能力
 
 | 原始需求 | V1 交付结果 |
