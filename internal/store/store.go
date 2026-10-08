@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -155,13 +156,48 @@ type migration struct {
 // Migrate validates and atomically applies a versioned migration filesystem.
 // Applied migration contents are checksummed so released migrations cannot be
 // silently edited.
-func Migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
+func Migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) (resultErr error) {
 	available, err := readMigrations(migrationFS)
 	if err != nil {
 		return fmt.Errorf("read migrations: %w", err)
 	}
 
-	tx, err := db.BeginTx(ctx, nil)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection: %w", err)
+	}
+	defer conn.Close()
+	// SQLite table rebuilds require foreign keys disabled before BEGIN. Only
+	// startup migrations use this dedicated connection; normal readers/writers
+	// retain their connection-level enforcement. Validate the rebuilt graph
+	// before commit, and restore pragmas even on cancellation or rollback.
+	rebuild := false
+	for _, item := range available {
+		rebuild = rebuild || strings.Contains(item.contents, "-- tokenmanager: rebuild-tables")
+	}
+	if rebuild {
+		var foreignKeys, legacyAlter int
+		if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
+			return err
+		}
+		if err := conn.QueryRowContext(ctx, "PRAGMA legacy_alter_table").Scan(&legacyAlter); err != nil {
+			return err
+		}
+		defer func() {
+			restoreCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, restoreErr := conn.ExecContext(restoreCtx, fmt.Sprintf("PRAGMA foreign_keys = %d; PRAGMA legacy_alter_table = %d", foreignKeys, legacyAlter))
+			resultErr = errors.Join(resultErr, restoreErr)
+			if restoreErr != nil {
+				// Never return a connection with weakened FK enforcement to the pool.
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			}
+		}()
+		if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON"); err != nil {
+			return err
+		}
+	}
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin migration transaction: %w", err)
 	}
@@ -207,6 +243,21 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			item.version, item.name, item.checksum,
 		); err != nil {
 			return fmt.Errorf("record migration %04d_%s: %w", item.version, item.name, err)
+		}
+	}
+	if rebuild {
+		rows, err := tx.QueryContext(ctx, "PRAGMA foreign_key_check")
+		if err != nil {
+			return fmt.Errorf("validate migrated references: %w", err)
+		}
+		invalid := rows.Next()
+		readErr := rows.Err()
+		rows.Close()
+		if readErr != nil {
+			return fmt.Errorf("validate migrated references: %w", readErr)
+		}
+		if invalid {
+			return errors.New("migrated database contains invalid foreign key references")
 		}
 	}
 	if err := tx.Commit(); err != nil {

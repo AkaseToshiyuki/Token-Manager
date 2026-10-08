@@ -324,6 +324,16 @@ PATCH 必须携带调用方最后读取的 revision。数据库 UPDATE 使用 `W
 
 ## 7. Provider 与模型发现
 
+### 2026-10-08 Server 兼容扩展契约
+
+- 新增 `sglang` provider，支持手工选择及自动识别。探测顺序为 SGLang、vLLM、llama.cpp、通用 OpenAI-compatible，防止通用 `/version` 响应抢先误判。
+- SGLang 指纹读取 `/model_info`，仅在 404/405 时回退 `/get_model_info`；验证 `model_path`、`tokenizer_path`、`is_generation`、`preferred_sampling_params` 的类型，不保存其原始内容。仅凭路径名称或模型名称不得匹配。
+- SGLang 健康优先 `/ready`（200），旧版 404/405 回退 `/health`（200）。新版本 `/health` 可能触发上游内部健康生成，因此优先使用 readiness；健康和模型目录不是模型级生成能力的实测证明。
+- 三类服务使用 `/v1/models` 发现和 `/v1/chat/completions` JSON/SSE 转发；对外 Claude 仍是现有纯文本转换子集，不承诺工具、多模态或所有扩展端点。
+- 规范根地址和带 `/v1` 的 API base 地址均应避免重复拼接 `/v1`，不得放宽固定 origin、重定向和内网地址校验。
+- 扩充 provider 枚举采用增量迁移，不修改历史迁移；重建表仅在启动迁移专用连接中暂时关闭外键并启用 legacy rename，保留索引/触发器/数据，提交前检查全部外键，结束后恢复连接 pragma；失败整体回滚。
+- 官方基线：[SGLang v0.4.9.post6 HTTP server](https://github.com/sgl-project/sglang/blob/v0.4.9.post6/python/sglang/srt/entrypoints/http_server.py)、[SGLang OpenAI API](https://docs.sglang.io/docs/basic_usage/openai_api)、[llama.cpp server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)、[vLLM OpenAI-compatible server](https://docs.vllm.ai/en/latest/serving/openai_compatible_server/)。测试使用冻结字段的合成响应；真实 GPU 服务验收另行标注。
+
 ### 7.1 Provider 接口边界
 
 adapter 不得直接获得任意 `http.Client` 或 base URL。接口语义为：
@@ -349,10 +359,11 @@ ProbeClient 固定 origin、认证、安全 dial、TLS、redirect、timeout 和 
 
 `auto` 按以下顺序检测：
 
-1. vLLM：`GET /version` 返回已验证的 vLLM version JSON，记录 high confidence。
-2. llama.cpp：`GET /props` 返回 contract fixture 验证过的 llama.cpp 属性结构，记录 high confidence。
-3. generic：`GET /v1/models` 满足 7.4 节最小结构，记录 low confidence。
-4. 均不满足时返回 `provider_detection_inconclusive`，不凭模型名称猜测。
+1. SGLang：`GET /model_info`（404/405 回退 `/get_model_info`）符合上述字段契约，记录 high confidence。
+2. vLLM：`GET /version` 返回已验证的 vLLM version JSON，记录 high confidence。
+3. llama.cpp：`GET /props` 返回 contract fixture 验证过的 llama.cpp 属性结构，记录 high confidence。
+4. generic：`GET /v1/models` 满足 7.4 节最小结构，记录 low confidence。
+5. 均不满足时返回 `provider_detection_inconclusive`，不凭模型名称猜测。
 
 adapter contract fixture 必须记录测试目标的精确 release/tag/commit；CI 禁止使用 `latest` 镜像或漂移的主分支作为唯一证据。未知额外 JSON 字段可以忽略，但已冻结必需字段和类型不能静默变化。
 
@@ -362,6 +373,7 @@ adapter contract fixture 必须记录测试目标的精确 release/tag/commit；
 |---|---|---|
 | llama.cpp | `GET /health` | 200，且 bounded JSON 表示 `status=ok` |
 | vLLM | `GET /health` | 任意 2xx；body 可以为空 |
+| SGLang | `GET /ready`，404/405 回退 `/health` | 200；body 可以为空 |
 | generic | `GET /v1/models` | 2xx 且满足最小模型列表结构 |
 
 llama.cpp 的 503 loading、传输/TLS/timeout、5xx 和无效必需结构为 hard failure。401/403 为认证/配置 hard failure。429 表示 `overloaded`，进入 degraded，但不增加 circuit hard-failure streak。

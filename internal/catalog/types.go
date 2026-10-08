@@ -13,6 +13,7 @@ const (
 	ProviderAuto          Provider = "auto"
 	ProviderLlamaCPP      Provider = "llama_cpp"
 	ProviderVLLM          Provider = "vllm"
+	ProviderSGLang        Provider = "sglang"
 	ProviderGenericOpenAI Provider = "generic_openai"
 )
 
@@ -27,17 +28,19 @@ const (
 type ProviderEvidenceSource string
 
 const (
-	EvidenceSourceVersion ProviderEvidenceSource = "version"
-	EvidenceSourceProps   ProviderEvidenceSource = "props"
-	EvidenceSourceModels  ProviderEvidenceSource = "models"
+	EvidenceSourceVersion   ProviderEvidenceSource = "version"
+	EvidenceSourceProps     ProviderEvidenceSource = "props"
+	EvidenceSourceModelInfo ProviderEvidenceSource = "model_info"
+	EvidenceSourceModels    ProviderEvidenceSource = "models"
 )
 
 type ProviderEvidenceCode string
 
 const (
-	EvidenceCodeVLLMVersion   ProviderEvidenceCode = "vllm_version"
-	EvidenceCodeLlamaCPPProps ProviderEvidenceCode = "llama_cpp_props"
-	EvidenceCodeGenericModels ProviderEvidenceCode = "generic_models"
+	EvidenceCodeVLLMVersion     ProviderEvidenceCode = "vllm_version"
+	EvidenceCodeLlamaCPPProps   ProviderEvidenceCode = "llama_cpp_props"
+	EvidenceCodeSGLangModelInfo ProviderEvidenceCode = "sglang_model_info"
+	EvidenceCodeGenericModels   ProviderEvidenceCode = "generic_models"
 )
 
 // ProviderEvidence is a bounded, typed fingerprint result. Summary must be a

@@ -28,6 +28,8 @@ func AdapterFor(kind Kind) (Adapter, bool) {
 	switch kind {
 	case KindVLLM:
 		return NewVLLMAdapter(), true
+	case KindSGLang:
+		return NewSGLangAdapter(), true
 	case KindLlamaCPP:
 		return NewLlamaCPPAdapter(), true
 	case KindGenericOpenAI:

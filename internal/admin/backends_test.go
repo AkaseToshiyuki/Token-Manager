@@ -64,7 +64,7 @@ func TestBackendManagementAPIEndToEndSecurityAndPagination(t *testing.T) {
 		"Origin": "http://tokenmanager.test", "Sec-Fetch-Site": "same-origin",
 	}
 	tested := serve(t, fixture.handler, http.MethodPost, "/api/admin/v1/backends/test", `{
-        "name":"ignored-test-name","base_url":`+quoteJSON(upstream.URL)+`,"provider":"auto",
+        "name":"ignored-test-name","base_url":`+quoteJSON(upstream.URL+"/v1/")+`,"provider":"auto",
         "credential":{"type":"bearer","secret":"`+bearer+`"}
     }`, mutationHeaders, fixture.session, fixture.csrf)
 	if tested.Code != http.StatusOK || strings.Contains(tested.Body.String(), bearer) ||
@@ -76,12 +76,12 @@ func TestBackendManagementAPIEndToEndSecurityAndPagination(t *testing.T) {
 	if listedAfterTest.Code != http.StatusOK || !strings.Contains(listedAfterTest.Body.String(), `"items":[]`) {
 		t.Fatalf("test persisted Backend: %d %s", listedAfterTest.Code, listedAfterTest.Body.String())
 	}
-	if requests.Load() != 3 {
-		t.Fatalf("test requests = %d, want 3", requests.Load())
+	if requests.Load() != 5 {
+		t.Fatalf("test requests = %d, want 5", requests.Load())
 	}
 
 	created := serve(t, fixture.handler, http.MethodPost, "/api/admin/v1/backends", `{
-        "name":"api-vllm","base_url":`+quoteJSON(upstream.URL)+`,"provider":"auto","enabled":true,
+        "name":"api-vllm","base_url":`+quoteJSON(upstream.URL+"/v1")+`,"provider":"auto","enabled":true,
         "credential":{"type":"bearer","secret":"`+bearer+`"}
     }`, mutationHeaders, fixture.session, fixture.csrf)
 	if created.Code != http.StatusCreated || strings.Contains(created.Body.String(), bearer) {

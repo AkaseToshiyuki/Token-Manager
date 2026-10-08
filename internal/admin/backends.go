@@ -13,6 +13,7 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
 	"github.com/AkaseToshiyuki/TokenManager/internal/backendservice"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
 type credentialRequest struct {
@@ -234,6 +235,11 @@ func (handler *handler) testBackend(response http.ResponseWriter, request *http.
 	if !handler.decodeJSON(response, request, &body) {
 		return
 	}
+	baseURL, valid := handler.normalizeBackendURL(response, body.BaseURL)
+	if !valid {
+		return
+	}
+	body.BaseURL = baseURL
 	credential, clearSecret, err := createCredential(body.Credential)
 	defer clearSecret()
 	if err != nil {
@@ -274,6 +280,11 @@ func (handler *handler) createBackend(response http.ResponseWriter, request *htt
 	if !handler.decodeJSON(response, request, &body) {
 		return
 	}
+	baseURL, valid := handler.normalizeBackendURL(response, body.BaseURL)
+	if !valid {
+		return
+	}
+	body.BaseURL = baseURL
 	credential, clearSecret, err := createCredential(body.Credential)
 	defer clearSecret()
 	if err != nil {
@@ -330,7 +341,11 @@ func (handler *handler) patchBackend(response http.ResponseWriter, request *http
 		name = *body.Name
 	}
 	if body.BaseURL != nil {
-		baseURL = *body.BaseURL
+		var valid bool
+		baseURL, valid = handler.normalizeBackendURL(response, *body.BaseURL)
+		if !valid {
+			return
+		}
 	}
 	if body.Provider != nil {
 		provider = *body.Provider
@@ -358,6 +373,15 @@ func (handler *handler) patchBackend(response http.ResponseWriter, request *http
 		return
 	}
 	writeJSON(response, http.StatusOK, resource)
+}
+
+func (handler *handler) normalizeBackendURL(response http.ResponseWriter, raw string) (string, bool) {
+	canonical, err := upstreamhttp.NormalizeServerBaseURL(raw)
+	if err != nil {
+		writeError(response, http.StatusBadRequest, "invalid_backend_url", "请填写 HTTP(S) 服务根地址或 /v1 地址")
+		return "", false
+	}
+	return canonical, true
 }
 
 func (handler *handler) deleteBackend(response http.ResponseWriter, request *http.Request) {

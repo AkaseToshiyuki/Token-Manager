@@ -29,7 +29,7 @@ export interface LoginInput {
   password: string;
 }
 
-export type BackendProvider = 'auto' | 'llama_cpp' | 'vllm' | 'generic_openai';
+export type BackendProvider = 'auto' | 'llama_cpp' | 'vllm' | 'sglang' | 'generic_openai';
 export type BackendCredentialType = 'none' | 'bearer';
 export type BackendHealthState = 'unknown' | 'healthy' | 'degraded' | 'unhealthy' | 'disabled';
 
@@ -626,7 +626,7 @@ function parseBackend(body: unknown): BackendResource {
   ) {
     return invalidBackendResponse();
   }
-  const providers = new Set(['auto', 'llama_cpp', 'vllm', 'generic_openai', '']);
+  const providers = new Set(['auto', 'llama_cpp', 'vllm', 'sglang', 'generic_openai', '']);
   const healthStates = new Set(['unknown', 'healthy', 'degraded', 'unhealthy', 'disabled']);
   const circuits = new Set(['closed', 'open', 'half_open']);
   const nullableNumber = (value: unknown) => value === null || typeof value === 'number';

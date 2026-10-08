@@ -156,6 +156,7 @@ func TestAutoDetectUsesFrozenOrderAndConfidence(t *testing.T) {
 			if detection.Provider != test.want {
 				t.Fatalf("provider = %q, want %q", detection.Provider, test.want)
 			}
+			test.wantCalls = append([]fakeCall{{modelInfoPath, MaxFingerprintBodyBytes}, {legacyModelInfoPath, MaxFingerprintBodyBytes}}, test.wantCalls...)
 			if !reflect.DeepEqual(client.observedCalls(), test.wantCalls) {
 				t.Fatalf("calls = %#v, want %#v", client.observedCalls(), test.wantCalls)
 			}
@@ -185,7 +186,7 @@ func TestAutoDetectStopsOnSanitizedProbeError(t *testing.T) {
 	if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "10.1.2.3") {
 		t.Fatalf("error leaks upstream detail: %q", err)
 	}
-	if len(client.observedCalls()) != 1 {
+	if len(client.observedCalls()) != 3 {
 		t.Fatalf("transport error should stop detection, calls: %#v", client.observedCalls())
 	}
 }
@@ -623,7 +624,7 @@ func TestFingerprintStatusPolicy(t *testing.T) {
 			client := fakeWith(versionPath, status, []byte(`untrusted body`))
 			_, err := AutoDetect(context.Background(), client)
 			assertErrorCode(t, err, want)
-			if len(client.observedCalls()) != 1 {
+			if len(client.observedCalls()) != 3 {
 				t.Fatalf("actionable status must stop detection: %#v", client.observedCalls())
 			}
 		})

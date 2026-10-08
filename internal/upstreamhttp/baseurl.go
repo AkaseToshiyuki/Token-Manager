@@ -27,6 +27,25 @@ func CanonicalizeBaseURL(raw string) (string, error) {
 	return parsed.canonical, nil
 }
 
+// NormalizeServerBaseURL accepts the common OpenAI API base suffix only at
+// the management input boundary. Storage and transports still use origins.
+func NormalizeServerBaseURL(raw string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", newError(CodeInvalidBaseURL)
+	}
+	if (strings.HasSuffix(raw, "/v1/") || strings.HasSuffix(raw, "/v1")) &&
+		(parsed.RawPath != "" || (parsed.Path != "/v1/" && parsed.Path != "/v1")) {
+		return "", newError(CodeInvalidBaseURL)
+	}
+	if strings.HasSuffix(raw, "/v1/") {
+		raw = strings.TrimSuffix(raw, "/v1/")
+	} else if strings.HasSuffix(raw, "/v1") {
+		raw = strings.TrimSuffix(raw, "/v1")
+	}
+	return CanonicalizeBaseURL(raw)
+}
+
 func parseBaseURL(raw string) (baseURL, error) {
 	if raw == "" || raw != strings.TrimSpace(raw) || containsUnsafeURLByte(raw) || strings.Contains(raw, `\`) {
 		return baseURL{}, newError(CodeInvalidBaseURL)

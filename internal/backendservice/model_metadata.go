@@ -24,7 +24,7 @@ type discoveredModelMetadata struct {
 }
 
 func safeModelMetadata(kind provider.Kind, model provider.Model) string {
-	knownProvider := kind == provider.KindLlamaCPP || kind == provider.KindVLLM
+	knownProvider := kind == provider.KindLlamaCPP || kind == provider.KindVLLM || kind == provider.KindSGLang
 	chat := capabilityEvidence{State: "unknown", Source: "not_observed", Confidence: "low"}
 	streaming := chat
 	if knownProvider {

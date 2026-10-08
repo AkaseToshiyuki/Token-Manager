@@ -186,11 +186,11 @@ func TestProbeAutoVLLMProducesVerifiedSnapshot(t *testing.T) {
 		t.Fatalf("models = %+v, want %+v", result.Snapshot.Models, wantModels)
 	}
 	requests, addresses := upstream.snapshot()
-	if len(requests) != 3 || resolver.calls.Load() != 4 {
-		t.Fatalf("requests/resolutions = %d/%d, want 3/4", len(requests), resolver.calls.Load())
+	if len(requests) != 5 || resolver.calls.Load() != 6 {
+		t.Fatalf("requests/resolutions = %d/%d, want 5/6", len(requests), resolver.calls.Load())
 	}
-	paths := []string{requests[0].path, requests[1].path, requests[2].path}
-	if fmt.Sprint(paths) != fmt.Sprint([]string{"/version", "/health", "/v1/models"}) {
+	paths := []string{requests[0].path, requests[1].path, requests[2].path, requests[3].path, requests[4].path}
+	if fmt.Sprint(paths) != fmt.Sprint([]string{"/model_info", "/get_model_info", "/version", "/health", "/v1/models"}) {
 		t.Fatalf("paths = %v", paths)
 	}
 	for _, request := range requests {
@@ -229,8 +229,8 @@ func TestProbeAutoGenericCachesModelsAcrossAllAdapterOperations(t *testing.T) {
 		t.Fatalf("provider/model requests = %s/%d", result.Snapshot.EffectiveProvider, modelRequests.Load())
 	}
 	requests, _ := upstream.snapshot()
-	if len(requests) != 3 {
-		t.Fatalf("network requests = %d, want version, props, and one models", len(requests))
+	if len(requests) != 5 {
+		t.Fatalf("network requests = %d, want model_info, get_model_info, version, props, and one models", len(requests))
 	}
 }
 
