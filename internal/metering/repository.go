@@ -17,9 +17,11 @@ import (
 const (
 	maximumIDBytes        = 128
 	maximumErrorCodeBytes = 64
-	maximumMeteredTokens  = int64(1_000_000_000)
 	maximumLifecycleAge   = 24 * time.Hour
 )
+
+// MaximumMeteredTokens bounds each input/output count at the persistence boundary.
+const MaximumMeteredTokens = int64(1_000_000_000)
 
 var allowedErrorCodes = map[string]struct{}{
 	"client_canceled": {}, "credential_unavailable": {}, "internal_error": {},
@@ -507,8 +509,8 @@ func validErrorCode(status FinalStatus, code string) bool {
 }
 
 func validUsage(usage Usage) bool {
-	if usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.InputTokens > maximumMeteredTokens ||
-		usage.OutputTokens > maximumMeteredTokens {
+	if usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.InputTokens > MaximumMeteredTokens ||
+		usage.OutputTokens > MaximumMeteredTokens {
 		return false
 	}
 	return usage.Source == UsageUpstream && usage.Accuracy == UsageExact ||

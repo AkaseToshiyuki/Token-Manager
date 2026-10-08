@@ -97,7 +97,7 @@ LIMIT 1`, logicalModelID, apiKeyID, acceptedAt, acceptedAt).Scan(
 }
 
 func roundedTokenAmount(tokens, rate int64) (int64, error) {
-	if tokens < 0 || tokens > maximumMeteredTokens || rate < 0 || rate > 1_000_000_000_000 {
+	if tokens < 0 || tokens > MaximumMeteredTokens || rate < 0 || rate > 1_000_000_000_000 {
 		return 0, ErrInvalidInput
 	}
 	product := new(big.Int).Mul(big.NewInt(tokens), big.NewInt(rate))

@@ -10,6 +10,8 @@ import (
 )
 
 func (handler *handler) registerUsageRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/admin/v1/overview", handler.getOverview)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/overview", http.MethodGet, http.MethodGet)
 	mux.HandleFunc("GET /api/admin/v1/usage", handler.getUsage)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/usage", http.MethodGet, http.MethodGet)
 }

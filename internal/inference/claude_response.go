@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
@@ -112,13 +113,15 @@ func forwardClaudeJSON(
 	response.Header().Set("Cache-Control", "no-store")
 	response.WriteHeader(http.StatusOK)
 	first := now()
-	if _, err := response.Write(encoded); err != nil {
-		return responseObservation{Started: true, FirstTokenAt: first}, err
-	}
-	return responseObservation{
-		Started: true, Completed: true, FirstTokenAt: first,
+	observation := responseObservation{
+		Started: true, FirstTokenAt: first,
 		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: true,
-	}, nil
+	}
+	if _, err := response.Write(encoded); err != nil {
+		return observation, err
+	}
+	observation.Completed = true
+	return observation, nil
 }
 
 type claudeStreamState struct {
@@ -240,6 +243,7 @@ func (state *claudeStreamState) consume(raw []byte) error {
 			state.inputObserved = chunk.Usage.PromptTokens != nil
 			state.outputObserved = chunk.Usage.CompletionTokens != nil
 		}
+		state.observeUsage()
 		if err := state.write("message_start", map[string]any{
 			"type": "message_start",
 			"message": map[string]any{
@@ -275,6 +279,7 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		state.inputObserved = state.inputObserved || chunk.Usage.PromptTokens != nil
 		state.outputObserved = state.outputObserved || chunk.Usage.CompletionTokens != nil
 	}
+	state.observeUsage()
 	if len(chunk.Choices) == 0 {
 		return nil
 	}
@@ -298,6 +303,12 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		state.finishReason = choice.FinishReason
 	}
 	return nil
+}
+
+func (state *claudeStreamState) observeUsage() {
+	state.observation.InputTokens = state.inputTokens
+	state.observation.OutputTokens = state.outputTokens
+	state.observation.UsageObserved = state.inputObserved && state.outputObserved
 }
 
 func unsupportedClaudeField(raw json.RawMessage) bool {
@@ -375,6 +386,9 @@ func claudeUsage(usage *openAIClaudeUsage, required bool) (int64, int64, error) 
 	}
 	if usage.CompletionTokens != nil {
 		output = *usage.CompletionTokens
+	}
+	if input > metering.MaximumMeteredTokens || output > metering.MaximumMeteredTokens {
+		return 0, 0, errInvalidUpstreamResponse
 	}
 	return input, output, nil
 }

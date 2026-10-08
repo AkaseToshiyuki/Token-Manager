@@ -1,5 +1,4 @@
 import {
-  Activity,
   AlertTriangle,
   ArrowRight,
   BarChart3,
@@ -8,14 +7,10 @@ import {
   ChevronRight,
   CircleDollarSign,
   ClipboardList,
-  Clock3,
-  CloudCog,
   Command,
-  Cpu,
   Database,
   Gauge,
   KeyRound,
-  Layers3,
   LogIn,
   LogOut,
   Menu,
@@ -24,12 +19,8 @@ import {
   Server,
   Settings,
   ShieldCheck,
-  Sparkles,
-  TerminalSquare,
   UserRoundCog,
-  Waypoints,
   X,
-  Zap,
   type LucideIcon,
 } from 'lucide-react';
 import {
@@ -57,6 +48,7 @@ import ModelsPage from './ModelsPage';
 import UsagePage from './UsagePage';
 import BillingPage from './BillingPage';
 import AlertsPage from './AlertsPage';
+import OverviewPage from './OverviewPage';
 import { pageHref, resolvePage, type PageId } from './navigation';
 
 type NavItem = {
@@ -245,7 +237,7 @@ function NavigationGroup({
     <div className="nav-group">
       <p className="nav-group__label">{title}</p>
       <nav aria-label={title}>
-        {items.map(({ id, label, icon: Icon, phase }) => (
+        {items.map(({ id, label, icon: Icon }) => (
           <a
             className={`nav-link ${activePage === id ? 'nav-link--active' : ''}`}
             href={pageHref(id)}
@@ -255,7 +247,7 @@ function NavigationGroup({
           >
             <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
             <span>{label}</span>
-            {phase !== undefined && <span className="nav-link__phase">P{phase}</span>}
+            {id === 'audit' && <span className="nav-link__phase">规划</span>}
           </a>
         ))}
       </nav>
@@ -308,7 +300,7 @@ function Sidebar({
             <Command size={18} />
           </div>
           <div>
-            <span>本机控制平面</span>
+            <span>推理网关</span>
             <small>
               <StatusDot state={health} />
               {health === 'checking'
@@ -345,17 +337,14 @@ function Sidebar({
           >
             <Settings size={18} strokeWidth={1.8} />
             <span>系统设置</span>
-            <span className="nav-link__phase">P1</span>
+            <span className="nav-link__phase">规划</span>
           </a>
           <div className="release-card">
             <div className="release-card__topline">
-              <span>构建进度</span>
-              <strong>阶段 2 / 8</strong>
+              <span>TokenManager</span>
+              <strong>单实例</strong>
             </div>
-            <div className="release-card__track" aria-label="阶段 2，共 8 个阶段">
-              <span />
-            </div>
-            <small>后端目录与监测已接通</small>
+            <small>模型接入 · 路由 · 计量</small>
           </div>
         </div>
       </aside>
@@ -433,255 +422,6 @@ function Header({
   );
 }
 
-const metrics = [
-  { label: '可用后端', value: '—', suffix: '等待接入', icon: Server, tone: 'green' },
-  { label: '逻辑模型', value: '—', suffix: '等待映射', icon: Layers3, tone: 'blue' },
-  { label: '队列请求', value: '—', suffix: '调度器未启用', icon: Clock3, tone: 'amber' },
-  { label: '今日 Token', value: '—', suffix: '尚无计量数据', icon: Zap, tone: 'violet' },
-] as const;
-
-function MetricGrid() {
-  return (
-    <section className="metric-grid" aria-label="关键指标">
-      {metrics.map(({ label, value, suffix, icon: Icon, tone }) => (
-        <article className="metric-card" key={label}>
-          <div className={`metric-card__icon metric-card__icon--${tone}`}>
-            <Icon size={19} strokeWidth={1.8} aria-hidden="true" />
-          </div>
-          <div className="metric-card__copy">
-            <span>{label}</span>
-            <strong>{value}</strong>
-            <small>{suffix}</small>
-          </div>
-        </article>
-      ))}
-    </section>
-  );
-}
-
-function FlowNode({
-  icon: Icon,
-  title,
-  detail,
-}: {
-  icon: LucideIcon;
-  title: string;
-  detail: string;
-}) {
-  return (
-    <div className="flow-node">
-      <span className="flow-node__icon">
-        <Icon size={20} strokeWidth={1.7} />
-      </span>
-      <span>
-        <strong>{title}</strong>
-        <small>{detail}</small>
-      </span>
-    </div>
-  );
-}
-
-function TrafficFlow() {
-  return (
-    <section className="panel traffic-panel">
-      <div className="panel__heading">
-        <div>
-          <span className="eyebrow">请求路径</span>
-          <h2>一个入口，统一治理多种推理后端</h2>
-        </div>
-        <span className="stage-badge">目标架构 · 规划</span>
-      </div>
-      <div className="traffic-flow" aria-label="客户端经过 TokenManager 连接模型后端">
-        <div className="flow-column">
-          <p>调用方</p>
-          <FlowNode icon={TerminalSquare} title="OpenAI clients" detail="Bearer API Key" />
-          <FlowNode icon={Sparkles} title="Claude clients" detail="x-api-key" />
-        </div>
-        <div className="flow-bridge" aria-hidden="true">
-          <span />
-          <ArrowRight size={18} />
-        </div>
-        <div className="flow-column flow-column--core">
-          <p>控制平面</p>
-          <FlowNode icon={Waypoints} title="TokenManager" detail="鉴权 · 队列 · 路由" />
-          <div className="core-tags">
-            <span>OpenAI :9091</span>
-            <span>Claude :9092</span>
-          </div>
-        </div>
-        <div className="flow-bridge" aria-hidden="true">
-          <span />
-          <ArrowRight size={18} />
-        </div>
-        <div className="flow-column">
-          <p>推理服务</p>
-          <FlowNode icon={Cpu} title="llama.cpp" detail="本机或内网" />
-          <FlowNode icon={CloudCog} title="vLLM" detail="本机或内网" />
-        </div>
-      </div>
-    </section>
-  );
-}
-
-const readinessItems = [
-  { label: '管理控制台', detail: 'React 管理面骨架', state: 'done' },
-  { label: 'Owner 管理员', detail: '账户与安全会话', state: 'done' },
-  { label: '推理后端', detail: '目录、发现与主动健康', state: 'done' },
-  { label: '对外 API', detail: 'OpenAI / Claude', state: 'next' },
-] as const;
-
-function ReadinessPanel() {
-  return (
-    <section className="panel readiness-panel" id="getting-started">
-      <div className="panel__heading">
-        <div>
-          <span className="eyebrow">上线清单</span>
-          <h2>准备开放推理 API</h2>
-        </div>
-        <span className="progress-value">3 / 4</span>
-      </div>
-      <div className="progress-track progress-track--wide" aria-hidden="true">
-        <span />
-      </div>
-      <div className="readiness-list">
-        {readinessItems.map((item, index) => (
-          <div className={`readiness-item readiness-item--${item.state}`} key={item.label}>
-            <span className="readiness-item__marker">
-              {item.state === 'done' ? <Check size={15} /> : index + 1}
-            </span>
-            <span>
-              <strong>{item.label}</strong>
-              <small>{item.detail}</small>
-            </span>
-            <span className="readiness-item__status">
-              {item.state === 'done' ? '已就绪' : item.state === 'next' ? '下一步' : '等待'}
-            </span>
-          </div>
-        ))}
-      </div>
-      <a className="button button--secondary button--full" href={pageHref('backends')}>
-        管理推理后端
-        <ArrowRight size={17} />
-      </a>
-    </section>
-  );
-}
-
-function EmptyEvents() {
-  return (
-    <section className="panel events-panel">
-      <div className="panel__heading">
-        <div>
-          <span className="eyebrow">最近事件</span>
-          <h2>运行动态</h2>
-        </div>
-        <button className="text-button" type="button" disabled>
-          查看全部
-        </button>
-      </div>
-      <div className="empty-state">
-        <span className="empty-state__icon">
-          <Activity size={22} />
-        </span>
-        <strong>等待第一条运行事件</strong>
-        <p>接入推理后端后，健康变化、路由和告警会出现在这里。</p>
-      </div>
-    </section>
-  );
-}
-
-function OverviewPage({ health, session }: { health: HealthState; session: AuthSession }) {
-  return (
-    <div className="page page--overview">
-      <section className="hero">
-        <div className="hero__content">
-          <span className="hero__eyebrow">
-            <span className="hero__eyebrow-mark" />
-            本地优先的模型控制平面
-          </span>
-          <h2>
-            把本地推理服务，
-            <span>变成可治理的模型入口。</span>
-          </h2>
-          <p>
-            统一接管 llama.cpp 与 vLLM，通过一个管理面完成模型发现、智能路由、访问控制和用量追踪。
-          </p>
-          <div className="hero__actions">
-            <a className="button button--light" href={pageHref('backends')}>
-              <Server size={18} />
-              查看后端接入
-            </a>
-            <a className="button button--ghost" href="#getting-started">
-              查看接入清单
-            </a>
-          </div>
-        </div>
-        <div className="hero__status" aria-label="部署状态">
-          <div className="hero__status-topline">
-            <span>CONTROL PLANE</span>
-            <span className={`live-chip live-chip--${health}`}>
-              <StatusDot state={health} />
-              {health === 'reachable' ? 'ONLINE' : health === 'checking' ? 'CHECKING' : 'LOCAL'}
-            </span>
-          </div>
-          <div className="port-display">
-            <span className="port-display__prompt">admin@local</span>
-            <strong>:9090</strong>
-          </div>
-          <div className="hero__status-grid">
-            <div>
-              <span>管理域</span>
-              <strong>127.0.0.1</strong>
-            </div>
-            <div>
-              <span>当前阶段</span>
-              <strong>Backend ready</strong>
-            </div>
-          </div>
-          <div className="signal-lines" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-          </div>
-        </div>
-      </section>
-
-      <div className="notice" role="status">
-        <span className="notice__icon notice__icon--success">
-          <ShieldCheck size={18} />
-        </span>
-        <div>
-          <strong>后端控制平面已就绪</strong>
-          <p>
-            {session.user.display_name || session.user.username}{' '}
-            已通过安全会话登录。现在可以接入并监测本地或内网推理后端。
-          </p>
-        </div>
-        <a href={pageHref('backends')}>
-          管理后端
-          <ArrowRight size={15} />
-        </a>
-      </div>
-
-      <MetricGrid />
-      <TrafficFlow />
-      <div className="bottom-grid">
-        <ReadinessPanel />
-        <EmptyEvents />
-      </div>
-    </div>
-  );
-}
-
 function AuthBrand() {
   return (
     <div className="auth-brand" aria-label="TokenManager">
@@ -704,7 +444,7 @@ function AuthFrame({ children }: { children: ReactNode }) {
       </a>
       <header className="auth-shell__header">
         <AuthBrand />
-        <span>本机管理面 · :9090</span>
+        <span>管理控制台 · {window.location.host}</span>
       </header>
       <main id="main-content" className="auth-shell__main">
         {children}
@@ -1085,14 +825,12 @@ function PlannedPage({ page }: { page: DashboardPage }) {
 
 function PageContent({
   page,
-  health,
   session,
 }: {
   page: 'overview' | DashboardPage;
-  health: HealthState;
   session: AuthSession;
 }) {
-  if (page === 'overview') return <OverviewPage health={health} session={session} />;
+  if (page === 'overview') return <OverviewPage session={session} />;
   if (page === 'backends') return <BackendsPage />;
   if (page === 'models') return <ModelsPage />;
   if (page === 'keys') return <APIKeysPage />;
@@ -1270,7 +1008,7 @@ export default function App() {
               <Check size={17} aria-hidden="true" /> {auth.notice}
             </div>
           )}
-          <PageContent page={activePage} health={health} session={auth.session} />
+          <PageContent page={activePage} session={auth.session} />
         </main>
         <footer className="app-footer">
           <span>TokenManager · Local inference gateway</span>

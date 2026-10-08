@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
@@ -89,15 +90,17 @@ func forwardChatJSON(
 	response.Header().Set("Cache-Control", "no-store")
 	response.WriteHeader(http.StatusOK)
 	first := now()
+	observation := responseObservation{
+		Started: true, FirstTokenAt: first,
+		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: usageObserved,
+	}
 	if _, err := response.Write(document); err != nil {
 		clear(document)
-		return responseObservation{Started: true, FirstTokenAt: first}, err
+		return observation, err
 	}
 	clear(document)
-	return responseObservation{
-		Started: true, Completed: true, FirstTokenAt: first,
-		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: usageObserved,
-	}, nil
+	observation.Completed = true
+	return observation, nil
 }
 
 func forwardChatSSE(
@@ -295,6 +298,9 @@ func responseUsageTokens(raw json.RawMessage) (int64, int64, bool, error) {
 	}
 	if usage.CompletionTokens != nil {
 		outputTokens = *usage.CompletionTokens
+	}
+	if inputTokens > metering.MaximumMeteredTokens || outputTokens > metering.MaximumMeteredTokens {
+		return 0, 0, false, errInvalidUpstreamResponse
 	}
 	if usage.PromptTokens == nil || usage.CompletionTokens == nil {
 		return inputTokens, outputTokens, false, nil

@@ -462,6 +462,45 @@ export class AdminApiError extends Error {
 
 type Fetcher = typeof fetch;
 
+export interface OverviewReport {
+  generated_at: number;
+  from: number;
+  to: number;
+  backends: number;
+  healthy_backends: number;
+  logical_models: number;
+  active_keys: number;
+  unresolved_incidents: number;
+  usage: UsageMetrics;
+}
+
+export async function getOverview(signal?: AbortSignal): Promise<OverviewReport> {
+  const body = await request('/api/admin/v1/overview', {
+    method: 'GET',
+    cache: 'no-store',
+    signal,
+  });
+  if (
+    !isRecord(body) ||
+    [
+      'generated_at',
+      'from',
+      'to',
+      'backends',
+      'healthy_backends',
+      'logical_models',
+      'active_keys',
+      'unresolved_incidents',
+    ].some((field) => !nonnegativeInteger(body[field]))
+  ) {
+    return invalidUsageResponse();
+  }
+  const report = body as unknown as OverviewReport;
+  if (report.from >= report.to || report.healthy_backends > report.backends)
+    return invalidUsageResponse();
+  return { ...report, usage: parseUsageMetrics(body.usage) };
+}
+
 async function parseBody(response: Response): Promise<unknown> {
   if (response.status === 204) return undefined;
 
@@ -1409,9 +1448,16 @@ export async function getUsageReport(
   return parseUsageReport(body);
 }
 
-export async function getRuntimePressure(fetcher?: Fetcher): Promise<RuntimePressure> {
+export async function getRuntimePressure(
+  fetcher?: Fetcher,
+  signal?: AbortSignal,
+): Promise<RuntimePressure> {
   return parseRuntimePressure(
-    await request('/api/admin/v1/runtime/pressure', { method: 'GET', cache: 'no-store' }, fetcher),
+    await request(
+      '/api/admin/v1/runtime/pressure',
+      { method: 'GET', cache: 'no-store', signal },
+      fetcher,
+    ),
   );
 }
 
