@@ -259,6 +259,8 @@ func (a *App) buildListeners() error {
 			Handler:           handler,
 			Logger:            a.logger.With("component", "http_server", "listener", definition.name),
 			ReadHeaderTimeout: a.config.Server.ReadHeaderTimeout,
+			ReadTimeout:       a.config.Server.ReadTimeout,
+			WriteIdleTimeout:  a.config.Server.WriteIdleTimeout,
 			IdleTimeout:       a.config.Server.IdleTimeout,
 			MaxHeaderBytes:    a.config.Server.MaxHeaderBytes,
 		})

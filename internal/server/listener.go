@@ -20,6 +20,8 @@ type Options struct {
 	Handler           http.Handler
 	Logger            *slog.Logger
 	ReadHeaderTimeout time.Duration
+	ReadTimeout       time.Duration
+	WriteIdleTimeout  time.Duration
 	IdleTimeout       time.Duration
 	MaxHeaderBytes    int
 }
@@ -51,6 +53,18 @@ func New(options Options) (*Listener, error) {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
+	if options.ReadTimeout == 0 {
+		options.ReadTimeout = 30 * time.Second
+	}
+	if options.WriteIdleTimeout == 0 {
+		options.WriteIdleTimeout = 30 * time.Second
+	}
+	if options.ReadTimeout < 0 || options.WriteIdleTimeout < 0 {
+		return nil, errors.New("HTTP read and write idle timeouts must be positive")
+	}
+	if options.ReadHeaderTimeout > options.ReadTimeout {
+		options.ReadHeaderTimeout = options.ReadTimeout
+	}
 
 	return &Listener{
 		name:    options.Name,
@@ -58,8 +72,9 @@ func New(options Options) (*Listener, error) {
 		done:    make(chan error, 1),
 		server: &http.Server{
 			Addr:              options.Address,
-			Handler:           options.Handler,
+			Handler:           writeDeadlineHandler(options.Handler, options.WriteIdleTimeout),
 			ReadHeaderTimeout: options.ReadHeaderTimeout,
+			ReadTimeout:       options.ReadTimeout,
 			IdleTimeout:       options.IdleTimeout,
 			MaxHeaderBytes:    options.MaxHeaderBytes,
 			ErrorLog:          slog.NewLogLogger(options.Logger.Handler(), slog.LevelError),

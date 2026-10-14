@@ -22,6 +22,8 @@
 
 ## 2. 构建与安装
 
+三个 HTTP 监听器统一限制请求头和完整请求读取；`server.read_timeout` 默认 30 秒，包含请求头和请求体。响应使用 `server.write_idle_timeout`（默认 30 秒）在每次写入/flush 前刷新写空闲截止时间，持续有活动的 SSE 不受固定总写超时影响。推理响应的写截止时间同时不能超出单次推理总期限，取消时立即中断阻塞写入。以上配置必须为正数，支持 `TOKENMANAGER_READ_TIMEOUT` 与 `TOKENMANAGER_WRITE_IDLE_TIMEOUT` 覆盖。
+
 需要 Go、Node.js/npm 和 Linux 常用工具。安装脚本默认先执行 `make build`，然后复制已嵌入 Web 管理面的单一二进制。
 
 交互安装：

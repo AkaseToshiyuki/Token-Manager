@@ -25,6 +25,9 @@ func TestLoadDefaults(t *testing.T) {
 	if got, want := cfg.Server.ShutdownTimeout, 15*time.Second; got != want {
 		t.Fatalf("shutdown timeout = %v, want %v", got, want)
 	}
+	if cfg.Server.ReadTimeout != 30*time.Second || cfg.Server.WriteIdleTimeout != 30*time.Second {
+		t.Fatalf("unsafe omitted deadline defaults: %+v", cfg.Server)
+	}
 	if got, want := cfg.Security.SessionAbsoluteTTL, 12*time.Hour; got != want {
 		t.Fatalf("session absolute TTL = %v, want %v", got, want)
 	}
@@ -36,6 +39,30 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.Security.MasterKeyPath != "" {
 		t.Fatalf("default master key path = %q, want database-relative path", cfg.Security.MasterKeyPath)
+	}
+}
+
+func TestHTTPDeadlineOverridesAndValidation(t *testing.T) {
+	cfg, err := load("", func(name string) (string, bool) {
+		values := map[string]string{"TOKENMANAGER_READ_TIMEOUT": "45s", "TOKENMANAGER_WRITE_IDLE_TIMEOUT": "12s"}
+		value, ok := values[name]
+		return value, ok
+	})
+	if err != nil || cfg.Server.ReadTimeout != 45*time.Second || cfg.Server.WriteIdleTimeout != 12*time.Second {
+		t.Fatalf("deadline overrides: %+v, %v", cfg.Server, err)
+	}
+	for _, field := range []string{"read_timeout", "write_idle_timeout"} {
+		for _, value := range []time.Duration{0, -time.Second} {
+			cfg := Default()
+			if field == "read_timeout" {
+				cfg.Server.ReadTimeout = value
+			} else {
+				cfg.Server.WriteIdleTimeout = value
+			}
+			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), field) {
+				t.Fatalf("%s=%v: %v", field, value, err)
+			}
+		}
 	}
 }
 

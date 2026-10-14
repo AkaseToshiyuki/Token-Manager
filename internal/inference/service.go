@@ -17,6 +17,7 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/quota"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
+	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
@@ -135,6 +136,8 @@ func (service *Service) proxyInference(
 ) {
 	ctx, cancel := context.WithTimeout(request.Context(), maximumInferenceDuration)
 	defer cancel()
+	stopWriteCancellation := server.InterruptResponseOnCancel(response, ctx)
+	defer stopWriteCancellation()
 	dispatch, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
 	if err != nil {
 		service.writeCatalogError(response, request, err, writeError)
@@ -202,6 +205,7 @@ func (service *Service) proxyInference(
 		dispatch = refreshed
 		candidates = schedulerCandidates(dispatch)
 	}
+	defer lease.Release()
 	upstreamBody, err := buildBody(target.UpstreamModelID)
 	if err != nil {
 		lease.Release()
