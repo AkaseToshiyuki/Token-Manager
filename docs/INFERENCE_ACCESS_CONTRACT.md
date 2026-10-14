@@ -117,6 +117,8 @@ API Key 资源包含：
 
 创建 Key 时同时创建首个 credential。轮换在同一事务中创建新 credential，并把现有 credential 的 `valid_until` 设置为 `now + overlap_seconds`；overlap 范围 0–86400 秒。每个 Key 同时最多两个未过期 credential，重复轮换必须先使更旧 credential 失效。查看始终返回最新的未撤销 credential；Key 已撤销时必须拒绝查看，不恢复废弃凭据。
 
+Web 轮换表单要求显式填写重叠秒数，空白不得解释为 0；显式 0 仍表示立即使旧凭据失效。
+
 修改 name、priority、scope、grant、expiry 或限额需要 revision CAS。撤销 Key 在同一事务中将资源标为 revoked、使全部 credential 失效并使 revision 加 1。没有正向鉴权缓存的首个实现必须保证撤销事务提交后的新请求立即失败；未来若加入缓存，必须在提交前定义并测试跨请求失效上限。
 
 优先级、权限和限额在请求通过鉴权并入队时形成不可变快照；之后的管理修改只影响新请求，不抢占或改变已经开始的请求。

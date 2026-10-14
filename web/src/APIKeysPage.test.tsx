@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import APIKeysPage from './APIKeysPage';
@@ -80,6 +80,35 @@ describe('API Key management page', () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     document.cookie = 'tm_admin_csrf=; Max-Age=0; Path=/';
+  });
+
+  it('requires an explicit overlap value and still accepts zero', async () => {
+    const overlaps: number[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestURL(input);
+        if (url.endsWith('/rotate')) {
+          overlaps.push(JSON.parse(String(init?.body)).overlap_seconds);
+          return response({ resource: resource({ revision: 2 }), api_key: rotatedRaw });
+        }
+        if (url === '/api/admin/v1/api-keys') return response({ items: [resource()] });
+        if (url === '/api/admin/v1/logical-models') return response({ items: [] });
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    render(<APIKeysPage />);
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Team Agent' });
+    await user.click(screen.getByRole('button', { name: '轮换 Team Agent' }));
+    await user.clear(screen.getByLabelText('旧 Key 重叠秒数'));
+    await user.click(screen.getByRole('button', { name: '轮换并显示新 Key' }));
+    expect(screen.getByRole('alert').textContent).toContain('重叠时间必须');
+    expect(overlaps).toHaveLength(0);
+    await user.type(screen.getByLabelText('旧 Key 重叠秒数'), '0');
+    await user.click(screen.getByRole('button', { name: '轮换并显示新 Key' }));
+    await waitFor(() => expect(overlaps).toEqual([0]));
+    expect(await screen.findByText(rotatedRaw)).toBeTruthy();
   });
 
   it('reveals only after an explicit CSRF-protected action and clears the DOM on close', async () => {

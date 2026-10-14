@@ -61,6 +61,47 @@ describe('billing management page', () => {
     vi.restoreAllMocks();
   });
 
+  it('rejects blank default and one-sided model rates while preserving explicit zero', async () => {
+    const posted: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = urlOf(input);
+        if (url === '/api/admin/v1/logical-models') return response({ items: [model] });
+        if (url === '/api/admin/v1/pricing-plans' && init?.method === 'POST') {
+          posted.push(JSON.parse(String(init.body)));
+          return response(
+            { error: { code: 'test_capture', message: 'Synthetic validation capture' } },
+            400,
+          );
+        }
+        return response({ items: [] });
+      }),
+    );
+    render(<BillingPage />);
+    const user = userEvent.setup();
+    await screen.findByText('尚未创建价格方案。');
+    await user.click(screen.getByRole('button', { name: '新建方案' }));
+    await user.type(screen.getByLabelText('方案名称'), 'Synthetic plan');
+    const defaultInput = screen.getByLabelText('默认输入费率（microunits / 百万 Token）');
+    await user.clear(defaultInput);
+    await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
+    expect(screen.getByRole('alert').textContent).toContain('整数费率必须有效');
+    expect(posted).toHaveLength(0);
+    await user.type(defaultInput, '0');
+    await user.type(screen.getByLabelText('chat/default 输入覆盖费率'), '7');
+    await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
+    expect(screen.getByRole('alert').textContent).toContain('覆盖费率必须同时填写');
+    expect(posted).toHaveLength(0);
+    await user.type(screen.getByLabelText('chat/default 输出覆盖费率'), '0');
+    await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({
+      default_input_rate: 0,
+      model_rates: [{ logical_model_id: model.id, input_rate: 7, output_rate: 0 }],
+    });
+  });
+
   it('creates an immutable pricing plan, binds a key, and generates a CSV invoice', async () => {
     let plans: unknown[] = [];
     let assignments: unknown[] = [];

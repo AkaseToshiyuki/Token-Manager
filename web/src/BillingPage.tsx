@@ -22,6 +22,7 @@ import {
 type RateDraft = { input: string; output: string };
 
 function integerRate(value: string): number | null {
+  if (!value.trim()) return null;
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 1_000_000_000_000 ? parsed : null;
 }
@@ -98,7 +99,7 @@ function PricingEditor({
     const modelRates: PricingVersionInput['model_rates'] = [];
     for (const model of models) {
       const draft = rates[model.id] ?? { input: '', output: '' };
-      if (!draft.input && !draft.output) continue;
+      if (!draft.input.trim() && !draft.output.trim()) continue;
       const input = integerRate(draft.input);
       const output = integerRate(draft.output);
       if (input === null || output === null) {

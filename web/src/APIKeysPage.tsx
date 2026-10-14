@@ -465,7 +465,7 @@ function RotationDialog({
   const [error, setError] = useState('');
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const parsed = Number(seconds);
+    const parsed = seconds.trim() ? Number(seconds) : Number.NaN;
     if (!Number.isInteger(parsed) || parsed < 0 || parsed > 86_400) {
       setError('重叠时间必须是 0–86400 秒。');
       return;
