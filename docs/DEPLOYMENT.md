@@ -24,6 +24,8 @@
 
 三个 HTTP 监听器统一限制请求头和完整请求读取；`server.read_timeout` 默认 30 秒，包含请求头和请求体。响应使用 `server.write_idle_timeout`（默认 30 秒）在每次写入/flush 前刷新写空闲截止时间，持续有活动的 SSE 不受固定总写超时影响。推理响应的写截止时间同时不能超出单次推理总期限，取消时立即中断阻塞写入。以上配置必须为正数，支持 `TOKENMANAGER_READ_TIMEOUT` 与 `TOKENMANAGER_WRITE_IDLE_TIMEOUT` 覆盖。
 
+响应包装器在 handler 收尾后为 HTTP 最终缓冲区/chunk flush 刷新空闲期限；已经写失败的连接不续期。推理总期限结束且尚未开始响应时，最多另给 1 秒发送既有结构化错误；该窗口不能恢复生成或延长已开始的流。
+
 需要 Go、Node.js/npm 和 Linux 常用工具。安装脚本默认先执行 `make build`，然后复制已嵌入 Web 管理面的单一二进制。
 
 交互安装：

@@ -52,6 +52,7 @@ type Service struct {
 	meter           Meter
 	quota           *quota.Limiter
 	onMeteringError func(error)
+	requestTimeout  time.Duration
 }
 
 type upstreamBodyBuilder func(string) ([]byte, error)
@@ -82,6 +83,7 @@ func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options)
 		catalog: modelCatalog, broker: broker, additional: additional,
 		resolver: options.Resolver, dial: options.DialContext, now: time.Now,
 		meter: options.Meter, quota: limiter, onMeteringError: options.OnMeteringError,
+		requestTimeout: maximumInferenceDuration,
 	}, nil
 }
 
@@ -134,10 +136,22 @@ func (service *Service) proxyInference(
 	forward upstreamResponseForwarder,
 	writeError protocolErrorWriter,
 ) {
-	ctx, cancel := context.WithTimeout(request.Context(), maximumInferenceDuration)
+	ctx, cancel := context.WithTimeout(request.Context(), service.requestTimeout)
 	defer cancel()
 	stopWriteCancellation := server.InterruptResponseOnCancel(response, ctx)
 	defer stopWriteCancellation()
+	protocolError := writeError
+	writeError = func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+		// A timed-out operation must stop, but an untouched healthy client
+		// still needs the established JSON error contract. Stop the operation
+		// callback before installing a separate, short error-write budget.
+		stopWriteCancellation()
+		if r.Context().Err() != nil {
+			return
+		}
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
+		protocolError(w, r, status, code, message)
+	}
 	dispatch, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
 	if err != nil {
 		service.writeCatalogError(response, request, err, writeError)

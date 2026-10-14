@@ -20,6 +20,13 @@ func writeDeadlineHandler(next http.Handler, idle time.Duration) http.Handler {
 		_ = writer.SetWriteDeadline(time.Time{})
 		stop := InterruptResponseOnCancel(writer, request.Context())
 		defer stop()
+		defer func() {
+			// net/http flushes small buffered responses and the final chunk
+			// after ServeHTTP returns, potentially after metering has drained.
+			if !writer.failed {
+				_ = writer.refresh()
+			}
+		}()
 		next.ServeHTTP(writer, request)
 	})
 }
@@ -30,6 +37,7 @@ type deadlineWriter struct {
 	idle       time.Duration
 	mu         sync.Mutex
 	limit      time.Time
+	failed     bool // Handler-owned; cancellation callbacks only change limit.
 }
 
 func (writer *deadlineWriter) Unwrap() http.ResponseWriter { return writer.ResponseWriter }
@@ -57,25 +65,33 @@ func (writer *deadlineWriter) refresh() error {
 }
 
 func (writer *deadlineWriter) WriteHeader(status int) {
-	if writer.refresh() == nil {
-		writer.ResponseWriter.WriteHeader(status)
+	if err := writer.refresh(); err != nil {
+		writer.failed = true
+		return
 	}
+	writer.ResponseWriter.WriteHeader(status)
 }
 
 func (writer *deadlineWriter) Write(data []byte) (int, error) {
 	if err := writer.refresh(); err != nil {
+		writer.failed = true
 		return 0, err
 	}
-	return writer.ResponseWriter.Write(data)
+	n, err := writer.ResponseWriter.Write(data)
+	writer.failed = writer.failed || err != nil
+	return n, err
 }
 
 func (writer *deadlineWriter) Flush() { _ = writer.FlushError() }
 
 func (writer *deadlineWriter) FlushError() error {
 	if err := writer.refresh(); err != nil {
+		writer.failed = true
 		return err
 	}
-	return writer.controller.Flush()
+	err := writer.controller.Flush()
+	writer.failed = writer.failed || err != nil
+	return err
 }
 
 // InterruptResponseOnCancel binds writes to a narrower operation context. The
@@ -91,9 +107,12 @@ func InterruptResponseOnCancel(response http.ResponseWriter, ctx context.Context
 		_ = controller.SetWriteDeadline(time.Now())
 		close(done)
 	})
+	var cleanup sync.Once
 	return func() {
-		if !stop() {
-			<-done
-		}
+		cleanup.Do(func() {
+			if !stop() {
+				<-done
+			}
+		})
 	}
 }
