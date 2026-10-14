@@ -69,7 +69,9 @@ sudo journalctl -u tokenmanager -f
 sudo systemctl restart tokenmanager
 ```
 
-切换到 systemd 前必须停止手工实例，避免端口或 SQLite 单实例锁冲突。
+切换到 systemd 前必须停止手工实例，避免端口或应用单实例锁冲突。SQLite WAL 本身不是进程互斥机制；服务启动在打开 SQLite 前对数据库文件取得非阻塞独占 advisory lock，持有至 handler 收尾及数据库关闭完成。相同数据库（包括 symlink/hardlink 别名）不能以不同端口启动第二个 TokenManager 服务。Linux/macOS 支持此锁；其他平台的文件数据库服务启动失败关闭。`:memory:` 仅用于开发/测试，不提供文件互斥。
+
+锁只协调遵守该协议的 TokenManager 服务，不阻止本机 Owner 密码恢复 CLI 或 SQLite 备份工具，不是数据库加密/访问控制，也不能防止复制数据库后启动多个实例重复占用同一 GPU 后端；部署者仍须确保 Backend 容量只由一个调度实例管理。服务运行中不得替换、删除或重命名数据库文件，升级应先停止服务并备份。
 
 ## 4. 首次登录
 

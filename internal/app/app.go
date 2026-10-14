@@ -36,11 +36,14 @@ import (
 const readinessTimeout = time.Second
 const handlerFinalizationTimeout = 3 * time.Second
 
+var ErrServingInstanceActive = errors.New("another TokenManager service owns this database")
+
 // App owns the database and all enabled HTTP listeners.
 type App struct {
 	config            config.Config
 	logger            *slog.Logger
 	store             *store.Store
+	servingLock       *os.File
 	auth              *auth.Service
 	catalog           *catalog.Repository
 	apiKeys           *apikey.Repository
@@ -75,6 +78,16 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if logger == nil {
 		logger = slog.Default()
 	}
+	servingLock, err := acquireServingLock(cfg.Database.Path)
+	if err != nil {
+		return nil, err
+	}
+	keepLock := false
+	defer func() {
+		if !keepLock && servingLock != nil {
+			_ = servingLock.Close()
+		}
+	}()
 	database, err := store.Open(ctx, cfg.Database.Path)
 	if err != nil {
 		return nil, err
@@ -200,6 +213,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		config:            cfg,
 		logger:            logger,
 		store:             database,
+		servingLock:       servingLock,
 		auth:              authService,
 		catalog:           catalogRepository,
 		apiKeys:           apiKeyRepository,
@@ -217,6 +231,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if err := application.buildListeners(); err != nil {
 		return nil, errors.Join(err, database.Close())
 	}
+	keepLock = true
 	return application, nil
 }
 
@@ -562,7 +577,12 @@ func (a *App) drainAndCloseStore() error {
 func (a *App) Ready() bool { return a.ready.Load() }
 
 func (a *App) closeStore() error {
-	a.closeOnce.Do(func() { a.closeErr = a.store.Close() })
+	a.closeOnce.Do(func() {
+		a.closeErr = a.store.Close()
+		if a.servingLock != nil {
+			a.closeErr = errors.Join(a.closeErr, a.servingLock.Close())
+		}
+	})
 	return a.closeErr
 }
 
