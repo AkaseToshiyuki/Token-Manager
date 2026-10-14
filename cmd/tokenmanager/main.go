@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/app"
@@ -29,10 +31,46 @@ func run(ctx context.Context, arguments []string, getenv func(string) string, st
 }
 
 func runWithInput(ctx context.Context, arguments []string, getenv func(string) string, stdin io.Reader, stderr io.Writer) int {
+	if len(arguments) >= 2 && arguments[0] == "config" && arguments[1] == "admin-proxy-url" {
+		return runAdminProxyURL(arguments[2:], getenv, os.Stdout, stderr)
+	}
 	if len(arguments) >= 2 && arguments[0] == "admin" && arguments[1] == "reset-owner-password" {
 		return runOwnerRecovery(ctx, arguments[2:], getenv, stdin, stderr)
 	}
 	return runServer(ctx, arguments, getenv, stderr)
+}
+
+func runAdminProxyURL(arguments []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("tokenmanager config admin-proxy-url", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	path := flags.String("config", getenv("TOKENMANAGER_CONFIG"), "path to YAML configuration")
+	if err := flags.Parse(arguments); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "tokenmanager: unexpected positional arguments")
+		return 2
+	}
+	cfg, err := config.Load(*path)
+	if err != nil {
+		bootstrapLogger(stderr).Error("configuration failed", "error", err)
+		return 1
+	}
+	if !cfg.Listeners.Admin.Enabled {
+		fmt.Fprintln(stderr, "tokenmanager: development proxy requires enabled admin listener")
+		return 1
+	}
+	host, port, err := net.SplitHostPort(cfg.Listeners.Admin.Address)
+	number, portErr := strconv.Atoi(port)
+	if err != nil || portErr != nil || number == 0 {
+		fmt.Fprintln(stderr, "tokenmanager: development proxy requires a fixed admin port")
+		return 1
+	}
+	fmt.Fprintln(stdout, "http://"+net.JoinHostPort(host, port))
+	return 0
 }
 
 func runServer(ctx context.Context, arguments []string, getenv func(string) string, stderr io.Writer) int {

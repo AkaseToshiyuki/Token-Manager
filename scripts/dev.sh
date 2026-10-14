@@ -82,7 +82,20 @@ start_frontend() {
     echo "前端依赖尚未安装；请先运行 make deps" >&2
     exit 1
   fi
+  prepare_frontend_proxy
   exec npm --prefix web run dev -- --host "${TOKENMANAGER_WEB_HOST:-127.0.0.1}"
+}
+
+prepare_frontend_proxy() {
+  if [[ -z "${TOKENMANAGER_DEV_ADMIN_URL:-}" ]]; then
+    require_command go
+    if [[ ! -f "$config_path" ]]; then
+      echo "配置文件不存在: $config_path" >&2
+      exit 1
+    fi
+    TOKENMANAGER_DEV_ADMIN_URL="$(go run ./cmd/tokenmanager config admin-proxy-url --config "$config_path")"
+  fi
+  export TOKENMANAGER_DEV_ADMIN_URL
 }
 
 case "$mode" in
@@ -114,6 +127,8 @@ fi
 
 backend_pid=""
 frontend_pid=""
+
+prepare_frontend_proxy
 
 cleanup() {
   local status=$?

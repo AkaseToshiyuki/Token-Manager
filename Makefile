@@ -12,6 +12,9 @@ BIN_DIR := bin
 BINARY := $(BIN_DIR)/tokenmanager
 GO_PACKAGES := ./cmd/... ./internal/... ./migrations
 
+# Scoped serialization: deps must finish before consumers under make -j ci.
+.NOTPARALLEL: ci
+
 .PHONY: help deps dev fmt fmt-check lint test test-go test-web test-install test-race \
 	go-check web-install web-check web-build web-embed build check ci clean
 
@@ -51,6 +54,7 @@ test-web: ## 运行前端单元测试
 
 test-install: ## 运行安装与服务脚本回归测试
 	./scripts/install_test.sh
+	./scripts/dev_test.sh
 
 test-race: ## 使用 Go race detector 运行测试
 	$(GO) test -race $(GO_PACKAGES)

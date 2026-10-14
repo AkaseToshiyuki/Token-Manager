@@ -124,6 +124,10 @@ if [[ -z "$binary_source" ]]; then
   binary_source="$repo_root/bin/tokenmanager"
 fi
 if [[ "$skip_build" == false ]]; then
+  if [[ ! -d "$repo_root/web/node_modules" ]]; then
+    echo "前端依赖尚未安装；请以普通用户运行 make deps && make build，再使用 --skip-build 安装可信二进制。" >&2
+    exit 1
+  fi
   if ! command -v make >/dev/null 2>&1; then
     echo "缺少必需命令: make" >&2
     exit 1

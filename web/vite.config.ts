@@ -40,6 +40,19 @@ const localHostGuard: Plugin = {
   },
 };
 
+const adminProxyURL = process.env.TOKENMANAGER_DEV_ADMIN_URL || 'http://127.0.0.1:9090';
+const parsedProxyURL = new URL(adminProxyURL);
+if (
+  parsedProxyURL.protocol !== 'http:' ||
+  parsedProxyURL.username ||
+  parsedProxyURL.password ||
+  parsedProxyURL.search ||
+  parsedProxyURL.hash ||
+  parsedProxyURL.pathname !== '/'
+) {
+  throw new Error('TOKENMANAGER_DEV_ADMIN_URL must be an HTTP origin without credentials or paths');
+}
+
 export default defineConfig({
   plugins: [localHostGuard, react()],
   build: {
@@ -52,9 +65,9 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     proxy: {
-      '/healthz': 'http://127.0.0.1:9090',
-      '/readyz': 'http://127.0.0.1:9090',
-      '/api': 'http://127.0.0.1:9090',
+      '/healthz': adminProxyURL,
+      '/readyz': adminProxyURL,
+      '/api': adminProxyURL,
     },
   },
   preview: { cors: false },

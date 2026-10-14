@@ -21,6 +21,8 @@ make deps
 
 该命令按照 `go.sum` 和 `web/package-lock.json` 下载锁定依赖。前端安装使用 `npm ci`，不会修改 lockfile。
 
+`make -j ci` 的顶层阶段按 deps → check → test-race → build 顺序执行，避免 npm ci 删除依赖时检查/构建已经开始；阶段内部可并行。请勿在同一工作树同时另开 npm ci 与检查/构建。
+
 ## 本地开发
 
 同时启动 Go 服务和 Vite 开发服务器：
@@ -30,6 +32,8 @@ make dev
 ```
 
 开发脚本默认使用 `configs/tokenmanager.example.yaml`。Go 管理监听器位于 `127.0.0.1:9090`，Vite 使用其输出中显示的开发地址。OpenAI 和 Claude 监听器的默认端口分别是 9091 和 9092。
+
+开发脚本根据同一 YAML 与环境覆盖，通过只读 `tokenmanager config admin-proxy-url` 解析管理地址，把结果传给 Vite 的 `TOKENMANAGER_DEV_ADMIN_URL`；非默认端口无需再改前端。该命令只输出管理 HTTP origin，不启动监听器、不创建数据库或密钥。管理面必须启用且端口非 0。单独执行 `npm --prefix web run dev` 时可显式设置该 URL，否则默认 `http://127.0.0.1:9090`；`--frontend-only` 同样解析所选配置，也可用显式 URL 连接已运行后端。
 
 也可以只启动其中一侧：
 

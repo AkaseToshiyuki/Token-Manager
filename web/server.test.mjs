@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { request as httpRequest } from 'node:http';
+import { createServer as createHTTPServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -28,6 +28,14 @@ test('development source is available to same-origin clients without cross-origi
     configFile,
     logLevel: 'silent',
     optimizeDeps: { noDiscovery: true, include: [], entries: [] },
+    plugins: [
+      {
+        name: 'disable-test-optimizer',
+        configResolved(config) {
+          config.optimizeDeps.include = [];
+        },
+      },
+    ],
     server: { host: '127.0.0.1', port: 0, hmr: false },
   });
   try {
@@ -49,6 +57,47 @@ test('development source is available to same-origin clients without cross-origi
     assert.equal(rebound, 403, 'unknown Host must not serve same-origin rebinding requests');
   } finally {
     await server.close();
+  }
+});
+
+test('development proxy uses the configured nondefault admin origin', async () => {
+  const backend = createHTTPServer((request, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ path: request.url, synthetic: true }));
+  });
+  await new Promise((resolve) => backend.listen(0, '127.0.0.1', resolve));
+  const original = process.env.TOKENMANAGER_DEV_ADMIN_URL;
+  process.env.TOKENMANAGER_DEV_ADMIN_URL = `http://127.0.0.1:${backend.address().port}`;
+  let server;
+  try {
+    server = await createServer({
+      root,
+      configFile,
+      logLevel: 'silent',
+      optimizeDeps: { noDiscovery: true, entries: [] },
+      plugins: [
+        {
+          name: 'disable-test-optimizer',
+          configResolved(config) {
+            config.optimizeDeps.include = [];
+          },
+        },
+      ],
+      server: { host: '127.0.0.1', port: 0, hmr: false },
+    });
+    await server.listen();
+    const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+    for (const path of ['/healthz', '/readyz', '/api/admin/v1/setup/status']) {
+      const response = await fetch(origin + path);
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { path, synthetic: true });
+    }
+  } finally {
+    if (server) await server.close();
+    backend.closeAllConnections();
+    await new Promise((resolve) => backend.close(resolve));
+    if (original === undefined) delete process.env.TOKENMANAGER_DEV_ADMIN_URL;
+    else process.env.TOKENMANAGER_DEV_ADMIN_URL = original;
   }
 });
 

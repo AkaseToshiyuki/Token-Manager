@@ -26,18 +26,20 @@
 
 响应包装器在 handler 收尾后为 HTTP 最终缓冲区/chunk flush 刷新空闲期限；已经写失败的连接不续期。推理总期限结束且尚未开始响应时，最多另给 1 秒发送既有结构化错误；该窗口不能恢复生成或延长已开始的流。
 
-需要 Go、Node.js/npm 和 Linux 常用工具。安装脚本默认先执行 `make build`，然后复制已嵌入 Web 管理面的单一二进制。
+源码构建需要 Go、Node.js/npm 和 Linux 常用工具。先以普通用户执行 `make deps && make build`，再用 `sudo ./scripts/install.sh --skip-build` 安装已嵌入 Web 管理面的单一二进制。首次安装若未准备 node_modules，脚本明确拒绝构建并给出此操作指引；不要以 root 安装 npm 依赖。
 
 交互安装：
 
 ```bash
-sudo ./scripts/install.sh
+make deps && make build
+sudo ./scripts/install.sh --skip-build
 ```
 
 非交互、systemd 自动启动：
 
 ```bash
 sudo ./scripts/install.sh \
+  --skip-build \
   --non-interactive \
   --install-dir /opt/tokenmanager \
   --admin-port 9090 \
@@ -49,7 +51,7 @@ sudo ./scripts/install.sh \
 手工启动模式：
 
 ```bash
-sudo ./scripts/install.sh --non-interactive --systemd no
+sudo ./scripts/install.sh --skip-build --non-interactive --systemd no
 sudo /opt/tokenmanager/bin/tokenmanager-start
 sudo /opt/tokenmanager/bin/tokenmanager-status
 sudo /opt/tokenmanager/bin/tokenmanager-stop
