@@ -33,10 +33,14 @@ import {
   AdminApiError,
   type AuthSession,
   adminErrorMessage,
+  adminSessionGeneration,
+  endAdminSession,
   getAdminSession,
   getSetupStatus,
   loginAdmin,
   logoutAdmin,
+  onAdminSessionEnd,
+  readCookie,
   setupAdmin,
 } from './adminApi';
 import BackendsPage from './BackendsPage';
@@ -698,6 +702,48 @@ export default function App() {
   const bootstrapAttempt = useRef(0);
   const { health, checkedAt, check } = useGatewayHealth(auth.status === 'authenticated');
 
+  useEffect(
+    () =>
+      onAdminSessionEnd((reason) => {
+        bootstrapAttempt.current += 1;
+        setMobileNavOpen(false);
+        setDashboardError('');
+        setLogoutPending(false);
+        setAuth({
+          status: 'anonymous',
+          notice:
+            reason === 'csrf_missing'
+              ? '安全令牌缺失，请重新登录；原会话尚未撤销。'
+              : reason === 'logout'
+                ? '你已安全退出管理控制台。'
+                : '管理会话已结束，请重新登录。',
+        });
+        replacePage('login');
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    if (auth.status !== 'authenticated') return;
+    const checkSession = () => {
+      void getAdminSession().catch(() => {});
+    };
+    const checkCookies = () => {
+      if (!readCookie('tm_admin_csrf')) checkSession();
+    };
+    const onVisible = () => {
+      if (!document.hidden) checkSession();
+    };
+    const interval = window.setInterval(checkCookies, 30_000);
+    window.addEventListener('focus', checkSession);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', checkSession);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [auth.status]);
+
   const bootstrap = useCallback(async () => {
     const attempt = bootstrapAttempt.current + 1;
     bootstrapAttempt.current = attempt;
@@ -802,21 +848,23 @@ export default function App() {
     page === 'setup' || page === 'login' ? 'overview' : page;
 
   const logout = async () => {
+    const generation = adminSessionGeneration();
     setDashboardError('');
     setLogoutPending(true);
     try {
       await logoutAdmin();
-      setAuth({ status: 'anonymous', notice: '你已安全退出管理控制台。' });
-      replacePage('login');
     } catch (cause) {
+      if (adminSessionGeneration() !== generation) return;
       if (cause instanceof AdminApiError && cause.status === 401) {
         setAuth({ status: 'anonymous', notice: '管理会话已结束，请重新登录。' });
         replacePage('login');
+      } else if (cause instanceof AdminApiError && cause.code === 'missing_csrf') {
+        endAdminSession('csrf_missing', generation);
       } else {
         setDashboardError(adminErrorMessage(cause));
       }
     } finally {
-      setLogoutPending(false);
+      if (adminSessionGeneration() === generation) setLogoutPending(false);
     }
   };
 

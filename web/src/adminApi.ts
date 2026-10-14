@@ -532,11 +532,33 @@ function apiError(response: Response, body: unknown): AdminApiError {
   return new AdminApiError(code, message, response.status);
 }
 
+type SessionEndReason = 'expired' | 'logout' | 'csrf_missing';
+let sessionGeneration = 0;
+const sessionListeners = new Set<(reason: SessionEndReason) => void>();
+
+export function adminSessionGeneration(): number {
+  return sessionGeneration;
+}
+
+export function onAdminSessionEnd(listener: (reason: SessionEndReason) => void): () => void {
+  sessionListeners.add(listener);
+  return () => {
+    sessionListeners.delete(listener);
+  };
+}
+
+export function endAdminSession(reason: SessionEndReason, expected = sessionGeneration): void {
+  if (expected !== sessionGeneration) return;
+  sessionGeneration += 1;
+  for (const listener of sessionListeners) listener(reason);
+}
+
 async function request(
   path: string,
   init: RequestInit,
   fetcher: Fetcher = fetch,
 ): Promise<unknown> {
+  const generation = sessionGeneration;
   let response: Response;
   try {
     response = await fetcher(path, {
@@ -557,7 +579,20 @@ async function request(
   }
 
   const body = await parseBody(response);
-  if (!response.ok) throw apiError(response, body);
+  if (generation !== sessionGeneration) {
+    throw new AdminApiError('session_changed', '管理会话已改变，旧请求结果已丢弃。', 0);
+  }
+  if (!response.ok) {
+    if (
+      response.status === 401 &&
+      !path.endsWith('/auth/login') &&
+      !path.endsWith('/setup/admin') &&
+      !path.endsWith('/setup/status')
+    ) {
+      endAdminSession('expired', generation);
+    }
+    throw apiError(response, body);
+  }
   return body;
 }
 
@@ -1140,7 +1175,8 @@ function parseDelivery(body: unknown): NotificationDelivery {
 function mutationHeaders(): HeadersInit {
   const csrfToken = readCookie('tm_admin_csrf');
   if (!csrfToken) {
-    throw new AdminApiError('missing_csrf', '管理会话安全令牌缺失，请刷新页面后重试。', 0);
+    endAdminSession('csrf_missing');
+    throw new AdminApiError('missing_csrf', '安全令牌缺失，请重新登录；原会话尚未撤销。', 0);
   }
   return { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken };
 }
@@ -1164,7 +1200,9 @@ export async function setupAdmin(input: SetupAdminInput, fetcher?: Fetcher): Pro
     },
     fetcher,
   );
-  return parseSession(body);
+  const session = parseSession(body);
+  sessionGeneration += 1;
+  return session;
 }
 
 export async function loginAdmin(input: LoginInput, fetcher?: Fetcher): Promise<AuthSession> {
@@ -1177,7 +1215,9 @@ export async function loginAdmin(input: LoginInput, fetcher?: Fetcher): Promise<
     },
     fetcher,
   );
-  return parseSession(body);
+  const session = parseSession(body);
+  sessionGeneration += 1;
+  return session;
 }
 
 export async function getAdminSession(fetcher?: Fetcher): Promise<AuthSession> {
@@ -1199,9 +1239,19 @@ export function readCookie(name: string, cookieSource?: string): string | null {
 }
 
 export async function logoutAdmin(fetcher?: Fetcher): Promise<void> {
-  const csrfToken = readCookie('tm_admin_csrf');
+  const generation = sessionGeneration;
+  let csrfToken = readCookie('tm_admin_csrf');
   if (!csrfToken) {
-    throw new AdminApiError('missing_csrf', '管理会话安全令牌缺失，请刷新页面后重试。', 0);
+    try {
+      await getAdminSession(fetcher);
+    } catch (cause) {
+      if (cause instanceof AdminApiError && cause.status === 401) return;
+      throw cause;
+    }
+    csrfToken = readCookie('tm_admin_csrf');
+    if (!csrfToken) {
+      throw new AdminApiError('missing_csrf', '安全令牌缺失，请重新登录；原会话尚未撤销。', 0);
+    }
   }
 
   await request(
@@ -1212,6 +1262,7 @@ export async function logoutAdmin(fetcher?: Fetcher): Promise<void> {
     },
     fetcher,
   );
+  endAdminSession('logout', generation);
 }
 
 export async function listBackends(fetcher?: Fetcher): Promise<BackendResource[]> {
