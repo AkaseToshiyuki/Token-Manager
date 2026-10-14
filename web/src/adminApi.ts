@@ -191,8 +191,8 @@ export interface APIKeyResource {
   status: 'active';
   scopes: APIKeyScope[];
   model_grants: string[];
-  expires_at: number | null;
-  limits: APIKeyLimits;
+  expires_at: number | string | null;
+  limits: { [K in keyof APIKeyLimits]: number | string | null };
   revision: number;
   created_at: number;
   updated_at: number;
@@ -828,8 +828,13 @@ function invalidAPIKeyResponse(): never {
 
 function parseAPIKey(body: unknown): APIKeyResource {
   if (!isRecord(body) || !isRecord(body.limits)) return invalidAPIKeyResponse();
-  const nullableSafeInteger = (value: unknown) =>
-    value === null || (typeof value === 'number' && Number.isSafeInteger(value));
+  const nullableExactInteger = (value: unknown) =>
+    value === null ||
+    (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) ||
+    (typeof value === 'string' &&
+      /^[1-9][0-9]{0,18}$/.test(value) &&
+      BigInt(value) > BigInt(Number.MAX_SAFE_INTEGER) &&
+      BigInt(value) <= 9_223_372_036_854_775_807n);
   const scopes = body.scopes;
   const grants = body.model_grants;
   if (
@@ -845,12 +850,12 @@ function parseAPIKey(body: unknown): APIKeyResource {
     scopes.some((scope) => scope !== 'openai' && scope !== 'claude') ||
     !Array.isArray(grants) ||
     grants.some((grant) => typeof grant !== 'string') ||
-    !nullableSafeInteger(body.expires_at) ||
-    !nullableSafeInteger(body.limits.max_concurrency) ||
-    !nullableSafeInteger(body.limits.requests_per_minute) ||
-    !nullableSafeInteger(body.limits.tokens_per_minute) ||
-    !nullableSafeInteger(body.limits.daily_token_limit) ||
-    !nullableSafeInteger(body.limits.monthly_token_limit) ||
+    !nullableExactInteger(body.expires_at) ||
+    !nullableExactInteger(body.limits.max_concurrency) ||
+    !nullableExactInteger(body.limits.requests_per_minute) ||
+    !nullableExactInteger(body.limits.tokens_per_minute) ||
+    !nullableExactInteger(body.limits.daily_token_limit) ||
+    !nullableExactInteger(body.limits.monthly_token_limit) ||
     !Number.isSafeInteger(body.revision) ||
     !Number.isSafeInteger(body.created_at) ||
     !Number.isSafeInteger(body.updated_at)

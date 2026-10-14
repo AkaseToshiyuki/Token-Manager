@@ -73,8 +73,9 @@ function integerOrNull(value: string): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : Number.NaN;
 }
 
-function dateTimeInput(value: number | null): string {
+function dateTimeInput(value: number | string | null): string {
   if (value === null) return '';
+  if (typeof value === 'string' || value > 253_402_300_799_999) return String(value);
   const date = new Date(value);
   const offset = date.getTimezoneOffset() * 60_000;
   return new Date(value - offset).toISOString().slice(0, 16);
@@ -109,12 +110,13 @@ function inputFromForm(form: KeyFormState): { input?: APIKeyInput; error?: strin
   if (scopes.length === 0) return { error: '至少选择一个 API 格式。' };
   const limitValues = limitFields.map(([field]) => integerOrNull(form[field]));
   if (limitValues.some((value) => Number.isNaN(value))) {
-    return { error: '限额必须留空或输入正整数。' };
+    return { error: '限额必须留空或输入 1–9007199254740991 的整数；历史超大值需先修正。' };
   }
   let expiresAt: number | null = null;
   if (form.expiresAt) {
     expiresAt = new Date(form.expiresAt).getTime();
-    if (!Number.isSafeInteger(expiresAt)) return { error: '过期时间无效。' };
+    if (!Number.isSafeInteger(expiresAt) || expiresAt < 0 || expiresAt > 253_402_300_799_999)
+      return { error: '过期时间无效；历史超范围日期需先修正。' };
   }
   const limits: APIKeyLimits = {
     max_concurrency: limitValues[0],
@@ -135,8 +137,10 @@ function inputFromForm(form: KeyFormState): { input?: APIKeyInput; error?: strin
   };
 }
 
-function formatDate(value: number | null): string {
+function formatDate(value: number | string | null): string {
   if (value === null) return '永不过期';
+  if (typeof value === 'string' || value > 253_402_300_799_999)
+    return `超出日期范围（${value} ms）`;
   return new Intl.DateTimeFormat('zh-CN', {
     year: 'numeric',
     month: '2-digit',

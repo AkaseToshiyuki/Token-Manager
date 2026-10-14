@@ -61,7 +61,7 @@ func TestAPIKeyManagementAPIAllowsExplicitOwnerReveal(t *testing.T) {
 		t.Fatal(err)
 	}
 	if created.Resource.ID == "" || created.Resource.Revision != 1 || created.Resource.Priority != 3 ||
-		created.Resource.Limits.MaxConcurrency == nil || *created.Resource.Limits.MaxConcurrency != 4 ||
+		created.Resource.Limits.MaxConcurrency != float64(4) ||
 		!strings.HasPrefix(created.APIKey, "tm_live_") {
 		t.Fatalf("created API Key resource = %+v", created.Resource)
 	}

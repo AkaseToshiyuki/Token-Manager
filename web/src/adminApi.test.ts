@@ -81,3 +81,37 @@ it('does not pretend an active session lacking CSRF was revoked', async () => {
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(fetcher.mock.calls[0][0]).toBe('/api/admin/v1/auth/session');
 });
+
+it('reads legacy int64 limits exactly and rejects rounded JSON numbers', async () => {
+  const key = {
+    id: 'legacy',
+    name: 'Legacy',
+    prefix: 'tm_live_test…',
+    priority: 3,
+    status: 'active',
+    scopes: ['openai'],
+    model_grants: [],
+    expires_at: null,
+    limits: {
+      max_concurrency: 1,
+      requests_per_minute: null,
+      tokens_per_minute: null,
+      daily_token_limit: Number.MAX_SAFE_INTEGER,
+      monthly_token_limit: '9223372036854775807',
+    },
+    revision: 1,
+    created_at: 1,
+    updated_at: 1,
+  };
+  const [parsed] = await listAPIKeys(async () => response({ items: [key] }));
+  expect(parsed.limits.monthly_token_limit).toBe('9223372036854775807');
+  await expect(
+    listAPIKeys(async () =>
+      response({
+        items: [
+          { ...key, limits: { ...key.limits, monthly_token_limit: Number.MAX_SAFE_INTEGER + 1 } },
+        ],
+      }),
+    ),
+  ).rejects.toBeTruthy();
+});

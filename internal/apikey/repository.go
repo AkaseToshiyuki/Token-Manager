@@ -817,6 +817,9 @@ func normalizeInput(input CreateInput) (CreateInput, error) {
 	if input.Priority < 0 || input.Priority > 10 {
 		return CreateInput{}, fmt.Errorf("%w: priority must be between 0 and 10", ErrInvalidInput)
 	}
+	if input.ExpiresAt != nil && (*input.ExpiresAt < 0 || *input.ExpiresAt > MaximumExpiryMillis) {
+		return CreateInput{}, fmt.Errorf("%w: API Key expiry is outside the supported date range", ErrInvalidInput)
+	}
 	if err := validateLimits(input.Limits); err != nil {
 		return CreateInput{}, err
 	}
@@ -852,8 +855,8 @@ func validateLimits(limits Limits) error {
 		limits.MaxConcurrency, limits.RequestsPerMinute, limits.TokensPerMinute,
 		limits.DailyTokenLimit, limits.MonthlyTokenLimit,
 	} {
-		if value != nil && *value <= 0 {
-			return fmt.Errorf("%w: API Key limits must be positive", ErrInvalidInput)
+		if value != nil && (*value <= 0 || *value > MaximumManagementInteger) {
+			return fmt.Errorf("%w: API Key limits must be positive safe integers", ErrInvalidInput)
 		}
 	}
 	return nil
