@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import APIKeyGroups from './APIKeyGroups';
 import {
   AdminApiError,
@@ -384,19 +384,21 @@ function KeyEditor({
   );
 }
 
-function SecretDialog({
+export function SecretDialog({
   title,
   value,
+  expiresAt,
   onClose,
 }: {
   title: string;
   value: string;
+  expiresAt: number;
   onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    const timeout = window.setTimeout(onClose, 60_000);
+    const timeout = window.setTimeout(onClose, Math.max(0, expiresAt - Date.now()));
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
@@ -405,7 +407,7 @@ function SecretDialog({
       window.clearTimeout(timeout);
       window.removeEventListener('keydown', closeOnEscape);
     };
-  }, [onClose]);
+  }, [expiresAt, onClose]);
 
   const copy = async () => {
     try {
@@ -462,20 +464,24 @@ function RotationDialog({
 }) {
   const [seconds, setSeconds] = useState('300');
   const [pending, setPending] = useState(false);
+  const pendingSubmission = useRef(false);
   const [error, setError] = useState('');
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (pendingSubmission.current) return;
     const parsed = seconds.trim() ? Number(seconds) : Number.NaN;
     if (!Number.isInteger(parsed) || parsed < 0 || parsed > 86_400) {
       setError('重叠时间必须是 0–86400 秒。');
       return;
     }
+    pendingSubmission.current = true;
     setPending(true);
     try {
       await onRotate(parsed);
     } catch (cause) {
       setError(adminErrorMessage(cause));
     } finally {
+      pendingSubmission.current = false;
       setPending(false);
     }
   };
@@ -486,6 +492,7 @@ function RotationDialog({
         type="button"
         onClick={onCancel}
         aria-label="取消轮换"
+        disabled={pending}
       />
       <section
         className="panel secret-dialog__card"
@@ -546,20 +553,39 @@ export default function APIKeysPage() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<APIKeyResource | null>(null);
   const [busyID, setBusyID] = useState('');
-  const [secret, setSecret] = useState<{ title: string; value: string } | null>(null);
+  const [secret, setSecret] = useState<{ title: string; value: string; expiresAt: number } | null>(
+    null,
+  );
   const [rotationTarget, setRotationTarget] = useState<APIKeyResource | null>(null);
+  const [rotationPending, setRotationPending] = useState(false);
+  const active = useRef(true);
+  const loadAttempt = useRef(0);
+  const rotationAttempt = useRef(0);
+  const rotationInFlight = useRef(false);
+  const closeSecret = useCallback(() => setSecret(null), []);
+
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      loadAttempt.current += 1;
+      rotationAttempt.current += 1;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    const attempt = ++loadAttempt.current;
     setLoading(true);
     setError('');
     try {
       const [keys, models] = await Promise.all([listAPIKeys(), listLogicalModels()]);
+      if (!active.current || attempt !== loadAttempt.current) return;
       setItems(keys);
       setLogicalModels(models);
     } catch (cause) {
-      setError(adminErrorMessage(cause));
+      if (active.current && attempt === loadAttempt.current) setError(adminErrorMessage(cause));
     } finally {
-      setLoading(false);
+      if (active.current && attempt === loadAttempt.current) setLoading(false);
     }
   }, []);
 
@@ -570,10 +596,14 @@ export default function APIKeysPage() {
   const highPriority = items.filter((item) => item.priority <= 3).length;
 
   const replace = (resource: APIKeyResource) => {
+    loadAttempt.current += 1;
+    setLoading(false);
     setItems((current) => {
       const exists = current.some((item) => item.id === resource.id);
       const next = exists
-        ? current.map((item) => (item.id === resource.id ? resource : item))
+        ? current.map((item) =>
+            item.id === resource.id && item.revision <= resource.revision ? resource : item,
+          )
         : [...current, resource];
       return next.sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'));
     });
@@ -594,9 +624,14 @@ export default function APIKeysPage() {
     setError('');
     try {
       const issued = await revealAPIKey(resource.id);
+      if (!active.current) return;
       replace(issued.resource);
       setNotice('');
-      setSecret({ title: `${resource.name} 的 API Key`, value: issued.api_key });
+      setSecret({
+        title: `${resource.name} 的 API Key`,
+        value: issued.api_key,
+        expiresAt: Date.now() + 60_000,
+      });
     } catch (cause) {
       setError(adminErrorMessage(cause));
     } finally {
@@ -605,13 +640,37 @@ export default function APIKeysPage() {
   };
 
   const rotate = async (seconds: number) => {
-    if (!rotationTarget) return;
+    if (!rotationTarget || rotationInFlight.current) return;
     const target = rotationTarget;
-    const issued = await rotateAPIKey(target.id, target.revision, seconds);
-    replace(issued.resource);
-    setNotice('');
-    setRotationTarget(null);
-    setSecret({ title: `${target.name} 的新 API Key`, value: issued.api_key });
+    const attempt = ++rotationAttempt.current;
+    rotationInFlight.current = true;
+    setRotationPending(true);
+    try {
+      const issued = await rotateAPIKey(target.id, target.revision, seconds);
+      if (!active.current || attempt !== rotationAttempt.current) return;
+      replace(issued.resource);
+      setNotice('');
+      setRotationTarget(null);
+      setSecret({
+        title: `${target.name} 的新 API Key`,
+        value: issued.api_key,
+        expiresAt: Date.now() + 60_000,
+      });
+    } catch (cause) {
+      if (active.current && attempt === rotationAttempt.current) {
+        await load();
+        if (active.current && attempt === rotationAttempt.current) {
+          setRotationTarget(null);
+          setError(adminErrorMessage(cause));
+        }
+      }
+      throw cause;
+    } finally {
+      if (active.current && attempt === rotationAttempt.current) {
+        rotationInFlight.current = false;
+        setRotationPending(false);
+      }
+    }
   };
 
   const revoke = async (resource: APIKeyResource) => {
@@ -640,6 +699,7 @@ export default function APIKeysPage() {
         <button
           className="button button--primary"
           type="button"
+          disabled={rotationPending}
           onClick={() => {
             setEditing(null);
             setEditorOpen(true);
@@ -714,7 +774,7 @@ export default function APIKeysPage() {
             setEditing(null);
           }}
           onSaved={replace}
-          onIssued={(title, value) => setSecret({ title, value })}
+          onIssued={(title, value) => setSecret({ title, value, expiresAt: Date.now() + 60_000 })}
           onConflict={conflict}
         />
       )}
@@ -791,7 +851,7 @@ export default function APIKeysPage() {
                     className="button button--secondary"
                     type="button"
                     onClick={() => void reveal(resource)}
-                    disabled={busyID === resource.id}
+                    disabled={busyID !== '' || rotationPending}
                   >
                     <Eye size={15} />
                     查看 Key
@@ -803,7 +863,7 @@ export default function APIKeysPage() {
                       setEditing(resource);
                       setEditorOpen(true);
                     }}
-                    disabled={busyID === resource.id}
+                    disabled={busyID !== '' || rotationPending}
                     aria-label={`编辑 ${resource.name}`}
                   >
                     <Pencil size={16} />
@@ -812,7 +872,7 @@ export default function APIKeysPage() {
                     className="icon-button"
                     type="button"
                     onClick={() => setRotationTarget(resource)}
-                    disabled={busyID === resource.id}
+                    disabled={busyID !== '' || rotationPending}
                     aria-label={`轮换 ${resource.name}`}
                   >
                     <RotateCw size={16} />
@@ -821,7 +881,7 @@ export default function APIKeysPage() {
                     className="icon-button key-card__revoke"
                     type="button"
                     onClick={() => void revoke(resource)}
-                    disabled={busyID === resource.id}
+                    disabled={busyID !== '' || rotationPending}
                     aria-label={`撤销 ${resource.name}`}
                   >
                     <Trash2 size={16} />
@@ -836,12 +896,19 @@ export default function APIKeysPage() {
       {rotationTarget && (
         <RotationDialog
           resource={rotationTarget}
-          onCancel={() => setRotationTarget(null)}
+          onCancel={() => {
+            if (!rotationInFlight.current) setRotationTarget(null);
+          }}
           onRotate={rotate}
         />
       )}
       {secret && (
-        <SecretDialog title={secret.title} value={secret.value} onClose={() => setSecret(null)} />
+        <SecretDialog
+          title={secret.title}
+          value={secret.value}
+          expiresAt={secret.expiresAt}
+          onClose={closeSecret}
+        />
       )}
     </div>
   );

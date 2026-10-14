@@ -1,7 +1,7 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import APIKeysPage from './APIKeysPage';
+import APIKeysPage, { SecretDialog } from './APIKeysPage';
 
 const initialRaw = `tm_live_AbCdEfGhIjKlMnOp.${'A'.repeat(43)}`;
 const rotatedRaw = `tm_live_AbCdEfGhIjKlMnOp.${'B'.repeat(43)}`;
@@ -79,7 +79,95 @@ describe('API Key management page', () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    vi.useRealTimers();
     document.cookie = 'tm_admin_csrf=; Max-Age=0; Path=/';
+  });
+
+  it('blocks every cancel and other rotation entry while the operation is pending', async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = requestURL(input);
+        if (url.endsWith('/rotate'))
+          return new Promise<Response>((resolve) => {
+            finish = resolve;
+          });
+        if (url === '/api/admin/v1/api-keys')
+          return response({ items: [resource(), resource({ id: 'key-2', name: 'Other' })] });
+        if (url === '/api/admin/v1/logical-models') return response({ items: [] });
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    render(<APIKeysPage />);
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Team Agent' });
+    await user.click(screen.getByRole('button', { name: '轮换 Team Agent' }));
+    await user.click(screen.getByRole('button', { name: '轮换并显示新 Key' }));
+    const scrim = screen.getByRole('button', { name: '取消轮换' }) as HTMLButtonElement;
+    expect(scrim.disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '轮换 Other' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    await user.click(scrim);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    finish(response({ resource: resource({ revision: 2 }), api_key: rotatedRaw }));
+    expect(await screen.findByText(rotatedRaw)).toBeTruthy();
+  });
+
+  it('refreshes a failed rotation and presents the outcome outside the closed dialog', async () => {
+    let revision = 1;
+    let reads = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = requestURL(input);
+        if (url.endsWith('/rotate')) {
+          revision = 2;
+          throw new Error('synthetic lost response');
+        }
+        if (url === '/api/admin/v1/api-keys') {
+          reads += 1;
+          return response({ items: [resource({ revision })] });
+        }
+        if (url === '/api/admin/v1/logical-models') return response({ items: [] });
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    render(<APIKeysPage />);
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Team Agent' });
+    await user.click(screen.getByRole('button', { name: '轮换 Team Agent' }));
+    await user.click(screen.getByRole('button', { name: '轮换并显示新 Key' }));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.body.textContent).not.toContain(rotatedRaw);
+    expect(
+      (screen.getByRole('button', { name: '轮换 Team Agent' }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  it('keeps the original secret expiry when its parent rerenders', () => {
+    vi.useFakeTimers();
+    const close = vi.fn();
+    const expiresAt = Date.now() + 60_000;
+    const { rerender } = render(
+      <SecretDialog title="Synthetic" value={initialRaw} expiresAt={expiresAt} onClose={close} />,
+    );
+    act(() => vi.advanceTimersByTime(50_000));
+    rerender(
+      <SecretDialog
+        title="Synthetic"
+        value={initialRaw}
+        expiresAt={expiresAt}
+        onClose={() => close()}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(9_999));
+    expect(close).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('requires an explicit overlap value and still accepts zero', async () => {
