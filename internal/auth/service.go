@@ -332,13 +332,26 @@ FROM admin_users WHERE username = ? COLLATE NOCASE AND active = 1`, username).
 		return Authenticated{}, fmt.Errorf("begin login: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 INSERT INTO admin_sessions (
     token_digest, admin_id, csrf_digest, expires_at, created_at, last_seen_at
-) VALUES (?, ?, ?, ?, ?, ?)`,
-		sessionDigest[:], user.ID, csrfDigest[:], session.ExpiresAt.UnixMilli(), now, now,
-	); err != nil {
+)
+SELECT ?, id, ?, ?, ?, ? FROM admin_users
+WHERE id = ? AND active = 1 AND password_hash = ?`,
+		sessionDigest[:], csrfDigest[:], session.ExpiresAt.UnixMilli(), now, now, user.ID, passwordHash,
+	)
+	if err != nil {
 		return Authenticated{}, fmt.Errorf("create admin session: %w", err)
+	}
+	// A local recovery can commit while Argon verification runs outside this
+	// transaction. Bind issuance to the exact verified hash, including its salt;
+	// even recovery to the same password invalidates an in-flight verification.
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return Authenticated{}, fmt.Errorf("read created session count: %w", err)
+	}
+	if changed != 1 {
+		return Authenticated{}, ErrInvalidCredentials
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM admin_login_attempts WHERE subject_digest = ?", subject[:]); err != nil {
 		return Authenticated{}, fmt.Errorf("clear login failures: %w", err)
