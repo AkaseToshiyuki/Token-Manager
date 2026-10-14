@@ -34,6 +34,7 @@ import (
 )
 
 const readinessTimeout = time.Second
+const handlerFinalizationTimeout = 3 * time.Second
 
 // App owns the database and all enabled HTTP listeners.
 type App struct {
@@ -57,11 +58,12 @@ type App struct {
 	serveErr  chan error
 	ready     atomic.Bool
 
-	lifecycleMu sync.Mutex
-	started     bool
-	stopped     bool
-	closeOnce   sync.Once
-	closeErr    error
+	lifecycleMu    sync.Mutex
+	started        bool
+	stopped        bool
+	closeOnce      sync.Once
+	closeErr       error
+	drainCloseOnce sync.Once
 }
 
 // New opens storage, applies migrations, and constructs all enabled listener
@@ -475,7 +477,7 @@ func (a *App) Run(ctx context.Context) error {
 }
 
 // Shutdown stops readiness first, drains every listener in parallel, forcibly
-// closes listeners that exceed the deadline, then closes SQLite.
+// closes listeners that exceed the deadline, awaits handler finalizers, then closes SQLite.
 func (a *App) Shutdown(ctx context.Context) error {
 	a.lifecycleMu.Lock()
 	if a.stopped {
@@ -506,7 +508,7 @@ func (a *App) Shutdown(ctx context.Context) error {
 			shutdownErrors = append(shutdownErrors, <-results)
 		}
 	}
-	shutdownErrors = append(shutdownErrors, a.closeStore())
+	shutdownErrors = append(shutdownErrors, a.drainAndCloseStore())
 	err := errors.Join(shutdownErrors...)
 	if err != nil {
 		a.logger.Error("shutdown completed with errors", "component", "lifecycle", "error", err)
@@ -529,8 +531,31 @@ func (a *App) Close() error {
 	for _, listener := range a.listeners {
 		closeErrors = append(closeErrors, listener.Close())
 	}
-	closeErrors = append(closeErrors, a.closeStore())
+	closeErrors = append(closeErrors, a.drainAndCloseStore())
 	return errors.Join(closeErrors...)
+}
+
+func (a *App) drainAndCloseStore() error {
+	ctx, cancel := context.WithTimeout(context.Background(), handlerFinalizationTimeout)
+	defer cancel()
+	for _, listener := range a.listeners {
+		if err := listener.WaitDrained(ctx); err != nil {
+			// Never close SQLite under a still-running finalizer. Return a bounded
+			// failure and arrange resource cleanup when those handlers actually exit.
+			a.drainCloseOnce.Do(func() {
+				go func() {
+					for _, active := range a.listeners {
+						_ = active.WaitDrained(context.Background())
+					}
+					if err := a.closeStore(); err != nil {
+						a.logger.Error("deferred storage close failed", "component", "lifecycle", "error", err)
+					}
+				}()
+			})
+			return err
+		}
+	}
+	return a.closeStore()
 }
 
 // Ready reports whether startup completed and shutdown has not begun.

@@ -20,6 +20,8 @@
 4. 终态为 `succeeded`、`failed` 或 `canceled`，不可回到活动状态。重复提交完全相同的终态结果是幂等操作；不同结果冲突必须拒绝。
 5. 进程异常退出留下的 `queued`、`dispatched` 或 `streaming` 记录由启动恢复任务标记为 failed（规划），不得伪造 usage。
 
+停机先停止新请求并等待优雅退出；超过 shutdown_timeout 后关闭连接，取消在途请求，再给 handler 独立 3 秒收尾窗口（覆盖终态计量的 2 秒预算）。只有所有 handler 退出后才关闭 SQLite。若收尾超时，停机返回错误，数据库保留至剩余 handler 实际退出后再关闭；不能把超时返回说成已全部结算。SIGKILL/宿主强制结束及数据库写入失败不在此保证内，恢复/outbox 仍为规划。
+
 ## 3. Token 与精确度
 
 Token 来源闭合集合：

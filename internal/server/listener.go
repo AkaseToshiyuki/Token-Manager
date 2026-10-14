@@ -36,6 +36,11 @@ type Listener struct {
 	listener net.Listener
 	started  bool
 	done     chan error
+
+	requestMu sync.Mutex
+	draining  bool
+	active    int
+	drained   chan struct{}
 }
 
 // New constructs an unbound listener. Start performs the synchronous bind so
@@ -66,20 +71,69 @@ func New(options Options) (*Listener, error) {
 		options.ReadHeaderTimeout = options.ReadTimeout
 	}
 
-	return &Listener{
+	l := &Listener{
 		name:    options.Name,
 		address: options.Address,
 		done:    make(chan error, 1),
 		server: &http.Server{
 			Addr:              options.Address,
-			Handler:           writeDeadlineHandler(options.Handler, options.WriteIdleTimeout),
 			ReadHeaderTimeout: options.ReadHeaderTimeout,
 			ReadTimeout:       options.ReadTimeout,
 			IdleTimeout:       options.IdleTimeout,
 			MaxHeaderBytes:    options.MaxHeaderBytes,
 			ErrorLog:          slog.NewLogLogger(options.Logger.Handler(), slog.LevelError),
 		},
-	}, nil
+	}
+	l.drained = make(chan struct{})
+	close(l.drained)
+	l.server.Handler = l.trackRequests(writeDeadlineHandler(options.Handler, options.WriteIdleTimeout))
+	return l, nil
+}
+
+func (l *Listener) trackRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		l.requestMu.Lock()
+		if l.draining {
+			l.requestMu.Unlock()
+			http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+			return
+		}
+		if l.active == 0 {
+			l.drained = make(chan struct{})
+		}
+		l.active++
+		l.requestMu.Unlock()
+		defer func() {
+			l.requestMu.Lock()
+			l.active--
+			if l.active == 0 {
+				close(l.drained)
+			}
+			l.requestMu.Unlock()
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (l *Listener) beginDrain() {
+	l.requestMu.Lock()
+	l.draining = true
+	l.requestMu.Unlock()
+}
+
+// WaitDrained includes handler defers, which net/http.Close does not await.
+// The admission gate prevents adding work after a drain wait observes zero.
+func (l *Listener) WaitDrained(ctx context.Context) error {
+	l.requestMu.Lock()
+	l.draining = true
+	done := l.drained
+	l.requestMu.Unlock()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("drain handlers %s: %w", l.name, ctx.Err())
+	}
 }
 
 // Name returns the stable listener name.
@@ -129,6 +183,7 @@ func (l *Listener) Done() <-chan error { return l.done }
 
 // Shutdown gracefully drains active requests until ctx expires.
 func (l *Listener) Shutdown(ctx context.Context) error {
+	l.beginDrain()
 	l.mu.RLock()
 	started := l.started
 	l.mu.RUnlock()
@@ -144,6 +199,7 @@ func (l *Listener) Shutdown(ctx context.Context) error {
 // Close immediately closes the listener. It is intended for startup rollback
 // after another listener fails to bind.
 func (l *Listener) Close() error {
+	l.beginDrain()
 	l.mu.RLock()
 	started := l.started
 	l.mu.RUnlock()

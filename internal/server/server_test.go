@@ -185,3 +185,54 @@ func assertStatus(t *testing.T, handler http.Handler, path string, expected int)
 		t.Fatalf("GET %s status = %d, want %d", path, response.Code, expected)
 	}
 }
+
+func TestForcedCloseDrainIncludesFinalizersAndRejectsNewHandlers(t *testing.T) {
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	listener, err := New(Options{Name: "drain", Address: "127.0.0.1:0", Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		close(entered)
+		<-r.Context().Done()
+		<-release
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	clientDone := make(chan struct{})
+	go func() {
+		defer close(clientDone)
+		response, err := http.Get("http://" + listener.Address())
+		if err == nil {
+			response.Body.Close()
+		}
+	}()
+	<-entered
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	if err := listener.WaitDrained(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("wait ignored active finalizer: %v", err)
+	}
+	response := httptest.NewRecorder()
+	listener.server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://local", nil))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("admitted handler during drain: %d", response.Code)
+	}
+	close(release)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	if err := listener.WaitDrained(ctx2); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	default:
+		t.Fatal("drain completed before finalizer")
+	}
+	<-clientDone
+}
