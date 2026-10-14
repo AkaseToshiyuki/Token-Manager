@@ -90,7 +90,9 @@ func TestCheckHealthWithPermitClassifiesSetupDenialAsHardFailure(t *testing.T) {
 
 func TestCheckHealthWithPermitCancellationReturnsNoObservation(t *testing.T) {
 	started := make(chan struct{}, 1)
+	exited := make(chan struct{})
 	prober, _, _ := newPipeProber(t, func(request *http.Request) fakeHTTPResponse {
+		defer close(exited)
 		started <- struct{}{}
 		<-request.Context().Done()
 		return fakeHTTPResponse{status: http.StatusServiceUnavailable}
@@ -127,5 +129,10 @@ func TestCheckHealthWithPermitCancellationReturnsNoObservation(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("health cancellation did not return")
+	}
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("canceled fake upstream worker did not exit")
 	}
 }

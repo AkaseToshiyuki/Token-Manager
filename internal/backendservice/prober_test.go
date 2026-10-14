@@ -42,24 +42,61 @@ type pipeUpstream struct {
 	mu        sync.Mutex
 	requests  []recordedRequest
 	dialAddrs []string
+	closed    bool
+	clients   map[*cancelingPipeConn]struct{}
+	workers   sync.WaitGroup
 }
 
-func (upstream *pipeUpstream) dial(_ context.Context, _, address string) (net.Conn, error) {
+type cancelingPipeConn struct {
+	net.Conn
+	cancel context.CancelFunc
+}
+
+func (connection *cancelingPipeConn) Close() error {
+	connection.cancel()
+	return connection.Conn.Close()
+}
+
+func (upstream *pipeUpstream) dial(ctx context.Context, _, address string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	client, server := net.Pipe()
+	// net/http's dialing context may be detached from the HTTP request.
+	// Model server-side cancellation explicitly when the client closes its pipe.
+	serverCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	wrapped := &cancelingPipeConn{Conn: client, cancel: cancel}
 	upstream.mu.Lock()
+	if upstream.closed {
+		upstream.mu.Unlock()
+		_ = wrapped.Close()
+		_ = server.Close()
+		return nil, net.ErrClosed
+	}
+	if upstream.clients == nil {
+		upstream.clients = make(map[*cancelingPipeConn]struct{})
+	}
+	upstream.clients[wrapped] = struct{}{}
+	upstream.workers.Add(1)
 	upstream.dialAddrs = append(upstream.dialAddrs, address)
 	upstream.mu.Unlock()
-	go upstream.serveOne(server)
-	return client, nil
+	go func() {
+		defer upstream.workers.Done()
+		defer cancel()
+		defer func() { upstream.mu.Lock(); delete(upstream.clients, wrapped); upstream.mu.Unlock() }()
+		upstream.serveOne(serverCtx, server)
+	}()
+	return wrapped, nil
 }
 
-func (upstream *pipeUpstream) serveOne(connection net.Conn) {
+func (upstream *pipeUpstream) serveOne(ctx context.Context, connection net.Conn) {
 	defer connection.Close()
 	request, err := http.ReadRequest(bufio.NewReader(connection))
 	if err != nil {
 		return
 	}
 	defer request.Body.Close()
+	request = request.WithContext(ctx)
 	upstream.mu.Lock()
 	upstream.requests = append(upstream.requests, recordedRequest{
 		path:          request.URL.RequestURI(),
@@ -91,6 +128,27 @@ func (upstream *pipeUpstream) serveOne(connection net.Conn) {
 	_ = response.Write(connection)
 }
 
+func (upstream *pipeUpstream) cleanup(t *testing.T) {
+	t.Helper()
+	upstream.mu.Lock()
+	upstream.closed = true
+	clients := make([]*cancelingPipeConn, 0, len(upstream.clients))
+	for client := range upstream.clients {
+		clients = append(clients, client)
+	}
+	upstream.mu.Unlock()
+	for _, client := range clients {
+		_ = client.Close()
+	}
+	done := make(chan struct{})
+	go func() { upstream.workers.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Error("fake upstream workers did not exit")
+	}
+}
+
 func (upstream *pipeUpstream) snapshot() ([]recordedRequest, []string) {
 	upstream.mu.Lock()
 	defer upstream.mu.Unlock()
@@ -115,6 +173,7 @@ func (resolver *fakeResolver) LookupNetIP(_ context.Context, network, host strin
 func newPipeProber(t *testing.T, handler func(*http.Request) fakeHTTPResponse) (*Prober, *pipeUpstream, *fakeResolver) {
 	t.Helper()
 	upstream := &pipeUpstream{handler: handler}
+	t.Cleanup(func() { upstream.cleanup(t) })
 	resolver := &fakeResolver{addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
 	prober, err := NewProber(Options{Resolver: resolver, DialContext: upstream.dial})
 	if err != nil {
@@ -537,6 +596,7 @@ func TestAdditionalCIDRsAreDefensivelyCopied(t *testing.T) {
 		}
 		return fakeHTTPResponse{status: 200, body: `{"data":[{"id":"model"}]}`}
 	}}
+	t.Cleanup(func() { upstream.cleanup(t) })
 	resolver := &fakeResolver{addresses: []netip.Addr{netip.MustParseAddr("203.0.113.9")}}
 	prober, err := NewProber(Options{
 		AdditionalAllowedCIDRs: additional,
@@ -686,6 +746,7 @@ func TestFixedBridgePathLimitCacheAndErrorMappings(t *testing.T) {
 	upstream := &pipeUpstream{handler: func(*http.Request) fakeHTTPResponse {
 		return fakeHTTPResponse{status: 200, body: `{"data":[]}`}
 	}}
+	t.Cleanup(func() { upstream.cleanup(t) })
 	resolver := &fakeResolver{addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
 	httpClient, err := upstreamhttp.New(context.Background(), testBaseURL, upstreamhttp.Options{
 		Resolver: resolver, DialContext: upstream.dial,
