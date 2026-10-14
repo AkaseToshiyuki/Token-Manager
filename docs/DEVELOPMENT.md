@@ -78,6 +78,8 @@ make dev
 
 ## 管理员初始化与恢复
 
+Vite 开发和 preview 服务显式禁用跨域读取许可；同源页面与管理 API 代理正常可用。仅绑定回环地址不能替代浏览器来源策略；不可把开发或 preview 服务作为生产服务器。
+
 开发配置的 setup token 位于 `./data/setup-token`。该目录必须只允许当前服务用户访问，token 文件必须保持 `0600`；文件或数据库摘要不一致时服务会失败关闭，不会自动覆盖。初始化完成后文件会删除，后续启动不会重新开放 setup。
 
 管理员 API 使用 `tm_admin_session` HttpOnly Cookie 与绑定会话的 `tm_admin_csrf` token。所有响应禁用缓存，登出等写操作要求同源检查和 `X-CSRF-Token`。不要通过 OpenAI/Claude 监听器转发管理 Cookie。

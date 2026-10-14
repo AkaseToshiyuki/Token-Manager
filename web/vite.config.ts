@@ -9,6 +9,7 @@ export default defineConfig({
     assetsDir: 'assets',
   },
   server: {
+    cors: false,
     host: '127.0.0.1',
     port: 5173,
     proxy: {
@@ -17,6 +18,7 @@ export default defineConfig({
       '/api': 'http://127.0.0.1:9090',
     },
   },
+  preview: { cors: false },
   test: {
     environment: 'jsdom',
     include: ['src/**/*.test.{ts,tsx}'],

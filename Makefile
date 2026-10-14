@@ -73,6 +73,7 @@ web-install: ## 按 package-lock.json 安装前端依赖
 web-check: ## 运行全部前端质量门禁
 	$(NPM) --prefix $(WEB_DIR) run check
 	$(NPM) --prefix $(WEB_DIR) test
+	$(NPM) --prefix $(WEB_DIR) run test:server
 
 web-build: ## 构建 Web 管理面板
 	$(NPM) --prefix $(WEB_DIR) run build

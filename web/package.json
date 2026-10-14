@@ -13,6 +13,7 @@
     "typecheck": "tsc -b --pretty false",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "test": "vitest run",
+    "test:server": "node --test server.test.mjs",
     "check": "npm run format:check && npm run lint && npm run typecheck",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
