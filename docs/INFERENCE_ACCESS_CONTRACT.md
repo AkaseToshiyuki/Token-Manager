@@ -10,6 +10,8 @@
 
 ## 1. 本切片范围
 
+Claude 文本 SSE：上游只在末尾提供输入 usage 时，终态 `message_delta.usage` 同时发送累计 `input_tokens` 与 `output_tokens`，覆盖 `message_start` 中尚未知的零值；不是增量相加。兼容目标为支持该字段覆盖语义的 Anthropic 官方 SDK，依据 [MessageDeltaUsage 类型](https://github.com/anthropics/anthropic-sdk-typescript/blob/main/src/resources/messages/messages.ts) 与 [MessageStream 合并逻辑](https://github.com/anthropics/anthropic-sdk-typescript/blob/main/src/lib/MessageStream.ts)。旧客户端若只更新 output_tokens，仍会把后到输入用量显示为零，须升级客户端；不承诺旧版或任意第三方 SDK 全兼容。
+
 本切片交付：
 
 1. 管理员把已发现的 PhysicalModel 映射为对调用方稳定的 LogicalModel。

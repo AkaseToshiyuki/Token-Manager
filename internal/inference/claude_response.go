@@ -334,7 +334,7 @@ func (state *claudeStreamState) finish() error {
 	}
 	if err := state.write("message_delta", map[string]any{
 		"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
-		"usage": map[string]int64{"output_tokens": state.outputTokens},
+		"usage": map[string]int64{"input_tokens": state.inputTokens, "output_tokens": state.outputTokens},
 	}); err != nil {
 		return err
 	}
