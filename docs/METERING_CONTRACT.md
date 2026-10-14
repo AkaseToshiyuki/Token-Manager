@@ -35,6 +35,10 @@ Token 来源闭合集合：
 
 流在最终 usage 前取消时，本切片不会把 0 伪装成实际用量；attempt 仍记录取消和时间，估算计量为规划。
 
+准入配额与财务 usage 分开：创建 logical request 时持久化不可变 `quota_reserved_tokens`（本次准入预算）；未结算请求计入此预算。有可信 usage 时终态 `quota_charge_tokens` 更正为实际总量；已发起 attempt 但最终没有 usage（取消、失败或上游缺失）时保留准入预算；明确未发起 attempt 的终态请求释放 Token 预算，RPM 请求计数仍保留。配额基线按 accepted_at 窗口汇总该 charge/预算，取消与进程重启不再释放未知用量预算。此值不是 estimated usage，不进入 usage_records、统计 Token 或账本。
+
+迁移 0017 不改写不可变历史记录：此前有实际 total_tokens 的记录继续按实际计入；此前没有 usage 的记录无法重建当时预算，仍为 0。只有升级后准入的请求具备持久预算保证。输入预算是请求字节数/4 的近似，输出为显式上限或默认 512；不是 tokenizer 级硬物理 Token 上限。既有财务账单不变。
+
 OpenAI 流式代理会在发往可信后端的请求中强制启用 `stream_options.include_usage`，以取得精确 usage。若调用方原请求没有启用该选项，TokenManager 仅内部计量并从返回流中移除 usage 字段或纯 usage chunk，保持调用方所请求的响应形状；Claude 流式翻译始终消费该内部 usage 并映射为 Claude usage 事件。
 
 ## 4. 时间与指标

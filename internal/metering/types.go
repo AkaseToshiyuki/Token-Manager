@@ -51,13 +51,14 @@ const (
 )
 
 type BeginRequestInput struct {
-	APIKeyID       string
-	APIKeyRevision int64
-	Protocol       Protocol
-	Endpoint       Endpoint
-	LogicalModelID string
-	Priority       int
-	AcceptedAt     time.Time
+	APIKeyID            string
+	APIKeyRevision      int64
+	Protocol            Protocol
+	Endpoint            Endpoint
+	LogicalModelID      string
+	Priority            int
+	AcceptedAt          time.Time
+	QuotaReservedTokens int64
 }
 
 type Request struct {

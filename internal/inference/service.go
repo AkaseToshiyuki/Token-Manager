@@ -163,15 +163,19 @@ func (service *Service) proxyInference(
 		return
 	}
 	var forwarded responseObservation
+	var dispatched bool
 	defer func() {
 		actualTokens := int64(0)
+		if dispatched {
+			actualTokens = estimatedTokens
+		}
 		if forwarded.UsageObserved && forwarded.InputTokens >= 0 && forwarded.OutputTokens >= 0 &&
 			forwarded.InputTokens <= math.MaxInt64-forwarded.OutputTokens {
 			actualTokens = forwarded.InputTokens + forwarded.OutputTokens
 		}
 		reservation.Complete(actualTokens)
 	}()
-	meterSession, err := service.beginMetering(ctx, principal, dispatch, protocol, endpoint, acceptedAt, stream)
+	meterSession, err := service.beginMetering(ctx, principal, dispatch, protocol, endpoint, acceptedAt, stream, estimatedTokens)
 	if err != nil {
 		writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not record the request.")
 		return
@@ -236,6 +240,7 @@ func (service *Service) proxyInference(
 				operationErr = err
 				return err
 			}
+			dispatched = true
 			client, err := upstreamhttp.New(ctx, target.BaseURL, upstreamhttp.Options{
 				AdditionalAllowedCIDRs: append([]netip.Prefix(nil), service.additional...),
 				Resolver:               service.resolver, DialContext: service.dial,

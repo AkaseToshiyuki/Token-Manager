@@ -60,6 +60,7 @@ PATCH 对目标使用完整集合替换，并与 LogicalModel revision 在同一
 - 新建/更新 Key 和分组批量设置的非空限额必须是 1–9,007,199,254,740,991 的整数（JavaScript 安全整数）；越界返回 validation_failed，不允许静默舍入。
 - 已有数据库中超出该范围的 int64 限额保留原值，不自动截断或迁移；管理只读投影将此类值编码为十进制字符串，Web 可读取并精确显示。编辑此类 Key 时必须先将该限额改为支持的整数或不限，不能直接把历史大值按浮点数写回。
 - 新的过期时间必须在 Unix 毫秒 0–253402300799999（公元 9999 年末）范围内，并仍满足不早于创建时间。历史超范围日期显示为不可编辑的原始值，修正后才能提交；不修改历史数据库值。
+- 已发起上游但未知 usage 的请求保留本次准入 Token 预算，且持久化后重启继续计入；不把预算伪装成实际用量或收费。未发起 attempt 的已结算请求释放 Token 预算；RPM 不回退。详见计量契约。
 
 ### 3.1 明文格式
 
@@ -272,8 +273,8 @@ Chat Completions 与 Messages 在完成鉴权、严格解析请求和 LogicalMod
 
 - `max_concurrency` 对已接纳且尚未完成的该 Key 请求计数；完成、失败、取消和计量创建失败都必须幂等释放。
 - `requests_per_minute` 使用 UTC 固定分钟半开窗口，所有已接纳请求都计数，后续失败不返还请求次数。
-- `tokens_per_minute`、`daily_token_limit` 和 `monthly_token_limit` 分别使用 UTC 固定分钟、自然日和自然月半开窗口。接纳时按请求 body 估算输入 Token，并使用调用方声明的输出上限（未声明时 512）原子预占；完成后释放预占，并以可信上游 input+output usage 结算。没有可信 usage 的失败只释放预占，不伪造 Token 消耗。
-- 首次访问当前窗口时从持久化 `logical_requests`/`usage_records` 读取该 Key 的请求和 Token 基线，之后由单进程内存原子维护；因此进程重启不会把当前 UTC 窗口的已持久化用量清零。读取失败必须 fail closed，不能绕过限额。
+- `tokens_per_minute`、`daily_token_limit` 和 `monthly_token_limit` 分别使用 UTC 固定分钟、自然日和自然月半开窗口。接纳时按请求 body 估算输入 Token，并使用调用方声明的输出上限（未声明时 512）原子预占；可信上游 input+output usage 更正预算；已发起 attempt 但没有可信 usage 的终态请求保留准入预算，未发起 attempt 的终态请求释放 Token 预算。预算不是实际计量，也不进入财务账本。
+- 首次访问当前窗口时从持久化 `logical_requests` 读取该 Key 的请求计数与配额 charge/预算基线，之后由单进程内存原子维护；因此进程重启不会把当前 UTC 窗口的已持久化预算清零。读取失败必须 fail closed，不能绕过限额。
 - 同时配置多个限制时全部必须通过；任一预占超过上限都不创建 LogicalRequest、不进入队列、不联系上游，并返回 429 和到相应固定窗口边界的 `Retry-After`（并发限制返回短暂重试）。OpenAI 返回稳定 quota code，Claude 映射为 `rate_limit_error`。
 
 V1 只支持单 TokenManager 进程；多个网关实例不会共享内存预占，不能以此模式共同服务同一 Key。金额额度、分布式限额、滑动窗口和管理员强制中断既有请求仍为规划。

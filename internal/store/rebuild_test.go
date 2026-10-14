@@ -23,6 +23,7 @@ func TestProviderUpgradePreservesPopulatedReferencesAndGuards(t *testing.T) {
 	old := testMigrationMap(t)
 	delete(old, "0015_sglang_provider.sql")
 	delete(old, "0016_api_key_groups.sql")
+	delete(old, "0017_quota_budgets.sql")
 	if err = Migrate(ctx, db, old); err != nil {
 		t.Fatal(err)
 	}

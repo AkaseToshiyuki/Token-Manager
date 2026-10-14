@@ -44,6 +44,7 @@ func (service *Service) beginMetering(
 	endpoint metering.Endpoint,
 	acceptedAt time.Time,
 	stream bool,
+	estimatedTokens int64,
 ) (*meterSession, error) {
 	if service.meter == nil {
 		return nil, nil
@@ -51,7 +52,7 @@ func (service *Service) beginMetering(
 	request, err := service.meter.BeginRequest(ctx, metering.BeginRequestInput{
 		APIKeyID: principal.APIKeyID, APIKeyRevision: principal.Revision,
 		Protocol: protocol, Endpoint: endpoint, LogicalModelID: dispatch.ID,
-		Priority: principal.Priority, AcceptedAt: acceptedAt,
+		Priority: principal.Priority, AcceptedAt: acceptedAt, QuotaReservedTokens: estimatedTokens,
 	})
 	if err != nil {
 		service.reportMeteringError(err)

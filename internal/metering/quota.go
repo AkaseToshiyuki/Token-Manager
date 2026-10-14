@@ -8,7 +8,7 @@ import (
 
 // UsageTotals returns the persistent admission baseline for one API Key and
 // accepted-at UTC half-open window. Requests without trusted usage count as
-// requests and contribute zero tokens.
+// requests and retain their persisted admission budget after dispatch.
 func (repository *Repository) UsageTotals(
 	ctx context.Context,
 	apiKeyID string,
@@ -20,7 +20,7 @@ func (repository *Repository) UsageTotals(
 	}
 	var requests, tokens int64
 	if err := repository.db.QueryRowContext(ctx, `
-SELECT COUNT(*), COALESCE(SUM(COALESCE(total_tokens, 0)), 0)
+SELECT COUNT(*), COALESCE(SUM(COALESCE(quota_charge_tokens, total_tokens, quota_reserved_tokens)), 0)
 FROM logical_requests
 WHERE api_key_id = ? AND accepted_at >= ? AND accepted_at < ?`,
 		apiKeyID, from.UTC().UnixMilli(), to.UTC().UnixMilli(),

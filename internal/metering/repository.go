@@ -78,7 +78,7 @@ func NewRepository(db *sql.DB, options ...Option) (*Repository, error) {
 func (repository *Repository) BeginRequest(ctx context.Context, input BeginRequestInput) (Request, error) {
 	if repository == nil || repository.db == nil || repository.now == nil || repository.newID == nil ||
 		!validID(input.APIKeyID) || !validID(input.LogicalModelID) || input.APIKeyRevision < 1 ||
-		input.Priority < 0 || input.Priority > 10 || !validProtocolEndpoint(input.Protocol, input.Endpoint) {
+		input.Priority < 0 || input.Priority > 10 || input.QuotaReservedTokens < 0 || input.QuotaReservedTokens > 9_007_199_254_740_991 || !validProtocolEndpoint(input.Protocol, input.Endpoint) {
 		return Request{}, ErrInvalidInput
 	}
 	now := repository.now().UTC()
@@ -96,10 +96,10 @@ func (repository *Repository) BeginRequest(ctx context.Context, input BeginReque
 	_, err = repository.db.ExecContext(ctx, `
 INSERT INTO logical_requests(
     id, api_key_id, api_key_revision, protocol, endpoint, logical_model_id,
-    priority, status, accepted_at, queued_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+    priority, status, accepted_at, queued_at, quota_reserved_tokens
+) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
 		id, input.APIKeyID, input.APIKeyRevision, input.Protocol, input.Endpoint,
-		input.LogicalModelID, input.Priority, accepted.UnixMilli(), now.UnixMilli(),
+		input.LogicalModelID, input.Priority, accepted.UnixMilli(), now.UnixMilli(), input.QuotaReservedTokens,
 	)
 	if err != nil {
 		return Request{}, fmt.Errorf("begin logical request: %w", err)
@@ -314,14 +314,15 @@ UPDATE logical_requests SET
     status = ?, first_token_at = ?, completed_at = ?, http_status = ?, error_code = ?,
     input_tokens = ?, output_tokens = ?, total_tokens = ?, usage_source = ?, usage_accuracy = ?,
     timing_accuracy = ?, queue_duration_us = ?, ttft_us = ?, total_duration_us = ?,
-    generation_duration_us = ?, output_tps_milli = ?, finalization_digest = ?
+    generation_duration_us = ?, output_tps_milli = ?, finalization_digest = ?,
+    quota_charge_tokens = COALESCE(?, CASE WHEN attempt_count = 0 THEN 0 ELSE quota_reserved_tokens END)
 WHERE id = ?`,
 		normalized.Status, nullableInt(normalized.FirstTokenAt), normalized.CompletedAt, normalized.HTTPStatus,
 		nullableString(normalized.ErrorCode), usageInput(normalized.Usage), usageOutput(normalized.Usage),
 		usageTotal(normalized.Usage), usageSource(normalized.Usage), usageAccuracy(normalized.Usage),
 		normalized.TimingAccuracy, normalized.QueueDurationUS, nullableInt(normalized.TTFTUS),
 		normalized.TotalDurationUS, nullableInt(normalized.GenerationDurationUS), nullableInt(normalized.OutputTPSMilli),
-		digest[:], input.RequestID,
+		digest[:], usageTotal(normalized.Usage), input.RequestID,
 	); err != nil {
 		return fmt.Errorf("finalize logical request: %w", err)
 	}
