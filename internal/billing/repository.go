@@ -101,6 +101,31 @@ func (repository *Repository) ListPlans(ctx context.Context) ([]Plan, error) {
 	return plans, nil
 }
 
+func (repository *Repository) ListSubjects(ctx context.Context) ([]Subject, error) {
+	if repository == nil || repository.db == nil {
+		return nil, ErrInvalidInput
+	}
+	rows, err := repository.db.QueryContext(ctx, `SELECT id, name, public_id, status FROM api_keys ORDER BY name COLLATE BINARY, id`)
+	if err != nil {
+		return nil, fmt.Errorf("list billing subjects: %w", err)
+	}
+	defer rows.Close()
+	items := make([]Subject, 0)
+	for rows.Next() {
+		var item Subject
+		var publicID string
+		if err := rows.Scan(&item.ID, &item.Name, &publicID, &item.Status); err != nil {
+			return nil, fmt.Errorf("scan billing subject: %w", err)
+		}
+		item.Prefix, err = apikey.DisplayPrefix(publicID)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (repository *Repository) GetPlan(ctx context.Context, id string) (Plan, error) {
 	if repository == nil || !validID(id) {
 		return Plan{}, ErrInvalidInput

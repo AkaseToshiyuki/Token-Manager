@@ -88,3 +88,43 @@ func TestInvoiceCSVFormattingAvoidsFormulaInjectionAndFloatingPoint(t *testing.T
 		t.Fatalf("formatMicrounits=%q", got)
 	}
 }
+
+func TestRevokedBillingSubjectRemainsReadOnlyAndCanSettleHistory(t *testing.T) {
+	fixture := newPricingHTTPFixture(t)
+	defer fixture.database.Close()
+	if _, err := fixture.database.DB().Exec(`UPDATE api_keys SET status = 'revoked', revoked_at = 2, revision = revision + 1, updated_at = 2 WHERE id = 'key-1'`); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/admin/v1/billing-subjects"
+	assertErrorCode(t, serve(t, fixture.handler, http.MethodGet, path, "", nil), http.StatusUnauthorized, "unauthorized")
+	listed := serve(t, fixture.handler, http.MethodGet, path, "", nil, fixture.session)
+	var envelope struct {
+		Items []billing.Subject `json:"items"`
+	}
+	if listed.Code != http.StatusOK || listed.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(listed.Body.Bytes(), &envelope) != nil ||
+		len(envelope.Items) != 1 || envelope.Items[0].Status != "revoked" {
+		t.Fatalf("billing subjects=%d %s", listed.Code, listed.Body.String())
+	}
+	for _, forbidden := range []string{"AbCdEfGhIjKlMnOp", "public_id", "scopes", "model_grants", "digest", "limits"} {
+		if strings.Contains(listed.Body.String(), forbidden) {
+			t.Fatalf("subject leaks %s", forbidden)
+		}
+	}
+	headers := map[string]string{"Content-Type": "application/json", CSRFHeaderName: fixture.csrf.Value, "Origin": "http://tokenmanager.test", "Sec-Fetch-Site": "same-origin"}
+	assertErrorCode(t, serve(t, fixture.handler, http.MethodPost, path, `{}`, headers, fixture.session, fixture.csrf), http.StatusMethodNotAllowed, "method_not_allowed")
+	assertErrorCode(t, serve(t, fixture.handler, http.MethodGet, path+"?status=active", "", nil, fixture.session), http.StatusBadRequest, "validation_failed")
+	end := time.Now().Add(-time.Second).UnixMilli()
+	body := `{"api_key_id":"key-1","currency":"CNY","period_start":` + strconv.FormatInt(end-1000, 10) + `,"period_end":` + strconv.FormatInt(end, 10) + `}`
+	generated := serve(t, fixture.handler, http.MethodPost, "/api/admin/v1/invoices", body, headers, fixture.session, fixture.csrf)
+	if generated.Code != http.StatusOK {
+		t.Fatalf("revoked invoice=%d %s", generated.Code, generated.Body.String())
+	}
+	var status string
+	if err := fixture.database.DB().QueryRow(`SELECT status FROM api_keys WHERE id = 'key-1'`).Scan(&status); err != nil || status != "revoked" {
+		t.Fatalf("billing revived key: status=%s err=%v", status, err)
+	}
+	denied := serve(t, fixture.handler, http.MethodPost, "/api/admin/v1/api-keys/key-1/pricing", `{"expected_assignment_id":null,"pricing_version_id":null}`, headers, fixture.session, fixture.csrf)
+	if denied.Code != http.StatusNotFound {
+		t.Fatalf("revoked pricing changed: %d %s", denied.Code, denied.Body.String())
+	}
+}

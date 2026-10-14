@@ -1422,6 +1422,34 @@ export async function listAPIKeys(fetcher?: Fetcher): Promise<APIKeyResource[]> 
   return body.items.map(parseAPIKey);
 }
 
+export interface BillingSubject {
+  id: string;
+  name: string;
+  prefix: string;
+  status: 'active' | 'revoked';
+}
+
+export async function listBillingSubjects(fetcher?: Fetcher): Promise<BillingSubject[]> {
+  const body = await request(
+    '/api/admin/v1/billing-subjects',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidAPIKeyResponse();
+  return body.items.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== 'string' ||
+      !item.id ||
+      typeof item.name !== 'string' ||
+      typeof item.prefix !== 'string' ||
+      (item.status !== 'active' && item.status !== 'revoked')
+    )
+      return invalidAPIKeyResponse();
+    return item as unknown as BillingSubject;
+  });
+}
+
 export interface APIKeyGroup {
   id: string;
   name: string;

@@ -2,6 +2,7 @@ import { CircleDollarSign, Download, Plus, RefreshCw, Save, X } from 'lucide-rea
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   type APIKeyResource,
+  type BillingSubject,
   type Invoice,
   type LogicalModelResource,
   type PricingAssignment,
@@ -12,6 +13,7 @@ import {
   createPricingVersion,
   generateInvoice,
   listAPIKeys,
+  listBillingSubjects,
   listInvoices,
   listLogicalModels,
   listPricingAssignments,
@@ -240,6 +242,7 @@ export default function BillingPage() {
   const [plans, setPlans] = useState<PricingPlan[]>([]);
   const [assignments, setAssignments] = useState<PricingAssignment[]>([]);
   const [keys, setKeys] = useState<APIKeyResource[]>([]);
+  const [subjects, setSubjects] = useState<BillingSubject[]>([]);
   const [models, setModels] = useState<LogicalModelResource[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [editing, setEditing] = useState<PricingPlan | null | undefined>(undefined);
@@ -257,19 +260,24 @@ export default function BillingPage() {
     setLoading(true);
     setError('');
     try {
-      const [nextPlans, nextAssignments, nextKeys, nextModels, nextInvoices] = await Promise.all([
-        listPricingPlans(),
-        listPricingAssignments(),
-        listAPIKeys(),
-        listLogicalModels(),
-        listInvoices(),
-      ]);
+      const [nextPlans, nextAssignments, nextKeys, nextModels, nextInvoices, nextSubjects] =
+        await Promise.all([
+          listPricingPlans(),
+          listPricingAssignments(),
+          listAPIKeys(),
+          listLogicalModels(),
+          listInvoices(),
+          listBillingSubjects(),
+        ]);
       setPlans(nextPlans);
       setAssignments(nextAssignments);
       setKeys(nextKeys);
       setModels(nextModels);
       setInvoices(nextInvoices);
-      setInvoiceKey((current) => current || nextKeys[0]?.id || '');
+      setSubjects(nextSubjects);
+      setInvoiceKey((current) =>
+        nextSubjects.some((item) => item.id === current) ? current : nextSubjects[0]?.id || '',
+      );
       setInvoiceCurrency((current) => current || nextPlans[0]?.currency || 'CNY');
     } catch (cause) {
       setError(adminErrorMessage(cause));
@@ -463,9 +471,10 @@ export default function BillingPage() {
           <label className="form-field">
             <span>API Key</span>
             <select value={invoiceKey} onChange={(event) => setInvoiceKey(event.target.value)}>
-              {keys.map((key) => (
+              {subjects.map((key) => (
                 <option key={key.id} value={key.id}>
                   {key.name}
+                  {key.status === 'revoked' ? '（已撤销，仅历史结算）' : ''}
                 </option>
               ))}
             </select>

@@ -67,6 +67,14 @@ type Assignment struct {
 	ValidFrom        int64  `json:"valid_from"`
 }
 
+// Subject is a read-only historical billing identity, not an API Key capability.
+type Subject struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Prefix string `json:"prefix"`
+	Status string `json:"status"`
+}
+
 type InvoiceStatus string
 
 const InvoiceStatusFinalized InvoiceStatus = "finalized"

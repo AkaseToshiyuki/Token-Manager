@@ -61,6 +61,32 @@ describe('billing management page', () => {
     vi.restoreAllMocks();
   });
 
+  it('offers revoked keys for historical invoices without offering pricing mutation', async () => {
+    const generated: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = urlOf(input);
+        if (url === '/api/admin/v1/billing-subjects')
+          return response({
+            items: [{ id: key.id, name: key.name, prefix: key.prefix, status: 'revoked' }],
+          });
+        if (url === '/api/admin/v1/invoices' && init?.method === 'POST') {
+          generated.push(JSON.parse(String(init.body)));
+          return response({ error: { code: 'test_capture', message: 'Synthetic capture' } }, 400);
+        }
+        return response({ items: [] });
+      }),
+    );
+    render(<BillingPage />);
+    const option = await screen.findByRole('option', { name: 'Agent Team（已撤销，仅历史结算）' });
+    expect(option).toBeTruthy();
+    expect(screen.queryByRole('combobox', { name: 'Agent Team 价格版本' })).toBeNull();
+    await userEvent.setup().click(screen.getByRole('button', { name: '生成账单' }));
+    await waitFor(() => expect(generated).toHaveLength(1));
+    expect(generated[0]).toMatchObject({ api_key_id: key.id });
+  });
+
   it('rejects blank default and one-sided model rates while preserving explicit zero', async () => {
     const posted: Record<string, unknown>[] = [];
     vi.stubGlobal(
@@ -114,6 +140,7 @@ describe('billing management page', () => {
         return response({ items: plans });
       if (url === '/api/admin/v1/pricing-assignments') return response({ items: assignments });
       if (url === '/api/admin/v1/api-keys') return response({ items: [key] });
+      if (url === '/api/admin/v1/billing-subjects') return response({ items: [key] });
       if (url === '/api/admin/v1/logical-models') return response({ items: [model] });
       if (url === '/api/admin/v1/invoices' && init?.method === 'GET')
         return response({ items: invoices });

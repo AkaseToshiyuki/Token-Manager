@@ -85,6 +85,7 @@ func (handler *handler) registerPricingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/v1/pricing-plans/{id}", handler.getPricingPlan)
 	mux.HandleFunc("POST /api/admin/v1/pricing-plans/{id}/versions", handler.createPricingVersion)
 	mux.HandleFunc("GET /api/admin/v1/pricing-assignments", handler.listPricingAssignments)
+	mux.HandleFunc("GET /api/admin/v1/billing-subjects", handler.listBillingSubjects)
 	mux.HandleFunc("POST /api/admin/v1/api-keys/{id}/pricing", handler.setPricingAssignment)
 	mux.HandleFunc("GET /api/admin/v1/invoices", handler.listInvoices)
 	mux.HandleFunc("POST /api/admin/v1/invoices", handler.generateInvoice)
@@ -94,10 +95,29 @@ func (handler *handler) registerPricingRoutes(mux *http.ServeMux) {
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-plans/{id}", "GET", http.MethodGet)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-plans/{id}/versions", "POST", http.MethodPost)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-assignments", "GET", http.MethodGet)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/billing-subjects", "GET", http.MethodGet)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/api-keys/{id}/pricing", "POST", http.MethodPost)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/invoices", "GET, POST", http.MethodGet, http.MethodPost)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/invoices/{id}", "GET", http.MethodGet)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/invoices/{id}/csv", "GET", http.MethodGet)
+}
+
+func (handler *handler) listBillingSubjects(response http.ResponseWriter, request *http.Request) {
+	if _, err := handler.authorizeOwnerRead(request); err != nil {
+		handler.writeAPIKeyAuthError(response, err)
+		return
+	}
+	if len(request.URL.Query()) != 0 {
+		handler.writePricingError(response, billing.ErrInvalidInput)
+		return
+	}
+	items, err := handler.billing.ListSubjects(request.Context())
+	if err != nil {
+		handler.writePricingError(response, err)
+		return
+	}
+	response.Header().Set("Cache-Control", "no-store")
+	writeJSON(response, http.StatusOK, map[string]any{"items": items})
 }
 
 func (handler *handler) listPricingPlans(response http.ResponseWriter, request *http.Request) {
