@@ -24,3 +24,19 @@ Messages 可接受客户端发出的字面查询 `?beta=true`，及普通编码�
 真实 `opencode run --pure` 在空白临时目录内只允许 `read`，通过 Chat Completions 流式工具调用、工具结果关联、原始对话保留、两个文本增量拼合；SIGINT 中断在 5 秒内传播到合成上游。未模拟靠近上下文上限时的自动压缩，亦未测试 GUI/TUI 手势。
 
 复现：设置 `TOKENMANAGER_OPENCODE_CLI` 为固定 CLI 绝对路径，`TOKENMANAGER_SOCKET_WRAPPER` 为发行版 `libsocket_wrapper.so`（实测 Ubuntu 1.4.2；另需 Python 3 和 libseccomp），运行 `go test ./internal/inference -run '^TestOpenCodeCLI$' -count=1 -v`。虚拟回环在临时目录内映射为 Unix socket；同时用 seccomp 禁用真实 IP socket，不需要 root 或修改主机防火墙。此测试不会自行下载客户端。
+
+## Cline CLI 3.0.76（Linux x86-64，实测）
+
+选择 [OpenAI Compatible provider](https://docs.cline.bot/provider-config/openai-compatible)，Base URL 为 OpenAI listener 的 `/v1`，使用 OpenAI scope 密钥和授权逻辑模型 ID。这次走官方命令行的 `cline auth --provider openai-compatible` 和 `--baseurl` 配置，而非 VS Code 扩展。日常使用时通过安全的交互流程保存密钥，别把真实密钥写入 shell 历史。
+
+实际 `--plan --auto-approve false` 保留工具审批。通过 PTY 对唯一已知的 `read_files` 和唯一临时文件路径回复一次许可；若出现其他工具、参数或第二次审批，测试终止。真实 CLI 返回文件内容、关联原始工具调用、保留上文、显示最终流式文本；SIGINT 时上游在 5 秒内取消。**纯非交互且未批准时，Cline 返回“需要 TTY 审批”的工具结果**；这不是网关故障。不建议为避免此提示而全局开启自动批准。
+
+复现：指定 `TOKENMANAGER_CLINE_CLI`（固定原生可执行文件）与上节的 `TOKENMANAGER_SOCKET_WRAPPER`，运行 `go test ./internal/inference -run '^TestClineCLI$' -count=1 -v`。
+
+## Aider 0.86.2（Linux x86-64，实测）
+
+按 [Aider 自定义端点说明](https://aider.chat/docs/llms/openai-compat.html)设置 `OPENAI_API_BASE=<OpenAI listener>/v1`、`OPENAI_API_KEY`，并使用 `--model openai/<逻辑模型 ID>`。普通 Aider 编码工作流由客户端解析编辑格式，不以 OpenAI 原生工具回调为必要条件。
+
+真实 CLI 验证四件事：`ask` 模式分片回答，`--restore-chat-history` 重启后下一次上游请求仍包含前轮助手内容和只读文件，`whole` 编辑格式将固定文本实际写入唯一临时文件，SIGINT 中断在 5 秒内传到测试上游。Git、自动提交、lint、测试、shell 建议及遥测均关闭；未测试第三方编辑插件或大上下文压缩。
+
+复现：指定 `TOKENMANAGER_AIDER_CLI`（独立环境内的 `aider` 入口）与 `TOKENMANAGER_SOCKET_WRAPPER`，运行 `go test ./internal/inference -run '^TestAiderCLI$' -count=1 -v`。测试使用自备的合成模型 metadata，使客户端无需联网刷新模型列表。

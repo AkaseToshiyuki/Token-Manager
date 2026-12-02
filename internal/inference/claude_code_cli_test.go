@@ -41,10 +41,21 @@ func TestOpenCodeCLI(t *testing.T) {
 	runCodingCLI(t, "opencode", binary, wrapper)
 }
 
+func TestClineCLI(t *testing.T) {
+	binary, wrapper := os.Getenv("TOKENMANAGER_CLINE_CLI"), os.Getenv("TOKENMANAGER_SOCKET_WRAPPER")
+	if binary == "" || wrapper == "" {
+		t.Skip("set TOKENMANAGER_CLINE_CLI and TOKENMANAGER_SOCKET_WRAPPER")
+	}
+	runCodingCLI(t, "cline", binary, wrapper)
+}
+
 func runCodingCLI(t *testing.T, client, binary, wrapper string) {
 	toolName, pathArg, listenerName := "Read", "file_path", "g.sock"
 	if client == "opencode" {
 		toolName, pathArg, listenerName = "read", "filePath", "T013039"
+	}
+	if client == "cline" {
+		toolName, listenerName = "read_files", "T013039"
 	}
 	for _, mode := range []string{"tools", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
@@ -63,7 +74,12 @@ func runCodingCLI(t *testing.T, client, binary, wrapper string) {
 					Tools    []struct{ Function struct{ Name string } }
 					Messages []chatMessage
 				}
-				if json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "physical/model" || !req.Stream || len(req.Tools) != 1 || req.Tools[0].Function.Name != toolName {
+				decodeErr := json.NewDecoder(r.Body).Decode(&req)
+				readAdvertised := false
+				for _, tool := range req.Tools {
+					readAdvertised = readAdvertised || tool.Function.Name == toolName
+				}
+				if decodeErr != nil || req.Model != "physical/model" || !req.Stream || !readAdvertised || client != "cline" && len(req.Tools) != 1 {
 					t.Error("unexpected request, tool, or upstream model")
 					w.WriteHeader(400)
 					return
@@ -80,6 +96,9 @@ func runCodingCLI(t *testing.T, client, binary, wrapper string) {
 				}
 				if n == 1 {
 					args, _ := json.Marshal(map[string]string{pathArg: fixture})
+					if client == "cline" {
+						args, _ = json.Marshal(map[string]any{"files": []map[string]string{{"path": fixture}}})
+					}
 					argString, _ := json.Marshal(string(args))
 					frame := fmt.Sprintf(`{"id":"stream","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_fixture","type":"function","function":{"name":%q,"arguments":%s}}]},"finish_reason":"tool_calls"}]}`, toolName, argString)
 					_, _ = io.WriteString(w, wire(frame, toolUsage, "[DONE]"))
@@ -142,7 +161,11 @@ func runCodingCLI(t *testing.T, client, binary, wrapper string) {
 				case <-time.After(5 * time.Second):
 					t.Fatal("client interrupt did not cancel upstream")
 				}
-				<-done
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Fatal("client did not exit after interrupt")
+				}
 				return
 			}
 			err = <-done
@@ -154,8 +177,10 @@ func runCodingCLI(t *testing.T, client, binary, wrapper string) {
 					Type, Result string
 					Failed       bool `json:"is_error"`
 					Part         struct{ Text string }
+					Text         string
+					FinishReason string
 				}
-				if json.Unmarshal(scan.Bytes(), &evt) == nil && (evt.Type == "result" && !evt.Failed && evt.Result == "finished fixture" || client == "opencode" && evt.Type == "text" && evt.Part.Text == "finished fixture") {
+				if json.Unmarshal(scan.Bytes(), &evt) == nil && (evt.Type == "result" && !evt.Failed && evt.Result == "finished fixture" || client == "opencode" && evt.Type == "text" && evt.Part.Text == "finished fixture" || client == "cline" && evt.Type == "run_result" && evt.FinishReason != "error" && evt.Text == "finished fixture") {
 					result = true
 				}
 			}
