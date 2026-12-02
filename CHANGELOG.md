@@ -1,5 +1,10 @@
 # 发行记录
 
+## 0.0.7 · 2026-12-02
+
+- 修复 DSH 的普通多轮对话：除 `reasoning_content` 外，兼容 assistant 历史中的 `reasoning`、`reasoning_text` 和受限的 `reasoning_details`，避免首轮成功、后续带思考历史的追问被网关拒绝。不改写字段名、丢弃签名或把思考拼入正文。
+- 新增真实 pi-ai 适配器三轮回归，与工具结果续轮分别验收。仍检查未知字段、非法角色、重复键和大小；无数据库迁移，无需重新配置 Key 或逻辑模型。
+
 ## 0.0.6 · 2026-12-02
 
 - OpenAI Chat Completions 支持文本块、客户端函数定义、流式参数分片及多轮工具结果回传；Claude Messages 支持对应的 `tool_use` / `tool_result` 和具名流事件。
