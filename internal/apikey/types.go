@@ -9,6 +9,9 @@ const (
 	ScopeClaude Scope = "claude"
 )
 
+const MaximumManagementInteger int64 = 9_007_199_254_740_991
+const MaximumExpiryMillis int64 = 253_402_300_799_999
+
 type Status string
 
 const (

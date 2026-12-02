@@ -6,9 +6,11 @@
 
 本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
 
-当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL 勾选器的 Web 管理页、OpenAI `GET /v1/models`、文本子集 `POST /v1/chat/completions` JSON/SSE、Claude 纯文本 `POST /v1/messages` JSON/SSE 与进程内严格优先队列已实现；结构化内容块/工具、队列公平扩展和精确计量仍为规划。
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL/限额的 Web 管理页、OpenAI `GET /v1/models`、文本子集 `POST /v1/chat/completions` JSON/SSE、Claude 纯文本 `POST /v1/messages` JSON/SSE、进程内严格优先队列、API Key 并发/RPM/TPM/日月 Token 限额、可信上游 usage/时间/错误计量、计费账单，以及 Owner 用量统计 API/Web 已实现；结构化内容块/工具、队列公平扩展与预计算聚合仍为规划。
 
 ## 1. 本切片范围
+
+Claude 文本 SSE：上游只在末尾提供输入 usage 时，终态 `message_delta.usage` 同时发送累计 `input_tokens` 与 `output_tokens`，覆盖 `message_start` 中尚未知的零值；不是增量相加。兼容目标为支持该字段覆盖语义的 Anthropic 官方 SDK，依据 [MessageDeltaUsage 类型](https://github.com/anthropics/anthropic-sdk-typescript/blob/main/src/resources/messages/messages.ts) 与 [MessageStream 合并逻辑](https://github.com/anthropics/anthropic-sdk-typescript/blob/main/src/lib/MessageStream.ts)。旧客户端若只更新 output_tokens，仍会把后到输入用量显示为零，须升级客户端；不承诺旧版或任意第三方 SDK 全兼容。
 
 本切片交付：
 
@@ -21,9 +23,9 @@
 以下能力仍为规划，不能因为本切片保存了配置就宣称已经执行：
 
 - Claude/OpenAI 的工具、结构化内容块、多模态、thinking/reasoning 等扩展能力。
-- 等待老化、同级 per-Key DRR、RPM/TPM/每 Key 并发/Token 限额执行、引擎压力采集与透明重试。
-- Token 统计、价格、额度、账单和邮件告警。
-- capability 探测与需要能力条件的路由。
+- 等待老化、同级 per-Key DRR、上游引擎压力端点采集与透明重试；Key 基础限额执行已实现。
+- Token 预计算聚合/用量 CSV、金额额度和 adjustment；价格、实时账本、内部账单 API/Web/CSV 与邮件告警已实现。
+- 基于 capability 条件的路由；证据化能力元数据发现已实现。
 
 ## 2. 逻辑模型
 
@@ -52,6 +54,13 @@
 PATCH 对目标使用完整集合替换，并与 LogicalModel revision 在同一事务中 CAS。禁止用多次独立写入形成调用方可观察到的半配置。
 
 ## 3. API Key 格式与摘要
+
+### 管理整数范围与历史数据
+
+- 新建/更新 Key 和分组批量设置的非空限额必须是 1–9,007,199,254,740,991 的整数（JavaScript 安全整数）；越界返回 validation_failed，不允许静默舍入。
+- 已有数据库中超出该范围的 int64 限额保留原值，不自动截断或迁移；管理只读投影将此类值编码为十进制字符串，Web 可读取并精确显示。编辑此类 Key 时必须先将该限额改为支持的整数或不限，不能直接把历史大值按浮点数写回。
+- 新的过期时间必须在 Unix 毫秒 0–253402300799999（公元 9999 年末）范围内，并仍满足不早于创建时间。历史超范围日期显示为不可编辑的原始值，修正后才能提交；不修改历史数据库值。
+- 已发起上游但未知 usage 的请求保留本次准入 Token 预算，且持久化后重启继续计入；不把预算伪装成实际用量或收费。未发起 attempt 的已结算请求释放 Token 预算；RPM 不回退。详见计量契约。
 
 ### 3.1 明文格式
 
@@ -95,18 +104,32 @@ master key 不可用或 metadata 不匹配时，进程必须像后端凭据解�
 
 ## 4. API Key 资源与生命周期
 
+### 2026-10-08 分组批量管理契约
+
+- 分组是管理维度，不是共享配额池。每个 Key 最多属于一个组，独立计数和计费；入组/离组不改变已有权限、优先级、限额或凭据。新建 Key 后可在成员管理中加入组。
+- Owner 可创建/重命名/删除分组及编辑成员；删除分组仅解除成员关系，不撤销 Key。组名大小写不敏感唯一，成员变更、重命名和批量操作需要组 revision 乐观锁。跨组移动需先移出原组。
+- `GET/POST /api/admin/v1/api-key-groups`、`PATCH/DELETE /api/admin/v1/api-key-groups/{id}`、`PUT /api/admin/v1/api-key-groups/{id}/members`、`PATCH /api/admin/v1/api-key-groups/{id}/limits`；仅 Owner 会话，所有写操作检查 CSRF/Origin，响应 no-store。
+- 批量限额支持并发、RPM、TPM、日/月 Token；省略字段保持原值，显式 null 表示取消该限额，正整数设置新值。必须至少提交一项。组限额操作是对当前未撤销成员的一次原子更新，不自动影响以后入组的 Key。不修改模型权限、协议、优先级或账单。
+- 组更新和所有受影响 Key revision/audit 在一个事务中提交；失败全部回滚。旧 Key 编辑请求因 revision 过期返回冲突。审计仅保存资源 ID、字段名和计数，不保存凭据。
+- 新请求使用更新后的限额；已受理请求不强制中断。当前进程中已运行请求、已缓存窗口和预占必须在限额切换后继续计数，不能通过批量调额重置用量；运行中不设限的 Key 后续设限也受此约束。
+
 API Key 资源包含：
 
 - 稳定 id、管理员可读 name、显示 prefix。
 - `priority`：整数 0–10，0 最高；客户端请求不能覆盖。
 - `scopes`：闭合集合 `openai`、`claude`；至少一个。
 - `model_grants`：LogicalModel id 集合；空集合表示无模型权限，不表示全部权限。
+- 管理接口输出的 Key 资源始终以 JSON 数组返回 `model_grants`，零授权为 `[]`。管理页面读取旧版本的显式 `null` 时仅视作零授权；缺失或其他错误类型不得作为有效授权。模型目录的加载错误不应隐藏已成功取得的 Key。
 - 可空 `expires_at`（UTC Unix 毫秒）。到期条件为 `now >= expires_at`。
 - 可空基础限额：`max_concurrency`、`requests_per_minute`、`tokens_per_minute`、`daily_token_limit`、`monthly_token_limit`；非空值必须为正整数。
 - `status`：`active` 或 `revoked`；revoke 是终态。
 - revision、created/updated/revoked 时间。
 
 创建 Key 时同时创建首个 credential。轮换在同一事务中创建新 credential，并把现有 credential 的 `valid_until` 设置为 `now + overlap_seconds`；overlap 范围 0–86400 秒。每个 Key 同时最多两个未过期 credential，重复轮换必须先使更旧 credential 失效。查看始终返回最新的未撤销 credential；Key 已撤销时必须拒绝查看，不恢复废弃凭据。
+
+Web 轮换表单要求显式填写重叠秒数，空白不得解释为 0；显式 0 仍表示立即使旧凭据失效。
+
+轮换提交后禁用全部取消入口和并发生命周期动作，失败后重新读取状态并显示结果；晚到响应不能关闭其他操作或重新展示已卸载页面的秘密。秘密显示期限从第一次显示起固定为 60 秒，父组件重渲染不能延长。
 
 修改 name、priority、scope、grant、expiry 或限额需要 revision CAS。撤销 Key 在同一事务中将资源标为 revoked、使全部 credential 失效并使 revision 加 1。没有正向鉴权缓存的首个实现必须保证撤销事务提交后的新请求立即失败；未来若加入缓存，必须在提交前定义并测试跨请求失效上限。
 
@@ -148,6 +171,13 @@ PATCH  /api/admin/v1/api-keys/{id}
 DELETE /api/admin/v1/api-keys/{id}
 POST   /api/admin/v1/api-keys/{id}/rotate
 POST   /api/admin/v1/api-keys/{id}/reveal
+GET    /api/admin/v1/usage
+GET    /api/admin/v1/pricing-plans
+POST   /api/admin/v1/pricing-plans
+GET    /api/admin/v1/pricing-plans/{id}
+POST   /api/admin/v1/pricing-plans/{id}/versions
+GET    /api/admin/v1/pricing-assignments
+POST   /api/admin/v1/api-keys/{id}/pricing
 ```
 
 请求必须是 strict JSON 并遵守管理 body 上限。列表响应不分页的首个实现最多允许 1000 个 active 资源；达到上限后创建返回 409，后续扩展分页前不得静默截断。
@@ -175,6 +205,8 @@ POST   /api/admin/v1/api-keys/{id}/reveal
 PATCH 额外要求 `revision`；其他字段可以省略，但 `targets` 一旦出现就是完整替换。响应可以显示 Backend 名称、上游 model id 和当前 availability 的安全投影，但不得显示 Backend URL、凭据或 provider 原始响应。
 
 ### 6.2 API Key 创建与按需查看
+
+Owner 在 API Keys 页及创建、查看、轮换后的凭据弹窗中可查看两个协议的 SDK Base URL 和完整 POST 地址。只读接口 `GET /api/admin/v1/inference-listeners` 只返回推理监听的主机与端口，停用协议为 null。通配监听在界面中使用管理页面的主机名，不沿用管理端口或 HTTPS 协议；这些是网关原生 HTTP 直连地址，不是反向代理的外部 URL，也不是上游模型地址。显示地址不代表授予权限，页面不得向推理端发送管理凭据或自动发起推理。
 
 ```json
 {
@@ -238,6 +270,18 @@ rotate 要求 `{ "revision": 2, "overlap_seconds": 300 }`，返回新 resource �
 
 成功鉴权生成内部只读 principal：API Key id/revision、priority、scope、model grants、limits 和 authenticated_at。上下文中不得放 raw key、secret 或 digest。每个请求只允许验证一次；协议、路由、调度和计量读取同一 principal 快照。
 
+### 7.4 API Key 限额执行
+
+Chat Completions 与 Messages 在完成鉴权、严格解析请求和 LogicalModel ACL 解析后、创建计量记录和进入调度队列前执行同一个进程内限额器：
+
+- `max_concurrency` 对已接纳且尚未完成的该 Key 请求计数；完成、失败、取消和计量创建失败都必须幂等释放。
+- `requests_per_minute` 使用 UTC 固定分钟半开窗口，所有已接纳请求都计数，后续失败不返还请求次数。
+- `tokens_per_minute`、`daily_token_limit` 和 `monthly_token_limit` 分别使用 UTC 固定分钟、自然日和自然月半开窗口。接纳时按请求 body 估算输入 Token，并使用调用方声明的输出上限（未声明时 512）原子预占；可信上游 input+output usage 更正预算；已发起 attempt 但没有可信 usage 的终态请求保留准入预算，未发起 attempt 的终态请求释放 Token 预算。预算不是实际计量，也不进入财务账本。
+- 首次访问当前窗口时从持久化 `logical_requests` 读取该 Key 的请求计数与配额 charge/预算基线，之后由单进程内存原子维护；因此进程重启不会把当前 UTC 窗口的已持久化预算清零。读取失败必须 fail closed，不能绕过限额。
+- 同时配置多个限制时全部必须通过；任一预占超过上限都不创建 LogicalRequest、不进入队列、不联系上游，并返回 429 和到相应固定窗口边界的 `Retry-After`（并发限制返回短暂重试）。OpenAI 返回稳定 quota code，Claude 映射为 `rate_limit_error`。
+
+V1 只支持单 TokenManager 进程；多个网关实例不会共享内存预占，不能以此模式共同服务同一 Key。金额额度、分布式限额、滑动窗口和管理员强制中断既有请求仍为规划。
+
 ## 8. `GET /v1/models`
 
 OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
@@ -264,7 +308,7 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 - 选定目标后以精确 Backend revision 借用凭据并重写请求 `model` 为真实上游 id；响应 JSON/SSE 中的 `model` 必须重写回稳定 LogicalModel name。
 - JSON 响应最大 16 MiB；SSE 单事件最大 1 MiB、总流最大 64 MiB，总调用 deadline 为 10 分钟。
 - 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；首个 SSE 事件之后发生错误只终止流，不拼接 JSON 错误，也不透明重试。
-- 当前切片不保存 Prompt 或响应正文。Token 精确计量、透明故障改投、等待老化、同级 per-Key DRR 和 per-Key 限额仍为规划。
+- 当前切片不保存 Prompt 或响应正文。可信上游精确 usage 和请求/attempt 时间已经落库；per-Key 基础限额已在入队前执行，tokenizer/估算来源、透明故障改投、等待老化和同级 per-Key DRR 仍为规划。
 
 ## 8.2 `POST /v1/messages` 首个兼容范围
 
@@ -275,7 +319,7 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 - 支持 `stream`、`temperature`、`top_p`、最多四项非空 `stop_sequences` 和受限 `metadata.user_id`；`top_k`、service_tier、container、mcp_servers 等未知或不可可靠翻译的字段返回 400。
 - 请求翻译为上游 `/v1/chat/completions`：system 成为首条 system message，`max_tokens`、采样参数、stop 与 user id 做等义字段映射；真实物理 model id 只存在于受限上游请求。
 - 非流式响应映射为 `type: message`、`role: assistant`、单个 text content block、逻辑 model name、stop reason/sequence 与 input/output usage；只接受一个文本 choice。对外 `id` 使用上游 id 的单向摘要派生为 `msg_…`，不原样暴露上游标识。
-- 流式请求强制向兼容上游请求 usage，响应使用命名 SSE，顺序为 `message_start`、`content_block_start`、零或多个 `content_block_delta`、`content_block_stop`、`message_delta`、`message_stop`；上游 `[DONE]` 不暴露。OpenAI usage 通常只在末尾可得，因此首个 `message_start.usage.input_tokens` 暂为 0，末尾累计 output tokens 会进入 `message_delta` 和内部观测；精确客户端流式 input usage 随独立计量层实现。
+- 流式请求强制向兼容上游请求 usage，响应使用命名 SSE，顺序为 `message_start`、`content_block_start`、零或多个 `content_block_delta`、`content_block_stop`、`message_delta`、`message_stop`；上游 `[DONE]` 不暴露。OpenAI usage 通常只在末尾可得，因此首个 `message_start.usage.input_tokens` 暂为 0，末尾累计 output tokens 会进入 `message_delta`，完整 input/output usage 同时进入内部精确计量。
 - 与 OpenAI 代理复用实时双重 Catalog 检查、API Key priority 队列、容量租约、精确 Backend revision 凭据借用、SSRF/DNS rebinding 防护以及 10 分钟总 deadline。
 - 错误使用 Claude `type: error` envelope；上游正文、header、物理模型、Backend 拓扑、Prompt 与响应正文不进入错误、普通日志或持久化。
 
@@ -302,6 +346,8 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 访问日志只能包含 request id、listener、method、路由模板、status、duration 和经过授权的 API Key 显示 prefix。禁止记录 Authorization、x-api-key、Cookie、query、body、Prompt、响应正文、digest 或完整 public-id。
 
 ## 10. 必须通过的测试
+
+运行中调整限额：所有正式 API Key（包括当前不限额的 Key）持续维护并发与 UTC 分钟/日/月窗口，请求进入时载入持久化基线并预留估算 Token，完成时校正实际 Token。新启用或降低限额不得漏算已有请求；基线读取失败时拒绝准入。窗口内仅首次载入基线，不因分组修改重置计数；无 API Key ID 的开发 principal 保持不限额旁路。
 
 - 格式解析拒绝所有长度、分隔符、字符集和重复 header 变体；不存在的 public-id 也执行固定形状摘要工作。
 - 10,000 次生成无 public-id/secret 重复；故障 reader 不产生部分资源。

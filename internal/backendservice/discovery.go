@@ -73,7 +73,8 @@ func (prober *Prober) DiscoverModelsWithPermit(
 	models := make([]catalog.DiscoveredModel, len(discovery.Models))
 	for index, model := range discovery.Models {
 		models[index] = catalog.DiscoveredModel{
-			UpstreamModelID: model.ID, OwnedBy: model.OwnedBy, MetadataJSON: "{}",
+			UpstreamModelID: model.ID, OwnedBy: model.OwnedBy,
+			MetadataJSON: safeModelMetadata(kind, model),
 		}
 	}
 	return DiscoveryResult{

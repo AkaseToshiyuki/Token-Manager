@@ -1,0 +1,128 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"reflect"
+	"testing"
+	"testing/fstest"
+)
+
+func TestProviderUpgradePreservesPopulatedReferencesAndGuards(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("PRAGMA foreign_keys=ON"); err != nil {
+		t.Fatal(err)
+	}
+	old := testMigrationMap(t)
+	delete(old, "0015_sglang_provider.sql")
+	delete(old, "0016_api_key_groups.sql")
+	delete(old, "0017_quota_budgets.sql")
+	if err = Migrate(ctx, db, old); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+ INSERT INTO backends(id,name,base_url,configured_provider,enabled,revision,created_at,updated_at) VALUES('backend','fixture','http://localhost:8000','vllm',0,1,1,1);
+ INSERT INTO backend_credentials VALUES('backend','bearer','00000000000000000000000000000000',1,'aes-256-gcm',zeroblob(12),zeroblob(17),1,1);
+ INSERT INTO physical_models(id,backend_id,upstream_model_id,availability,first_seen_at,last_seen_at,metadata_json) VALUES('physical','backend','fixture','available',1,1,'{}');
+ INSERT INTO logical_models(id,name,enabled,revision,created_at,updated_at) VALUES('logical','fixture',1,1,1,1);
+ INSERT INTO route_targets VALUES('logical','physical',1,100,2,1,1);
+ `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory := func() map[string]string {
+		rows, err := db.Query("SELECT name,sql FROM sqlite_master WHERE type='trigger' ORDER BY name")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		result := map[string]string{}
+		for rows.Next() {
+			var name, sql string
+			if err = rows.Scan(&name, &sql); err != nil {
+				t.Fatal(err)
+			}
+			result[name] = sql
+		}
+		if err = rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	before := inventory()
+	if err = Migrate(ctx, db, testMigrationMap(t)); err != nil {
+		t.Fatal(err)
+	}
+	after := inventory()
+	for name, definition := range before {
+		if name == "provider_evidence_canonical_insert_guard" {
+			if after[name] == "" {
+				t.Fatal("lost canonical guard")
+			}
+			continue
+		}
+		if after[name] != definition {
+			t.Fatalf("changed or lost trigger %s", name)
+		}
+	}
+	for _, table := range []string{"backends", "backend_credentials", "physical_models", "logical_models", "route_targets"} {
+		var count int
+		if err = db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("lost %s: %d %v", table, count, err)
+		}
+	}
+	var fk, legacy int
+	if err = db.QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueryRow("PRAGMA legacy_alter_table").Scan(&legacy); err != nil {
+		t.Fatal(err)
+	}
+	if fk != 1 || legacy != 0 {
+		t.Fatal("pragmas not restored")
+	}
+	if _, err = db.Exec("UPDATE backends SET enabled=1 WHERE id='backend'"); err == nil {
+		t.Fatal("proof bypass after upgrade")
+	}
+	if _, err = db.Exec("DELETE FROM backends WHERE id='backend'"); err == nil {
+		t.Fatal("FK bypass after upgrade")
+	}
+	if err = Migrate(ctx, db, testMigrationMap(t)); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after, inventory()) {
+		t.Fatal("rerun changed guards")
+	}
+}
+
+func TestRebuildForeignKeyFailureRollsBackAndRestoresConnection(t *testing.T) {
+	s, err := Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	migrations := testMigrationMap(t)
+	name := fmt.Sprintf("%04d_invalid_rebuild.sql", nextMigrationVersion(t, migrations))
+	migrations[name] = &fstest.MapFile{Data: []byte(`-- tokenmanager: rebuild-tables
+ CREATE TABLE bad_child(id TEXT REFERENCES backends(id)); INSERT INTO bad_child VALUES('missing');`)}
+	if err = Migrate(context.Background(), s.DB(), migrations); err == nil {
+		t.Fatal("committed broken FK graph")
+	}
+	var count, fk int
+	if err = s.DB().QueryRow("SELECT count(*) FROM sqlite_master WHERE name='bad_child'").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DB().QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 || fk != 1 {
+		t.Fatalf("rollback/restoration=%d/%d", count, fk)
+	}
+}

@@ -171,6 +171,18 @@ func estimatedChatWork(request chatRequest, rawBytes int) float64 {
 	return float64(input + output)
 }
 
+func estimatedChatTokens(request chatRequest, rawBytes int) int64 {
+	output := defaultEstimatedOutput
+	if request.MaxTokens != nil {
+		output = *request.MaxTokens
+	}
+	if request.MaxCompletionTokens != nil {
+		output = *request.MaxCompletionTokens
+	}
+	input := max(1, (rawBytes+3)/4)
+	return int64(input) + int64(output)
+}
+
 func rewriteChatModel(request chatRequest, upstreamModel string) ([]byte, error) {
 	if strings.TrimSpace(upstreamModel) == "" {
 		return nil, errInvalidChatRequest
@@ -182,6 +194,13 @@ func rewriteChatModel(request chatRequest, upstreamModel string) ([]byte, error)
 		return nil, fmt.Errorf("%w: encode upstream request", errInvalidChatRequest)
 	}
 	return encoded, nil
+}
+
+func rewriteChatUpstreamRequest(request chatRequest, upstreamModel string) ([]byte, error) {
+	if request.Stream {
+		request.StreamOptions = &streamOptions{IncludeUsage: true}
+	}
+	return rewriteChatModel(request, upstreamModel)
 }
 
 func finiteRange(value, minimum, maximum float64) bool {

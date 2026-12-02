@@ -364,6 +364,73 @@ func TestRecoveryResetsPasswordRevokesSessionsAndKeepsSetupClosed(t *testing.T) 
 	}
 }
 
+func TestRecoveryRejectsInFlightLoginAcrossIndependentStores(t *testing.T) {
+	for _, replacement := range []string{testNewPassword, testOwnerPassword} {
+		t.Run(fmt.Sprintf("same-password=%v", replacement == testOwnerPassword), func(t *testing.T) {
+			service, database, tokenPath := newTestService(t)
+			defer database.Close()
+			original := setupTestOwner(t, service, tokenPath)
+			secondStore, err := store.Open(context.Background(), database.Path())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer secondStore.Close()
+			recovery, err := New(context.Background(), secondStore.DB(), testAuthConfig(tokenPath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Identical timestamps rule out a timestamp-only credential check.
+			base := time.Now().Truncate(time.Millisecond)
+			recovery.now = func() time.Time { return base }
+			verified, resume := make(chan struct{}), make(chan struct{})
+			var pause, release sync.Once
+			defer release.Do(func() { close(resume) })
+			service.now = func() time.Time {
+				pause.Do(func() { close(verified); <-resume })
+				return base
+			}
+			finished := make(chan error, 1)
+			go func() {
+				_, err := service.Login(context.Background(), LoginInput{Username: "owner", Password: testOwnerPassword}, RequestMeta{})
+				finished <- err
+			}()
+			select {
+			case <-verified:
+			case <-time.After(5 * time.Second):
+				t.Fatal("login did not reach its post-verification barrier")
+			}
+			if err := recovery.ResetOwnerPassword(context.Background(), "owner", replacement); err != nil {
+				t.Fatal(err)
+			}
+			release.Do(func() { close(resume) })
+			select {
+			case err := <-finished:
+				if !errors.Is(err, ErrInvalidCredentials) {
+					t.Fatalf("stale-password login = %v, want invalid credentials", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("login did not finish")
+			}
+			if _, err := recovery.Authenticate(context.Background(), original.Session.Token); !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("old session = %v, want unauthorized", err)
+			}
+			var activeSessions, loginSuccesses int
+			if err := secondStore.DB().QueryRow("SELECT COUNT(*) FROM admin_sessions WHERE revoked_at IS NULL").Scan(&activeSessions); err != nil {
+				t.Fatal(err)
+			}
+			if err := secondStore.DB().QueryRow("SELECT COUNT(*) FROM audit_logs WHERE event_type = 'admin.login' AND outcome = 'success'").Scan(&loginSuccesses); err != nil {
+				t.Fatal(err)
+			}
+			if activeSessions != 0 || loginSuccesses != 0 {
+				t.Fatalf("stale verification created sessions=%d/success audits=%d", activeSessions, loginSuccesses)
+			}
+			if _, err := recovery.Login(context.Background(), LoginInput{Username: "owner", Password: replacement}, RequestMeta{}); err != nil {
+				t.Fatalf("current-password login: %v", err)
+			}
+		})
+	}
+}
+
 func TestDatabaseProtectsLastOwnerAndAppendOnlyRedactedAudit(t *testing.T) {
 	service, database, tokenPath := newTestService(t)
 	defer database.Close()

@@ -6,6 +6,7 @@ import "context"
 // OpenAI-compatible fallback. The order is a frozen security contract.
 func AutoDetect(ctx context.Context, client ProbeClient) (Detection, error) {
 	ordered := []Adapter{
+		NewSGLangAdapter(),
 		NewVLLMAdapter(),
 		NewLlamaCPPAdapter(),
 		NewGenericOpenAIAdapter(),
@@ -35,7 +36,7 @@ func SelectProvider(configured Kind, evidence Detection) (Selection, error) {
 		selection.Effective = evidence.Provider
 		selection.Evidence = evidence
 		return selection, nil
-	case KindVLLM, KindLlamaCPP, KindGenericOpenAI:
+	case KindVLLM, KindLlamaCPP, KindSGLang, KindGenericOpenAI:
 		selection.Effective = configured
 		if validDetection(evidence) {
 			selection.Evidence = evidence
@@ -52,6 +53,9 @@ func validDetection(detection Detection) bool {
 		return false
 	}
 	switch detection.Provider {
+	case KindSGLang:
+		return detection.Confidence == ConfidenceHigh && detection.Source == EvidenceModelInfoEndpoint &&
+			detection.Code == EvidenceSGLangModelInfoJSON && detection.Summary == "SGLang model information contract matched"
 	case KindVLLM:
 		return (detection.Confidence == ConfidenceHigh || detection.Confidence == ConfidenceMedium) &&
 			detection.Source == EvidenceVersionEndpoint && detection.Code == EvidenceVLLMVersionJSON &&

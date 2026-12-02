@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/provider"
 )
 
 func TestDiscoverModelsWithPermitUsesOnlyBoundedModelsEndpoint(t *testing.T) {
@@ -31,7 +32,8 @@ func TestDiscoverModelsWithPermitUsesOnlyBoundedModelsEndpoint(t *testing.T) {
 	}
 	if result.BackendID != "discovery-backend" || result.ObservedAt != observed.UTC().Truncate(time.Millisecond) ||
 		!result.Models.Complete || len(result.Models.Models) != 1 ||
-		result.Models.Models[0].UpstreamModelID != "model-a" || result.Models.Models[0].OwnedBy != "team" {
+		result.Models.Models[0].UpstreamModelID != "model-a" || result.Models.Models[0].OwnedBy != "team" ||
+		result.Models.Models[0].MetadataJSON != safeModelMetadata(provider.KindVLLM, provider.Model{ID: "model-a", OwnedBy: "team"}) {
 		t.Fatalf("discovery result = %+v", result)
 	}
 	requests, _ := upstream.snapshot()

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
@@ -98,11 +99,11 @@ type rotateAPIKeyRequest struct {
 }
 
 type apiKeyLimitsResponse struct {
-	MaxConcurrency    *int64 `json:"max_concurrency"`
-	RequestsPerMinute *int64 `json:"requests_per_minute"`
-	TokensPerMinute   *int64 `json:"tokens_per_minute"`
-	DailyTokenLimit   *int64 `json:"daily_token_limit"`
-	MonthlyTokenLimit *int64 `json:"monthly_token_limit"`
+	MaxConcurrency    any `json:"max_concurrency"`
+	RequestsPerMinute any `json:"requests_per_minute"`
+	TokensPerMinute   any `json:"tokens_per_minute"`
+	DailyTokenLimit   any `json:"daily_token_limit"`
+	MonthlyTokenLimit any `json:"monthly_token_limit"`
 }
 
 type apiKeyResourceResponse struct {
@@ -113,7 +114,7 @@ type apiKeyResourceResponse struct {
 	Status      apikey.Status        `json:"status"`
 	Scopes      []apikey.Scope       `json:"scopes"`
 	ModelGrants []string             `json:"model_grants"`
-	ExpiresAt   *int64               `json:"expires_at"`
+	ExpiresAt   any                  `json:"expires_at"`
 	Limits      apiKeyLimitsResponse `json:"limits"`
 	Revision    int64                `json:"revision"`
 	CreatedAt   int64                `json:"created_at"`
@@ -121,6 +122,7 @@ type apiKeyResourceResponse struct {
 }
 
 func (handler *handler) registerAPIKeyRoutes(mux *http.ServeMux) {
+	handler.registerAPIKeyGroupRoutes(mux)
 	mux.HandleFunc("GET /api/admin/v1/api-keys", handler.listAPIKeys)
 	mux.HandleFunc("POST /api/admin/v1/api-keys", handler.createAPIKey)
 	mux.HandleFunc("GET /api/admin/v1/api-keys/{id}", handler.getAPIKey)
@@ -415,17 +417,27 @@ func apiKeyResponse(resource apikey.Resource) apiKeyResourceResponse {
 		ID: resource.ID, Name: resource.Name, Prefix: resource.Prefix,
 		Priority: resource.Priority, Status: resource.Status,
 		Scopes:      append([]apikey.Scope(nil), resource.Scopes...),
-		ModelGrants: append([]string(nil), resource.ModelGrants...),
-		ExpiresAt:   resource.ExpiresAt,
+		ModelGrants: append([]string{}, resource.ModelGrants...),
+		ExpiresAt:   managementInteger(resource.ExpiresAt),
 		Limits: apiKeyLimitsResponse{
-			MaxConcurrency:    resource.Limits.MaxConcurrency,
-			RequestsPerMinute: resource.Limits.RequestsPerMinute,
-			TokensPerMinute:   resource.Limits.TokensPerMinute,
-			DailyTokenLimit:   resource.Limits.DailyTokenLimit,
-			MonthlyTokenLimit: resource.Limits.MonthlyTokenLimit,
+			MaxConcurrency:    managementInteger(resource.Limits.MaxConcurrency),
+			RequestsPerMinute: managementInteger(resource.Limits.RequestsPerMinute),
+			TokensPerMinute:   managementInteger(resource.Limits.TokensPerMinute),
+			DailyTokenLimit:   managementInteger(resource.Limits.DailyTokenLimit),
+			MonthlyTokenLimit: managementInteger(resource.Limits.MonthlyTokenLimit),
 		},
 		Revision: resource.Revision, CreatedAt: resource.CreatedAt, UpdatedAt: resource.UpdatedAt,
 	}
+}
+
+func managementInteger(value *int64) any {
+	if value == nil {
+		return nil
+	}
+	if *value > apikey.MaximumManagementInteger {
+		return strconv.FormatInt(*value, 10)
+	}
+	return *value
 }
 
 func apiKeyCreateInput(request createAPIKeyRequest) apikey.CreateInput {

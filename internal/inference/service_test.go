@@ -16,8 +16,24 @@ import (
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/quota"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 )
+
+type staticQuotaUsage struct {
+	requests int64
+	tokens   int64
+	calls    atomic.Int64
+}
+
+func (usage *staticQuotaUsage) UsageTotals(context.Context, string, time.Time, time.Time) (int64, int64, error) {
+	usage.calls.Add(1)
+	return usage.requests, usage.tokens, nil
+}
+
+func quotaLimiterWithUsage(usage *staticQuotaUsage) *quota.Limiter {
+	return quota.NewLimiter(usage)
+}
 
 type fakeInferenceCatalog struct {
 	dispatch         catalog.DispatchModel
@@ -113,9 +129,19 @@ func TestServiceProxiesChatWithPhysicalRequestAndLogicalResponse(t *testing.T) {
 }
 
 func TestServiceProxiesBoundedSSEAndHidesTopology(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+	var upstreamIncludeUsage bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		var body struct {
+			StreamOptions *streamOptions `json:"stream_options"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil || body.StreamOptions == nil {
+			t.Errorf("upstream stream options = %+v err=%v", body.StreamOptions, err)
+		} else {
+			upstreamIncludeUsage = body.StreamOptions.IncludeUsage
+		}
 		response.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(response, "data: {\"model\":\"physical-secret\",\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n")
+		_, _ = io.WriteString(response, "data: {\"model\":\"physical-secret\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":1}}\n\n")
 		_, _ = io.WriteString(response, "data: [DONE]\n\n")
 	}))
 	defer upstream.Close()
@@ -125,9 +151,10 @@ func TestServiceProxiesBoundedSSEAndHidesTopology(t *testing.T) {
 	}
 	response := serveChat(service, apikey.Principal{ModelGrants: []string{"logical-1"}},
 		`{"model":"logical/chat","messages":[{"role":"user","content":"hello"}],"stream":true}`)
-	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "text/event-stream" ||
+	if response.Code != http.StatusOK || !upstreamIncludeUsage || response.Header().Get("Content-Type") != "text/event-stream" ||
 		!strings.Contains(response.Body.String(), `"model":"logical/chat"`) ||
-		strings.Contains(response.Body.String(), "physical-secret") || !strings.HasSuffix(response.Body.String(), "data: [DONE]\n\n") {
+		strings.Contains(response.Body.String(), "physical-secret") || strings.Contains(response.Body.String(), `"usage"`) ||
+		!strings.HasSuffix(response.Body.String(), "data: [DONE]\n\n") {
 		t.Fatalf("response=%d headers=%v body=%q", response.Code, response.Header(), response.Body.String())
 	}
 }
@@ -252,6 +279,41 @@ func TestServiceEnforcesHardTargetCapacityAndReleasesLease(t *testing.T) {
 	}
 	if calls.Load() != 2 || service.broker.QueueSnapshot().Waiting != 0 {
 		t.Fatalf("upstream calls/queue = %d/%+v", calls.Load(), service.broker.QueueSnapshot())
+	}
+}
+
+func TestServiceRejectsOpenAIQuotaBeforeMeteringQueueAndUpstream(t *testing.T) {
+	var upstreamCalls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		upstreamCalls.Add(1)
+	}))
+	defer upstream.Close()
+	usage := &staticQuotaUsage{tokens: 100}
+	meter := &fakeMeter{}
+	service, err := NewService(inferenceCatalogForURL(upstream.URL), scheduler.NewBroker(), Options{
+		Limiter: quotaLimiterWithUsage(usage),
+		Meter:   meter,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := int64(100)
+	response := serveChat(service, apikey.Principal{
+		APIKeyID: "key-limited", ModelGrants: []string{"logical-1"},
+		Limits: apikey.Limits{TokensPerMinute: &limit},
+	}, `{"model":"logical/chat","messages":[{"role":"user","content":"secret-input"}]}`)
+	if response.Code != http.StatusTooManyRequests || response.Header().Get("Retry-After") == "" ||
+		!strings.Contains(response.Body.String(), `"type":"rate_limit_error"`) ||
+		!strings.Contains(response.Body.String(), `"code":"token_rate_limit_exceeded"`) {
+		t.Fatalf("quota response=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
+	}
+	if upstreamCalls.Load() != 0 || usage.calls.Load() != 3 || service.broker.QueueSnapshot().Waiting != 0 {
+		t.Fatalf("quota rejection reached downstream: upstream=%d baseline=%d queue=%+v", upstreamCalls.Load(), usage.calls.Load(), service.broker.QueueSnapshot())
+	}
+	meter.mu.Lock()
+	defer meter.mu.Unlock()
+	if len(meter.requests) != 0 || len(meter.attempts) != 0 || len(meter.finals) != 0 {
+		t.Fatalf("quota rejection was metered: %d/%d/%d", len(meter.requests), len(meter.attempts), len(meter.finals))
 	}
 }
 

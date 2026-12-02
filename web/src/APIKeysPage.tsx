@@ -12,16 +12,28 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import InferenceAddresses from './InferenceAddresses';
+import APIKeyGroups from './APIKeyGroups';
 import {
   AdminApiError,
   type APIKeyInput,
   type APIKeyLimits,
   type APIKeyResource,
   type APIKeyScope,
+  type InferenceListeners,
   type LogicalModelResource,
   adminErrorMessage,
   createAPIKey,
+  getInferenceListeners,
   listAPIKeys,
   listLogicalModels,
   patchAPIKey,
@@ -72,8 +84,9 @@ function integerOrNull(value: string): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : Number.NaN;
 }
 
-function dateTimeInput(value: number | null): string {
+function dateTimeInput(value: number | string | null): string {
   if (value === null) return '';
+  if (typeof value === 'string' || value > 253_402_300_799_999) return String(value);
   const date = new Date(value);
   const offset = date.getTimezoneOffset() * 60_000;
   return new Date(value - offset).toISOString().slice(0, 16);
@@ -108,12 +121,13 @@ function inputFromForm(form: KeyFormState): { input?: APIKeyInput; error?: strin
   if (scopes.length === 0) return { error: '至少选择一个 API 格式。' };
   const limitValues = limitFields.map(([field]) => integerOrNull(form[field]));
   if (limitValues.some((value) => Number.isNaN(value))) {
-    return { error: '限额必须留空或输入正整数。' };
+    return { error: '限额必须留空或输入 1–9007199254740991 的整数；历史超大值需先修正。' };
   }
   let expiresAt: number | null = null;
   if (form.expiresAt) {
     expiresAt = new Date(form.expiresAt).getTime();
-    if (!Number.isSafeInteger(expiresAt)) return { error: '过期时间无效。' };
+    if (!Number.isSafeInteger(expiresAt) || expiresAt < 0 || expiresAt > 253_402_300_799_999)
+      return { error: '过期时间无效；历史超范围日期需先修正。' };
   }
   const limits: APIKeyLimits = {
     max_concurrency: limitValues[0],
@@ -134,8 +148,10 @@ function inputFromForm(form: KeyFormState): { input?: APIKeyInput; error?: strin
   };
 }
 
-function formatDate(value: number | null): string {
+function formatDate(value: number | string | null): string {
   if (value === null) return '永不过期';
+  if (typeof value === 'string' || value > 253_402_300_799_999)
+    return `超出日期范围（${value} ms）`;
   return new Intl.DateTimeFormat('zh-CN', {
     year: 'numeric',
     month: '2-digit',
@@ -157,7 +173,7 @@ function KeyEditor({
   logicalModels: LogicalModelResource[];
   onCancel: () => void;
   onSaved: (resource: APIKeyResource) => void;
-  onIssued: (title: string, value: string) => void;
+  onIssued: (title: string, value: string, scopes: APIKeyScope[]) => void;
   onConflict: (message: string) => Promise<void>;
 }) {
   const [form, setForm] = useState<KeyFormState>(() => formFor(editing));
@@ -209,7 +225,7 @@ function KeyEditor({
       } else {
         const issued = await createAPIKey(parsed.input);
         onSaved(issued.resource);
-        onIssued('新 API Key', issued.api_key);
+        onIssued('新 API Key', issued.api_key, issued.resource.scopes);
       }
     } catch (cause) {
       if (cause instanceof AdminApiError && cause.code === 'revision_conflict') {
@@ -226,7 +242,6 @@ function KeyEditor({
     <section className="panel key-editor" aria-labelledby="key-editor-title">
       <div className="panel__heading">
         <div>
-          <span className="eyebrow">{editing ? '修改访问策略' : '发放凭据'}</span>
           <h2 id="key-editor-title">{editing ? `编辑 ${editing.name}` : '创建 API Key'}</h2>
         </div>
         <button
@@ -299,7 +314,7 @@ function KeyEditor({
         </fieldset>
         <fieldset className="key-model-field">
           <legend>逻辑模型权限</legend>
-          <p>仅勾选的 LogicalModel 可被该 Key 使用；不勾选表示无模型权限。</p>
+          <p>仅可访问勾选的模型；不勾选则无模型权限。</p>
           {logicalModels.length === 0 && unavailableGrants.length === 0 ? (
             <div className="key-model-field__empty">尚无可授权的逻辑模型，请先建立模型路由池。</div>
           ) : (
@@ -384,19 +399,23 @@ function KeyEditor({
   );
 }
 
-function SecretDialog({
+export function SecretDialog({
+  children,
   title,
   value,
+  expiresAt,
   onClose,
 }: {
   title: string;
   value: string;
+  expiresAt: number;
+  children?: ReactNode;
   onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    const timeout = window.setTimeout(onClose, 60_000);
+    const timeout = window.setTimeout(onClose, Math.max(0, expiresAt - Date.now()));
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
@@ -405,7 +424,7 @@ function SecretDialog({
       window.clearTimeout(timeout);
       window.removeEventListener('keydown', closeOnEscape);
     };
-  }, [onClose]);
+  }, [expiresAt, onClose]);
 
   const copy = async () => {
     try {
@@ -435,8 +454,9 @@ function SecretDialog({
         </div>
         <span className="eyebrow">敏感凭据 · 60 秒后自动关闭</span>
         <h2 id="secret-title">{title}</h2>
-        <p>该凭据由 Owner 显式查看，本页不会写入 localStorage、sessionStorage 或 URL。</p>
+        <p>请勿将完整 Key 分享给无关人员。</p>
         <code className="secret-value">{value}</code>
+        {children}
         <div className="secret-dialog__actions">
           <button className="button button--primary" type="button" onClick={() => void copy()}>
             {copied ? <Check size={16} /> : <Clipboard size={16} />}
@@ -462,20 +482,24 @@ function RotationDialog({
 }) {
   const [seconds, setSeconds] = useState('300');
   const [pending, setPending] = useState(false);
+  const pendingSubmission = useRef(false);
   const [error, setError] = useState('');
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const parsed = Number(seconds);
+    if (pendingSubmission.current) return;
+    const parsed = seconds.trim() ? Number(seconds) : Number.NaN;
     if (!Number.isInteger(parsed) || parsed < 0 || parsed > 86_400) {
       setError('重叠时间必须是 0–86400 秒。');
       return;
     }
+    pendingSubmission.current = true;
     setPending(true);
     try {
       await onRotate(parsed);
     } catch (cause) {
       setError(adminErrorMessage(cause));
     } finally {
+      pendingSubmission.current = false;
       setPending(false);
     }
   };
@@ -486,6 +510,7 @@ function RotationDialog({
         type="button"
         onClick={onCancel}
         aria-label="取消轮换"
+        disabled={pending}
       />
       <section
         className="panel secret-dialog__card"
@@ -496,7 +521,6 @@ function RotationDialog({
         <div className="secret-dialog__icon">
           <RotateCw size={24} />
         </div>
-        <span className="eyebrow">凭据轮换</span>
         <h2 id="rotate-title">轮换 {resource.name}</h2>
         <p>新 Key 会立即生效，旧 Key 仅在下方重叠窗口内继续可用。</p>
         {error && (
@@ -541,27 +565,67 @@ function RotationDialog({
 export default function APIKeysPage() {
   const [items, setItems] = useState<APIKeyResource[]>([]);
   const [logicalModels, setLogicalModels] = useState<LogicalModelResource[]>([]);
+  const [keysReady, setKeysReady] = useState(false);
+  const [modelsReady, setModelsReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<APIKeyResource | null>(null);
   const [busyID, setBusyID] = useState('');
-  const [secret, setSecret] = useState<{ title: string; value: string } | null>(null);
+  const [listeners, setListeners] = useState<InferenceListeners | null>();
+  const [secret, setSecret] = useState<{
+    title: string;
+    value: string;
+    expiresAt: number;
+    scopes: APIKeyScope[];
+  } | null>(null);
   const [rotationTarget, setRotationTarget] = useState<APIKeyResource | null>(null);
+  const [rotationPending, setRotationPending] = useState(false);
+  const active = useRef(true);
+  const loadAttempt = useRef(0);
+  const listenerAttempt = useRef(0);
+  const rotationAttempt = useRef(0);
+  const rotationInFlight = useRef(false);
+  const closeSecret = useCallback(() => setSecret(null), []);
+
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      loadAttempt.current += 1;
+      rotationAttempt.current += 1;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    const attempt = ++loadAttempt.current;
+    const listenerRequest = ++listenerAttempt.current;
+    void getInferenceListeners().then(
+      (result) => {
+        if (active.current && listenerRequest === listenerAttempt.current) setListeners(result);
+      },
+      () => {
+        if (active.current && listenerRequest === listenerAttempt.current) setListeners(null);
+      },
+    );
     setLoading(true);
     setError('');
-    try {
-      const [keys, models] = await Promise.all([listAPIKeys(), listLogicalModels()]);
-      setItems(keys);
-      setLogicalModels(models);
-    } catch (cause) {
-      setError(adminErrorMessage(cause));
-    } finally {
-      setLoading(false);
-    }
+    const [keys, models] = await Promise.allSettled([listAPIKeys(), listLogicalModels()]);
+    if (!active.current || attempt !== loadAttempt.current) return;
+    setKeysReady(keys.status === 'fulfilled');
+    setModelsReady(models.status === 'fulfilled');
+    setItems(keys.status === 'fulfilled' ? keys.value : []);
+    setLogicalModels(models.status === 'fulfilled' ? models.value : []);
+    setError(
+      [
+        keys.status === 'rejected' && `API Key 列表：${adminErrorMessage(keys.reason)}`,
+        models.status === 'rejected' && `逻辑模型列表：${adminErrorMessage(models.reason)}`,
+      ]
+        .filter(Boolean)
+        .join('；'),
+    );
+    setLoading(false);
   }, []);
 
   useEffect(() => void load(), [load]);
@@ -571,10 +635,14 @@ export default function APIKeysPage() {
   const highPriority = items.filter((item) => item.priority <= 3).length;
 
   const replace = (resource: APIKeyResource) => {
+    loadAttempt.current += 1;
+    setLoading(false);
     setItems((current) => {
       const exists = current.some((item) => item.id === resource.id);
       const next = exists
-        ? current.map((item) => (item.id === resource.id ? resource : item))
+        ? current.map((item) =>
+            item.id === resource.id && item.revision <= resource.revision ? resource : item,
+          )
         : [...current, resource];
       return next.sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'));
     });
@@ -595,9 +663,15 @@ export default function APIKeysPage() {
     setError('');
     try {
       const issued = await revealAPIKey(resource.id);
+      if (!active.current) return;
       replace(issued.resource);
       setNotice('');
-      setSecret({ title: `${resource.name} 的 API Key`, value: issued.api_key });
+      setSecret({
+        title: `${resource.name} 的 API Key`,
+        scopes: issued.resource.scopes,
+        value: issued.api_key,
+        expiresAt: Date.now() + 60_000,
+      });
     } catch (cause) {
       setError(adminErrorMessage(cause));
     } finally {
@@ -606,13 +680,38 @@ export default function APIKeysPage() {
   };
 
   const rotate = async (seconds: number) => {
-    if (!rotationTarget) return;
+    if (!rotationTarget || rotationInFlight.current) return;
     const target = rotationTarget;
-    const issued = await rotateAPIKey(target.id, target.revision, seconds);
-    replace(issued.resource);
-    setNotice('');
-    setRotationTarget(null);
-    setSecret({ title: `${target.name} 的新 API Key`, value: issued.api_key });
+    const attempt = ++rotationAttempt.current;
+    rotationInFlight.current = true;
+    setRotationPending(true);
+    try {
+      const issued = await rotateAPIKey(target.id, target.revision, seconds);
+      if (!active.current || attempt !== rotationAttempt.current) return;
+      replace(issued.resource);
+      setNotice('');
+      setRotationTarget(null);
+      setSecret({
+        title: `${target.name} 的新 API Key`,
+        scopes: issued.resource.scopes,
+        value: issued.api_key,
+        expiresAt: Date.now() + 60_000,
+      });
+    } catch (cause) {
+      if (active.current && attempt === rotationAttempt.current) {
+        await load();
+        if (active.current && attempt === rotationAttempt.current) {
+          setRotationTarget(null);
+          setError(adminErrorMessage(cause));
+        }
+      }
+      throw cause;
+    } finally {
+      if (active.current && attempt === rotationAttempt.current) {
+        rotationInFlight.current = false;
+        setRotationPending(false);
+      }
+    }
   };
 
   const revoke = async (resource: APIKeyResource) => {
@@ -636,13 +735,12 @@ export default function APIKeysPage() {
     <div className="page key-page">
       <header className="key-heading">
         <div>
-          <span className="eyebrow">访问控制 · Owner</span>
           <h2>API Keys</h2>
-          <p>为每个调用方分配协议、模型、优先级和限额，并在需要时显式查看当前 Key。</p>
         </div>
         <button
           className="button button--primary"
           type="button"
+          disabled={loading || !keysReady || !modelsReady || rotationPending}
           onClick={() => {
             setEditing(null);
             setEditorOpen(true);
@@ -673,31 +771,44 @@ export default function APIKeysPage() {
         </div>
       )}
 
+      <InferenceAddresses listeners={listeners} />
       <section className="key-summary" aria-label="API Key 概况">
         <article>
           <KeyRound size={18} />
           <span>
-            活动 Key<strong>{items.length}</strong>
+            活动 Key<strong>{keysReady ? items.length : '—'}</strong>
             <small>撤销后立即移出</small>
           </span>
         </article>
         <article>
           <ShieldCheck size={18} />
           <span>
-            高优先级<strong>{highPriority}</strong>
+            高优先级<strong>{keysReady ? highPriority : '—'}</strong>
             <small>优先级 0–3</small>
           </span>
         </article>
         <article>
           <RefreshCw size={18} />
           <span>
-            已配置协议<strong>{scopes}</strong>
+            已配置协议<strong>{keysReady ? scopes : '—'}</strong>
             <small>OpenAI / Claude</small>
           </span>
         </article>
       </section>
 
-      {editorOpen && (
+      {keysReady && (
+        <APIKeyGroups
+          keys={items}
+          onChanged={async () => {
+            setEditorOpen(false);
+            setEditing(null);
+            setRotationTarget(null);
+            await load();
+          }}
+        />
+      )}
+
+      {editorOpen && keysReady && modelsReady && (
         <KeyEditor
           key={editing?.id ?? 'new'}
           editing={editing}
@@ -707,7 +818,9 @@ export default function APIKeysPage() {
             setEditing(null);
           }}
           onSaved={replace}
-          onIssued={(title, value) => setSecret({ title, value })}
+          onIssued={(title, value, scopes) =>
+            setSecret({ title, value, scopes, expiresAt: Date.now() + 60_000 })
+          }
           onConflict={conflict}
         />
       )}
@@ -715,7 +828,6 @@ export default function APIKeysPage() {
       <section className="panel key-list" aria-labelledby="key-list-title">
         <div className="key-list__heading">
           <div>
-            <span className="eyebrow">凭据目录</span>
             <h2 id="key-list-title">活动 API Keys</h2>
           </div>
           <button
@@ -733,13 +845,15 @@ export default function APIKeysPage() {
             <RefreshCw size={20} className="spin" />
             <span>正在读取 API Keys…</span>
           </div>
+        ) : !keysReady ? (
+          <p>未能读取 API Key 列表，请刷新重试。</p>
         ) : items.length === 0 ? (
           <div className="backend-empty">
             <span>
               <KeyRound size={23} />
             </span>
             <h3>尚未创建 API Key</h3>
-            <p>创建第一个凭据，为调用方配置独立的访问边界。</p>
+            <p>创建 Key 并分配模型权限后即可调用。</p>
           </div>
         ) : (
           <div className="key-grid">
@@ -785,7 +899,7 @@ export default function APIKeysPage() {
                     className="button button--secondary"
                     type="button"
                     onClick={() => void reveal(resource)}
-                    disabled={busyID === resource.id}
+                    disabled={busyID !== '' || rotationPending}
                   >
                     <Eye size={15} />
                     查看 Key
@@ -797,7 +911,7 @@ export default function APIKeysPage() {
                       setEditing(resource);
                       setEditorOpen(true);
                     }}
-                    disabled={busyID === resource.id}
+                    disabled={!modelsReady || busyID !== '' || rotationPending}
                     aria-label={`编辑 ${resource.name}`}
                   >
                     <Pencil size={16} />
@@ -806,7 +920,7 @@ export default function APIKeysPage() {
                     className="icon-button"
                     type="button"
                     onClick={() => setRotationTarget(resource)}
-                    disabled={busyID === resource.id}
+                    disabled={busyID !== '' || rotationPending}
                     aria-label={`轮换 ${resource.name}`}
                   >
                     <RotateCw size={16} />
@@ -815,7 +929,7 @@ export default function APIKeysPage() {
                     className="icon-button key-card__revoke"
                     type="button"
                     onClick={() => void revoke(resource)}
-                    disabled={busyID === resource.id}
+                    disabled={busyID !== '' || rotationPending}
                     aria-label={`撤销 ${resource.name}`}
                   >
                     <Trash2 size={16} />
@@ -830,12 +944,21 @@ export default function APIKeysPage() {
       {rotationTarget && (
         <RotationDialog
           resource={rotationTarget}
-          onCancel={() => setRotationTarget(null)}
+          onCancel={() => {
+            if (!rotationInFlight.current) setRotationTarget(null);
+          }}
           onRotate={rotate}
         />
       )}
       {secret && (
-        <SecretDialog title={secret.title} value={secret.value} onClose={() => setSecret(null)} />
+        <SecretDialog
+          title={secret.title}
+          value={secret.value}
+          expiresAt={secret.expiresAt}
+          onClose={closeSecret}
+        >
+          <InferenceAddresses listeners={listeners} scopes={secret.scopes} />
+        </SecretDialog>
       )}
     </div>
   );

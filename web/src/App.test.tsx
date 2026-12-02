@@ -53,6 +53,61 @@ describe('admin authentication flow', () => {
     vi.restoreAllMocks();
   });
 
+  it('returns to login and clears a visible secret when another tab ends the session', async () => {
+    window.history.replaceState(null, '', '#/keys');
+    document.cookie = 'tm_admin_csrf=synthetic-csrf; Path=/';
+    let expired = false;
+    const raw = `tm_live_${'S'.repeat(16)}.${'T'.repeat(43)}`;
+    const key = {
+      id: 'key-1',
+      name: 'Team',
+      prefix: 'synthetic',
+      priority: 5,
+      status: 'active',
+      scopes: ['openai'],
+      model_grants: [],
+      expires_at: null,
+      limits: {
+        max_concurrency: null,
+        requests_per_minute: null,
+        tokens_per_minute: null,
+        daily_token_limit: null,
+        monthly_token_limit: null,
+      },
+      revision: 1,
+      created_at: 1,
+      updated_at: 1,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = requestURL(input);
+        if (url === '/api/admin/v1/setup/status')
+          return jsonResponse({ required: false, state: 'active' });
+        if (url === '/api/admin/v1/auth/session')
+          return expired
+            ? jsonResponse({ error: { code: 'unauthorized', message: 'expired' } }, 401)
+            : jsonResponse(ownerSession);
+        if (url === '/api/admin/v1/api-keys') return jsonResponse({ items: [key] });
+        if (url.endsWith('/reveal')) return jsonResponse({ resource: key, api_key: raw });
+        if (url === '/api/admin/v1/logical-models') return jsonResponse({ items: [] });
+        if (url === '/healthz') return jsonResponse({ status: 'ok' });
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    render(<App />);
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Team' });
+    await user.click(screen.getByRole('button', { name: '查看 Key' }));
+    await screen.findByText(raw);
+    document.cookie = 'tm_admin_csrf=; Max-Age=0; Path=/';
+    expired = true;
+    window.dispatchEvent(new Event('focus'));
+    expect(await screen.findByRole('heading', { name: '登录 TokenManager' })).toBeTruthy();
+    expect(document.body.textContent).not.toContain(raw);
+    expect(window.location.hash).toBe('#/login');
+  });
+
   it('probes setup state, initializes the Owner, and uses the returned session', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = requestURL(input);

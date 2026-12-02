@@ -16,12 +16,16 @@ import (
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/admin"
+	"github.com/AkaseToshiyuki/TokenManager/internal/alerts"
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
 	"github.com/AkaseToshiyuki/TokenManager/internal/backendservice"
+	"github.com/AkaseToshiyuki/TokenManager/internal/billing"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/config"
 	"github.com/AkaseToshiyuki/TokenManager/internal/inference"
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
+	"github.com/AkaseToshiyuki/TokenManager/internal/quota"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 	"github.com/AkaseToshiyuki/TokenManager/internal/security/masterkey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
@@ -30,29 +34,39 @@ import (
 )
 
 const readinessTimeout = time.Second
+const handlerFinalizationTimeout = 3 * time.Second
+
+var ErrServingInstanceActive = errors.New("another TokenManager service owns this database")
 
 // App owns the database and all enabled HTTP listeners.
 type App struct {
 	config            config.Config
 	logger            *slog.Logger
 	store             *store.Store
+	servingLock       *os.File
 	auth              *auth.Service
 	catalog           *catalog.Repository
 	apiKeys           *apikey.Repository
 	chat              *inference.Service
+	metering          *metering.Repository
+	billing           *billing.Repository
+	alerts            *alerts.Repository
+	alertWorker       *alerts.Worker
 	backendManagement *backendservice.ManagementService
 	healthMonitor     *backendservice.Monitor
 	discoveryMonitor  *backendservice.DiscoveryMonitor
+	schedulerBroker   *scheduler.Broker
 
 	listeners []*server.Listener
 	serveErr  chan error
 	ready     atomic.Bool
 
-	lifecycleMu sync.Mutex
-	started     bool
-	stopped     bool
-	closeOnce   sync.Once
-	closeErr    error
+	lifecycleMu    sync.Mutex
+	started        bool
+	stopped        bool
+	closeOnce      sync.Once
+	closeErr       error
+	drainCloseOnce sync.Once
 }
 
 // New opens storage, applies migrations, and constructs all enabled listener
@@ -64,6 +78,16 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if logger == nil {
 		logger = slog.Default()
 	}
+	servingLock, err := acquireServingLock(cfg.Database.Path)
+	if err != nil {
+		return nil, err
+	}
+	keepLock := false
+	defer func() {
+		if !keepLock && servingLock != nil {
+			_ = servingLock.Close()
+		}
+	}()
 	database, err := store.Open(ctx, cfg.Database.Path)
 	if err != nil {
 		return nil, err
@@ -92,6 +116,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	keyMaterial := key.Bytes()
 	catalogRepository, catalogErr := catalog.NewRepository(database.DB(), keyMaterial)
 	apiKeyRepository, apiKeyErr := apikey.NewRepository(database.DB(), keyMaterial)
+	alertRepository, alertErr := alerts.NewRepository(database.DB(), alerts.WithMasterKey(keyMaterial))
 	clear(keyMaterial)
 	key.Destroy()
 	if catalogErr != nil {
@@ -100,12 +125,36 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if apiKeyErr != nil {
 		return nil, errors.Join(fmt.Errorf("initialize API Key repository: %w", apiKeyErr), database.Close())
 	}
+	if alertErr != nil {
+		return nil, errors.Join(fmt.Errorf("initialize alert repository: %w", alertErr), database.Close())
+	}
 	allowedPrefixes, err := cfg.AdditionalAllowedPrefixes()
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize upstream policy: %w", err), database.Close())
 	}
-	chatService, err := inference.NewService(catalogRepository, scheduler.NewBroker(), inference.Options{
+	meteringRepository, err := metering.NewRepository(database.DB())
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize metering repository: %w", err), database.Close())
+	}
+	billingRepository, err := billing.NewRepository(database.DB())
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize billing repository: %w", err), database.Close())
+	}
+	alertWorker, err := alerts.NewWorker(alertRepository, alerts.SMTPSender{}, func(err error) {
+		logger.Error("reconcile alert incidents", "component", "alerts", "error", err)
+	})
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize alert worker: %w", err), database.Close())
+	}
+	schedulerBroker := scheduler.NewBroker()
+	quotaLimiter := quota.NewLimiter(meteringRepository)
+	chatService, err := inference.NewService(catalogRepository, schedulerBroker, inference.Options{
 		AdditionalAllowedCIDRs: allowedPrefixes,
+		Meter:                  meteringRepository,
+		Limiter:                quotaLimiter,
+		OnMeteringError: func(err error) {
+			logger.Error("persist inference metering", "component", "metering", "error", err)
+		},
 	})
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize inference service: %w", err), database.Close())
@@ -164,18 +213,25 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		config:            cfg,
 		logger:            logger,
 		store:             database,
+		servingLock:       servingLock,
 		auth:              authService,
 		catalog:           catalogRepository,
 		apiKeys:           apiKeyRepository,
 		chat:              chatService,
+		metering:          meteringRepository,
+		billing:           billingRepository,
+		alerts:            alertRepository,
+		alertWorker:       alertWorker,
 		backendManagement: backendManagement,
 		healthMonitor:     healthMonitor,
 		discoveryMonitor:  discoveryMonitor,
+		schedulerBroker:   schedulerBroker,
 		serveErr:          make(chan error, 1),
 	}
 	if err := application.buildListeners(); err != nil {
 		return nil, errors.Join(err, database.Close())
 	}
+	keepLock = true
 	return application, nil
 }
 
@@ -190,11 +246,16 @@ func (a *App) buildListeners() error {
 	}
 
 	adminAPI := admin.NewHandler(a.auth, admin.Options{
-		CookieSecure:     a.config.Security.SessionCookieSecure,
-		MaxJSONBodyBytes: a.config.Security.MaxJSONBodyBytes,
-		Backends:         a.backendManagement,
-		APIKeys:          a.apiKeys,
-		Catalog:          a.catalog,
+		InferenceAddresses: a.Addresses,
+		CookieSecure:       a.config.Security.SessionCookieSecure,
+		MaxJSONBodyBytes:   a.config.Security.MaxJSONBodyBytes,
+		Backends:           a.backendManagement,
+		APIKeys:            a.apiKeys,
+		Catalog:            a.catalog,
+		Metering:           a.metering,
+		Billing:            a.billing,
+		Alerts:             a.alerts,
+		RuntimePressure:    a.schedulerBroker,
 	})
 	definitions := []struct {
 		name    string
@@ -216,6 +277,8 @@ func (a *App) buildListeners() error {
 			Handler:           handler,
 			Logger:            a.logger.With("component", "http_server", "listener", definition.name),
 			ReadHeaderTimeout: a.config.Server.ReadHeaderTimeout,
+			ReadTimeout:       a.config.Server.ReadTimeout,
+			WriteIdleTimeout:  a.config.Server.WriteIdleTimeout,
 			IdleTimeout:       a.config.Server.IdleTimeout,
 			MaxHeaderBytes:    a.config.Server.MaxHeaderBytes,
 		})
@@ -368,10 +431,17 @@ func (a *App) Start(ctx context.Context) error {
 		a.stopped = true
 		return fmt.Errorf("start Backend discovery monitor: %w", err)
 	}
+	if err := a.alertWorker.Start(monitorContext); err != nil {
+		a.discoveryMonitor.Stop()
+		a.healthMonitor.Stop()
+		a.stopped = true
+		return fmt.Errorf("start alert worker: %w", err)
+	}
 
 	started := make([]*server.Listener, 0, len(a.listeners))
 	for _, listener := range a.listeners {
 		if err := listener.Start(ctx); err != nil {
+			a.alertWorker.Stop()
 			a.discoveryMonitor.Stop()
 			a.healthMonitor.Stop()
 			a.stopped = true
@@ -423,7 +493,7 @@ func (a *App) Run(ctx context.Context) error {
 }
 
 // Shutdown stops readiness first, drains every listener in parallel, forcibly
-// closes listeners that exceed the deadline, then closes SQLite.
+// closes listeners that exceed the deadline, awaits handler finalizers, then closes SQLite.
 func (a *App) Shutdown(ctx context.Context) error {
 	a.lifecycleMu.Lock()
 	if a.stopped {
@@ -438,6 +508,7 @@ func (a *App) Shutdown(ctx context.Context) error {
 	var shutdownErrors []error
 	a.discoveryMonitor.Stop()
 	a.healthMonitor.Stop()
+	a.alertWorker.Stop()
 	if started {
 		results := make(chan error, len(a.listeners))
 		for _, listener := range a.listeners {
@@ -453,7 +524,7 @@ func (a *App) Shutdown(ctx context.Context) error {
 			shutdownErrors = append(shutdownErrors, <-results)
 		}
 	}
-	shutdownErrors = append(shutdownErrors, a.closeStore())
+	shutdownErrors = append(shutdownErrors, a.drainAndCloseStore())
 	err := errors.Join(shutdownErrors...)
 	if err != nil {
 		a.logger.Error("shutdown completed with errors", "component", "lifecycle", "error", err)
@@ -471,19 +542,48 @@ func (a *App) Close() error {
 	a.lifecycleMu.Unlock()
 	a.discoveryMonitor.Stop()
 	a.healthMonitor.Stop()
+	a.alertWorker.Stop()
 	var closeErrors []error
 	for _, listener := range a.listeners {
 		closeErrors = append(closeErrors, listener.Close())
 	}
-	closeErrors = append(closeErrors, a.closeStore())
+	closeErrors = append(closeErrors, a.drainAndCloseStore())
 	return errors.Join(closeErrors...)
+}
+
+func (a *App) drainAndCloseStore() error {
+	ctx, cancel := context.WithTimeout(context.Background(), handlerFinalizationTimeout)
+	defer cancel()
+	for _, listener := range a.listeners {
+		if err := listener.WaitDrained(ctx); err != nil {
+			// Never close SQLite under a still-running finalizer. Return a bounded
+			// failure and arrange resource cleanup when those handlers actually exit.
+			a.drainCloseOnce.Do(func() {
+				go func() {
+					for _, active := range a.listeners {
+						_ = active.WaitDrained(context.Background())
+					}
+					if err := a.closeStore(); err != nil {
+						a.logger.Error("deferred storage close failed", "component", "lifecycle", "error", err)
+					}
+				}()
+			})
+			return err
+		}
+	}
+	return a.closeStore()
 }
 
 // Ready reports whether startup completed and shutdown has not begun.
 func (a *App) Ready() bool { return a.ready.Load() }
 
 func (a *App) closeStore() error {
-	a.closeOnce.Do(func() { a.closeErr = a.store.Close() })
+	a.closeOnce.Do(func() {
+		a.closeErr = a.store.Close()
+		if a.servingLock != nil {
+			a.closeErr = errors.Join(a.closeErr, a.servingLock.Close())
+		}
+	})
 	return a.closeErr
 }
 

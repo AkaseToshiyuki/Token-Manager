@@ -1,0 +1,48 @@
+package backendservice
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/AkaseToshiyuki/TokenManager/internal/provider"
+)
+
+func TestSafeModelMetadataUsesConservativeProviderEvidence(t *testing.T) {
+	t.Parallel()
+	contextWindow := int64(32768)
+	tests := []struct {
+		name      string
+		kind      provider.Kind
+		chatState string
+	}{
+		{name: "vLLM", kind: provider.KindVLLM, chatState: "supported"},
+		{name: "llama.cpp", kind: provider.KindLlamaCPP, chatState: "supported"},
+		{name: "generic", kind: provider.KindGenericOpenAI, chatState: "unknown"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			encoded := safeModelMetadata(test.kind, provider.Model{
+				ID: "private-model-name", ContextWindowTokens: &contextWindow,
+			})
+			var metadata discoveredModelMetadata
+			if err := json.Unmarshal([]byte(encoded), &metadata); err != nil {
+				t.Fatal(err)
+			}
+			if metadata.Capabilities["openai_models"].State != "supported" ||
+				metadata.Capabilities["chat_completions"].State != test.chatState ||
+				metadata.Capabilities["tool_calling"].State != "unknown" ||
+				metadata.Capabilities["vision"].State != "unknown" {
+				t.Fatalf("capabilities = %+v", metadata.Capabilities)
+			}
+			if metadata.ContextWindowTokens == nil || metadata.ContextWindowTokens.Value != contextWindow {
+				t.Fatalf("context window = %+v", metadata.ContextWindowTokens)
+			}
+			if strings.Contains(encoded, "private-model-name") || strings.Contains(encoded, "secret") ||
+				strings.Contains(encoded, "base_url") {
+				t.Fatalf("unsafe value entered metadata: %s", encoded)
+			}
+		})
+	}
+}

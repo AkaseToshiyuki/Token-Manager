@@ -1,0 +1,226 @@
+package metering
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func TestFinalizeCreatesImmutableLedgerWithModelRateAndHalfUpRounding(t *testing.T) {
+	fixture := newMeteringFixture(t)
+	seedBillingPrice(t, fixture, false)
+	ctx := context.Background()
+	accepted := fixture.clock.Add(-10 * time.Millisecond)
+	request, attempt := beginPricedAttempt(t, fixture, accepted)
+	*fixture.clock = fixture.clock.Add(40 * time.Millisecond)
+	if err := fixture.repository.Finalize(ctx, FinalizeInput{
+		RequestID: request.ID, AttemptID: attempt.ID, Status: StatusSucceeded, HTTPStatus: 200,
+		CompletedAt:    *fixture.clock,
+		Usage:          &Usage{InputTokens: 3, OutputTokens: 2, Source: UsageUpstream, Accuracy: UsageExact},
+		TimingAccuracy: TimingUnknown,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var versionID, assignmentID, currency, accuracy string
+	var inputTokens, outputTokens, inputRate, outputRate, inputAmount, outputAmount, totalAmount int64
+	if err := fixture.database.DB().QueryRow(`
+SELECT pricing_version_id, price_assignment_id, currency, usage_accuracy,
+       input_tokens, output_tokens, input_rate, output_rate,
+       input_amount, output_amount, total_amount
+FROM billing_ledger WHERE request_id = ?`, request.ID).Scan(
+		&versionID, &assignmentID, &currency, &accuracy, &inputTokens, &outputTokens,
+		&inputRate, &outputRate, &inputAmount, &outputAmount, &totalAmount,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if versionID != "price-version-1" || assignmentID != "assignment-1" || currency != "CNY" ||
+		accuracy != "exact" || inputTokens != 3 || outputTokens != 2 ||
+		inputRate != 500_000 || outputRate != 250_000 || inputAmount != 2 || outputAmount != 1 || totalAmount != 3 {
+		t.Fatalf("ledger=%s/%s/%s/%s %d/%d %d/%d %d/%d/%d", versionID, assignmentID, currency, accuracy, inputTokens, outputTokens, inputRate, outputRate, inputAmount, outputAmount, totalAmount)
+	}
+	if _, err := fixture.database.DB().Exec(`UPDATE billing_ledger SET total_amount = 4 WHERE request_id = ?`, request.ID); err == nil {
+		t.Fatal("immutable billing ledger was updated")
+	}
+}
+
+func TestFinalizeSkipsUnassignedOrDisallowedEstimatedUsage(t *testing.T) {
+	t.Run("unassigned", func(t *testing.T) {
+		fixture := newMeteringFixture(t)
+		request, attempt := beginPricedAttempt(t, fixture, fixture.clock.Add(-time.Millisecond))
+		if err := fixture.repository.Finalize(context.Background(), FinalizeInput{
+			RequestID: request.ID, AttemptID: attempt.ID, Status: StatusSucceeded, HTTPStatus: 200,
+			CompletedAt:    fixture.clock.Add(time.Millisecond),
+			Usage:          &Usage{InputTokens: 1, OutputTokens: 1, Source: UsageUpstream, Accuracy: UsageExact},
+			TimingAccuracy: TimingUnknown,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		assertLedgerCount(t, fixture, 0)
+	})
+
+	t.Run("estimated not allowed", func(t *testing.T) {
+		fixture := newMeteringFixture(t)
+		seedBillingPrice(t, fixture, false)
+		request, attempt := beginPricedAttempt(t, fixture, fixture.clock.Add(-time.Millisecond))
+		if err := fixture.repository.Finalize(context.Background(), FinalizeInput{
+			RequestID: request.ID, AttemptID: attempt.ID, Status: StatusSucceeded, HTTPStatus: 200,
+			CompletedAt:    fixture.clock.Add(time.Millisecond),
+			Usage:          &Usage{InputTokens: 1, OutputTokens: 1, Source: UsageObservedEstimate, Accuracy: UsageEstimated},
+			TimingAccuracy: TimingUnknown,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		assertLedgerCount(t, fixture, 0)
+	})
+
+	t.Run("estimated explicitly allowed", func(t *testing.T) {
+		fixture := newMeteringFixture(t)
+		seedBillingPrice(t, fixture, true)
+		request, attempt := beginPricedAttempt(t, fixture, fixture.clock.Add(-time.Millisecond))
+		if err := fixture.repository.Finalize(context.Background(), FinalizeInput{
+			RequestID: request.ID, AttemptID: attempt.ID, Status: StatusSucceeded, HTTPStatus: 200,
+			CompletedAt:    fixture.clock.Add(time.Millisecond),
+			Usage:          &Usage{InputTokens: 1, OutputTokens: 1, Source: UsageObservedEstimate, Accuracy: UsageEstimated},
+			TimingAccuracy: TimingUnknown,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		assertLedgerCount(t, fixture, 1)
+	})
+}
+
+func TestLedgerUsesAssignmentEffectiveWhenRequestWasAccepted(t *testing.T) {
+	fixture := newMeteringFixture(t)
+	seedBillingPrice(t, fixture, false)
+	accepted := fixture.clock.Add(-10 * time.Millisecond)
+	request, attempt := beginPricedAttempt(t, fixture, accepted)
+	changeAt := accepted.Add(5 * time.Millisecond).UnixMilli()
+	statements := []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO pricing_versions(id, plan_id, version, allow_estimated, default_input_rate, default_output_rate, created_at)
+          VALUES ('price-version-2', 'price-plan-1', 2, 0, 900000, 900000, ?)`, []any{changeAt}},
+		{`UPDATE price_assignments SET valid_until = ? WHERE id = 'assignment-1'`, []any{changeAt}},
+		{`INSERT INTO price_assignments(id, api_key_id, pricing_version_id, valid_from, created_at)
+          VALUES ('assignment-2', 'key-1', 'price-version-2', ?, ?)`, []any{changeAt, changeAt}},
+	}
+	for _, statement := range statements {
+		if _, err := fixture.database.DB().Exec(statement.query, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fixture.repository.Finalize(context.Background(), FinalizeInput{
+		RequestID: request.ID, AttemptID: attempt.ID, Status: StatusSucceeded, HTTPStatus: 200,
+		CompletedAt:    fixture.clock.Add(time.Millisecond),
+		Usage:          &Usage{InputTokens: 2, OutputTokens: 2, Source: UsageUpstream, Accuracy: UsageExact},
+		TimingAccuracy: TimingUnknown,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var versionID string
+	if err := fixture.database.DB().QueryRow(`SELECT pricing_version_id FROM billing_ledger WHERE request_id = ?`, request.ID).Scan(&versionID); err != nil {
+		t.Fatal(err)
+	}
+	if versionID != "price-version-1" {
+		t.Fatalf("ledger used %s, want accepted-time price-version-1", versionID)
+	}
+}
+
+func TestApplicableLedgerFailureRollsBackUsageAndFinalization(t *testing.T) {
+	fixture := newMeteringFixture(t)
+	seedBillingPrice(t, fixture, false)
+	request, attempt := beginPricedAttempt(t, fixture, fixture.clock.Add(-time.Millisecond))
+	if _, err := fixture.database.DB().Exec(`
+CREATE TRIGGER reject_test_ledger BEFORE INSERT ON billing_ledger
+BEGIN SELECT RAISE(ABORT, 'reject ledger'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	err := fixture.repository.Finalize(context.Background(), FinalizeInput{
+		RequestID: request.ID, AttemptID: attempt.ID, Status: StatusSucceeded, HTTPStatus: 200,
+		CompletedAt:    fixture.clock.Add(time.Millisecond),
+		Usage:          &Usage{InputTokens: 1, OutputTokens: 1, Source: UsageUpstream, Accuracy: UsageExact},
+		TimingAccuracy: TimingUnknown,
+	})
+	if err == nil {
+		t.Fatal("applicable ledger failure did not fail finalization")
+	}
+	var status string
+	var usageCount int
+	if err := fixture.database.DB().QueryRow(`SELECT status FROM logical_requests WHERE id = ?`, request.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.database.DB().QueryRow(`SELECT COUNT(*) FROM usage_records WHERE request_id = ?`, request.ID).Scan(&usageCount); err != nil {
+		t.Fatal(err)
+	}
+	if status != "dispatched" || usageCount != 0 {
+		t.Fatalf("partial finalization status/usage=%s/%d", status, usageCount)
+	}
+}
+
+func TestRoundedTokenAmountUsesIntegerHalfUpWithoutOverflow(t *testing.T) {
+	tests := []struct {
+		tokens int64
+		rate   int64
+		want   int64
+	}{{1, 499_999, 0}, {1, 500_000, 1}, {3, 500_000, 2}, {1_000_000_000, 1_000_000_000_000, 1_000_000_000_000_000}}
+	for _, test := range tests {
+		got, err := roundedTokenAmount(test.tokens, test.rate)
+		if err != nil || got != test.want {
+			t.Fatalf("roundedTokenAmount(%d,%d)=%d,%v want %d", test.tokens, test.rate, got, err, test.want)
+		}
+	}
+}
+
+func beginPricedAttempt(t *testing.T, fixture meteringFixture, accepted time.Time) (Request, Attempt) {
+	t.Helper()
+	request, err := fixture.repository.BeginRequest(context.Background(), BeginRequestInput{
+		APIKeyID: "key-1", APIKeyRevision: 1, Protocol: ProtocolOpenAI,
+		Endpoint: EndpointChatCompletions, LogicalModelID: "logical-1", Priority: 3,
+		AcceptedAt: accepted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := fixture.repository.BeginAttempt(context.Background(), BeginAttemptInput{
+		RequestID: request.ID, BackendID: "backend-1", BackendRevision: 1, PhysicalModelID: "physical-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return request, attempt
+}
+
+func seedBillingPrice(t *testing.T, fixture meteringFixture, allowEstimated bool) {
+	t.Helper()
+	allow := 0
+	if allowEstimated {
+		allow = 1
+	}
+	statements := []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO pricing_plans(id, name, currency, status, revision, created_at, updated_at)
+          VALUES ('price-plan-1', 'Standard', 'CNY', 'active', 1, 1, 1)`, nil},
+		{`INSERT INTO pricing_versions(id, plan_id, version, allow_estimated, default_input_rate, default_output_rate, created_at)
+          VALUES ('price-version-1', 'price-plan-1', 1, ?, 100000, 200000, 1)`, []any{allow}},
+		{`INSERT INTO pricing_model_rates(pricing_version_id, logical_model_id, input_rate, output_rate)
+          VALUES ('price-version-1', 'logical-1', 500000, 250000)`, nil},
+		{`INSERT INTO price_assignments(id, api_key_id, pricing_version_id, valid_from, created_at)
+          VALUES ('assignment-1', 'key-1', 'price-version-1', 1, 1)`, nil},
+	}
+	for _, statement := range statements {
+		if _, err := fixture.database.DB().Exec(statement.query, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func assertLedgerCount(t *testing.T, fixture meteringFixture, want int) {
+	t.Helper()
+	var count int
+	if err := fixture.database.DB().QueryRow(`SELECT COUNT(*) FROM billing_ledger`).Scan(&count); err != nil || count != want {
+		t.Fatalf("ledger count=%d err=%v want=%d", count, err, want)
+	}
+}

@@ -30,6 +30,23 @@ type PhysicalOption = { backend: BackendResource; model: PhysicalModelResource }
 type TargetDraft = { selected: boolean; enabled: boolean; weight: string; maxConcurrency: string };
 type TargetDrafts = Record<string, TargetDraft>;
 
+function capabilitySummary(model: PhysicalModelResource): string {
+  const chat = model.metadata.capabilities.chat_completions?.state;
+  const streaming = model.metadata.capabilities.streaming?.state;
+  const parts = [
+    chat === 'supported' ? 'Chat 已识别' : chat === 'unsupported' ? 'Chat 不支持' : 'Chat 待确认',
+    streaming === 'supported'
+      ? '流式已识别'
+      : streaming === 'unsupported'
+        ? '流式不支持'
+        : '流式待确认',
+  ];
+  if (model.metadata.context_window_tokens) {
+    parts.push(`${model.metadata.context_window_tokens.value.toLocaleString()} context`);
+  }
+  return parts.join(' · ');
+}
+
 function targetDrafts(
   options: PhysicalOption[],
   editing: LogicalModelResource | null,
@@ -160,7 +177,6 @@ function ModelEditor({
     <section className="panel model-editor" aria-labelledby="model-editor-title">
       <div className="panel__heading">
         <div>
-          <span className="eyebrow">{editing ? '修改路由池' : '建立稳定模型名'}</span>
           <h2 id="model-editor-title">{editing ? `编辑 ${editing.name}` : '创建逻辑模型'}</h2>
         </div>
         <button
@@ -189,7 +205,7 @@ function ModelEditor({
               placeholder="例如：chat/default"
               disabled={saving}
             />
-            <small>调用方使用的稳定 model 值，不应随物理服务迁移而改变。</small>
+            <small>调用 API 时使用的 model 值。</small>
           </div>
           <label className="backend-toggle model-toggle">
             <input
@@ -217,8 +233,7 @@ function ModelEditor({
         <div className="target-picker">
           <div className="target-picker__heading">
             <div>
-              <span className="eyebrow">等价目标</span>
-              <h3>选择 PhysicalModel</h3>
+              <h3>选择物理模型</h3>
             </div>
             <input
               aria-label="搜索物理模型"
@@ -260,6 +275,9 @@ function ModelEditor({
                         <small>
                           {backend.name} ·{' '}
                           {model.availability === 'available' ? '可用' : '当前不可用'}
+                        </small>
+                        <small className="target-row__capabilities">
+                          {capabilitySummary(model)}
                         </small>
                       </span>
                     </label>
@@ -408,9 +426,7 @@ export default function ModelsPage() {
     <div className="page model-page">
       <header className="model-heading">
         <div>
-          <span className="eyebrow">模型目录 · 路由入口</span>
           <h2>模型与路由</h2>
-          <p>将语义等价的物理模型组合成稳定 LogicalModel，对外隐藏后端地址和迁移细节。</p>
         </div>
         <button
           className="button button--primary"
@@ -448,14 +464,14 @@ export default function ModelsPage() {
         <article>
           <Layers3 size={18} />
           <span>
-            LogicalModel<strong>{items.length}</strong>
+            逻辑模型<strong>{items.length}</strong>
             <small>{enabledCount} 个已启用</small>
           </span>
         </article>
         <article>
           <Server size={18} />
           <span>
-            PhysicalModel<strong>{physical.length}</strong>
+            物理模型<strong>{physical.length}</strong>
             <small>{availableTargets} 个当前可用</small>
           </span>
         </article>
@@ -483,8 +499,7 @@ export default function ModelsPage() {
       <section className="panel model-list" aria-labelledby="model-list-title">
         <div className="key-list__heading">
           <div>
-            <span className="eyebrow">逻辑目录</span>
-            <h2 id="model-list-title">稳定模型入口</h2>
+            <h2 id="model-list-title">逻辑模型</h2>
           </div>
           <button
             className="text-button"
@@ -507,7 +522,7 @@ export default function ModelsPage() {
               <Layers3 size={23} />
             </span>
             <h3>尚未创建逻辑模型</h3>
-            <p>从已发现的 PhysicalModel 中选择语义等价目标，建立稳定入口。</p>
+            <p>选择语义等价的物理模型，创建对外模型入口。</p>
           </div>
         ) : (
           <div className="model-grid">
@@ -520,7 +535,7 @@ export default function ModelsPage() {
                     </span>
                     <span>
                       <h3>{resource.name}</h3>
-                      <p>{resource.description || '未填写描述'}</p>
+                      {resource.description && <p>{resource.description}</p>}
                     </span>
                   </div>
                   <span

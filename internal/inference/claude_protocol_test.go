@@ -55,3 +55,13 @@ func TestReadClaudeRequestRejectsUnsupportedShapes(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeSchedulerCapsWorkButQuotaReservesDeclaredMaximum(t *testing.T) {
+	request := claudeRequest{MaxTokens: maximumOutputTokens}
+	if work := estimatedClaudeWork(request, 4); work != maximumEstimatedOutput+1 {
+		t.Fatalf("estimated work = %v", work)
+	}
+	if tokens := estimatedClaudeTokens(request, 4); tokens != maximumOutputTokens+1 {
+		t.Fatalf("quota estimate = %d", tokens)
+	}
+}

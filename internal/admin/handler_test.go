@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
+	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 	"github.com/AkaseToshiyuki/TokenManager/internal/store"
 )
 
@@ -127,6 +131,47 @@ func TestAuthenticationBusyIsAThrottleResponse(t *testing.T) {
 	assertErrorCode(t, response, http.StatusTooManyRequests, "authentication_busy")
 	if response.Header().Get("Retry-After") != "1" {
 		t.Fatalf("Retry-After = %q, want 1", response.Header().Get("Retry-After"))
+	}
+}
+
+func TestSlowManagementBodiesExitBeforeAuthentication(t *testing.T) {
+	for _, path := range []string{"/api/admin/v1/setup/admin", "/api/admin/v1/auth/login"} {
+		t.Run(path, func(t *testing.T) {
+			handler, database, _ := newTestHandler(t, 64<<10)
+			defer database.Close()
+			finished := make(chan struct{}, 1)
+			listener, err := server.New(server.Options{
+				Name: "admin-test", Address: "127.0.0.1:0", ReadTimeout: 80 * time.Millisecond,
+				Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					defer func() { finished <- struct{}{} }()
+					handler.ServeHTTP(w, r)
+				}),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := listener.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			connection, err := net.Dial("tcp", listener.Address())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer connection.Close()
+			// A complete JSON value without the terminating body is also bounded.
+			_, _ = io.WriteString(connection, "POST "+path+" HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n")
+			select {
+			case <-finished:
+			case <-time.After(2 * time.Second):
+				t.Fatal("management decoder waited indefinitely for body EOF")
+			}
+			var sessions int
+			if err := database.DB().QueryRow("SELECT COUNT(*) FROM admin_sessions").Scan(&sessions); err != nil || sessions != 0 {
+				t.Fatalf("slow body reached authentication: sessions=%d, %v", sessions, err)
+			}
+		})
 	}
 }
 

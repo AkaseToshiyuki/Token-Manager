@@ -31,6 +31,8 @@
 
 ## 阶段 2：后端与健康
 
+- [x] SGLang server 自动/手工接入、新旧指纹与 readiness 兼容、`/v1` 输入规范化（受控服务验收；真实 GPU 服务待部署者验证）
+
 - [x] Backend CRUD、凭据加密和 URL 安全策略
 - [x] llama.cpp、vLLM、generic provider adapters
 - [x] /v1/models 自动发现和完整快照持久化
@@ -38,16 +40,18 @@
 - [x] 主动健康、状态机、熔断和恢复
 - [x] 后端管理页：测试、创建、编辑、启停、探测和归档
 - [x] 逻辑模型映射：schema、事务仓库、管理 API 与 Web 路由池
-- [ ] capability 三态、能力证据和手工覆盖
-- [ ] 被动健康信号和推理压力采集
+- [~] capability 三态、provider/模型列表证据与 Web 展示已完成；手工覆盖和合成探测规划
+- [~] 网关 inflight/queue/TTFT/TPS/错误压力采集、负载评分与 Owner API/Web 已完成；上游 slots/KV/metrics 和被动熔断规划
 
 ## 阶段 3：OpenAI 与 API Key
+
+- [x] API Key 分组与原子批量并发/RPM/Token 限额；运行中启用限额不漏算已有请求
 
 - [x] API Key schema、严格格式、HMAC 摘要与可查看加密封存
 - [x] API Key 创建、按需查看、轮换、撤销、过期和生命周期仓库
 - [x] Owner API Key 管理 API，包含显式、受 CSRF 保护并受审计的按需查看
 - [x] API Key Web 管理页：创建、修改、LogicalModel ACL、查看/复制、轮换和撤销
-- [~] scope、模型 ACL 与 0–10 优先级已在推理端执行；基础限额已有配置/principal，执行规划
+- [x] scope、模型 ACL、0–10 优先级与并发/RPM/TPM/日月 Token 限额在推理端执行
 - [x] GET /v1/models：独立 Bearer 鉴权、scope、ACL 与实时可路由过滤
 - [x] POST /v1/chat/completions 文本子集 JSON/SSE
 - [x] 安全流式上游传输、取消/超时、协议错误映射和首 Token 后断流语义
@@ -56,17 +60,18 @@
 
 - [x] 进程内中央有界队列（最多 4096 waiter、累计工作量上限）
 - [~] 0–10 严格优先级与同级 FIFO 已完成；DRR 公平和等待老化规划
-- [~] 容量租约、工作量评分与 OpenAI/Claude 请求估算接线已完成；per-key 限制规划
+- [x] 容量租约、工作量评分、OpenAI/Claude 请求估算与 per-Key 基础限额
 - [ ] 声明式规则、静态校验和 route explain
 - [~] 预测完成时间负载选择已完成；故障改投规划
 
 ## 阶段 5：计量与仪表盘
 
-- [ ] LogicalRequest、BackendAttempt、UsageRecord
-- [ ] input/output/total Token 来源和精确度
-- [ ] queue、TTFT、TPS 和错误统计
+- [x] LogicalRequest、BackendAttempt、UsageRecord schema、事务仓库与 OpenAI/Claude 代理接线
+- [~] 可信上游 input/output/total Token 与精确度已持久化；tokenizer/估算来源规划
+- [~] queue、TTFT、TPS 和错误原始指标已持久化；聚合与管理视图规划
 - [ ] 1m/1h/1d 聚合与保留策略
-- [ ] 管理总览、筛选、图表和导出
+- [x] Owner 时间窗口/Key/LogicalModel/Backend 筛选统计 API 与 Web 仪表盘
+- [ ] CSV 导出
 
 ## 阶段 6：Claude Messages
 
@@ -77,20 +82,20 @@
 
 ## 阶段 7：计费与告警
 
-- [ ] 版本化输入/输出 Token 定价
-- [ ] Key 价格绑定、额度预占与结算
-- [ ] append-only ledger、adjustment 和幂等账单
-- [ ] Web/CSV 账单和对账
-- [ ] SMTP、incident、outbox、退避、去重和恢复
+- [x] 不可变价格版本、LogicalModel 覆盖费率、定点金额与 Owner 管理 API/Web
+- [~] Key 时段绑定、CAS 管理 API、accepted-at 实际结算与 Token 额度预占已完成；金额额度规划
+- [~] usage 同事务 append-only ledger 与幂等 finalized 内部账单已完成；adjustment/作废规划
+- [x] Owner 账单管理 API/Web 与 CSV 对账
+- [x] 后端 incident、SMTP 加密配置、durable outbox、TLS 投递、退避/去重/恢复和 Owner API/Web
 
 ## 阶段 8：部署与发布
 
-- [ ] install.sh 端口/目录选择
-- [ ] systemd 自动启动和手工 start/stop/status
-- [ ] 专用用户、权限、主密钥和 setup token 生命周期
+- [x] install.sh 端口/目录选择
+- [x] systemd 自动启动和手工 start/stop/status
+- [x] 专用用户、权限、主密钥和 setup token 生命周期
 - [ ] 备份、恢复和升级演练
 - [ ] llama.cpp/vLLM 兼容、负载、故障和安全验收
-- [ ] V1 发布说明
+- [x] V1 交付说明与需求覆盖/规划边界
 
 ## 持续约束
 

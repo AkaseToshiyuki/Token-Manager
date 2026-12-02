@@ -29,7 +29,7 @@ export interface LoginInput {
   password: string;
 }
 
-export type BackendProvider = 'auto' | 'llama_cpp' | 'vllm' | 'generic_openai';
+export type BackendProvider = 'auto' | 'llama_cpp' | 'vllm' | 'sglang' | 'generic_openai';
 export type BackendCredentialType = 'none' | 'bearer';
 export type BackendHealthState = 'unknown' | 'healthy' | 'degraded' | 'unhealthy' | 'disabled';
 
@@ -105,6 +105,30 @@ export interface PhysicalModelResource {
   first_seen_at: number;
   last_seen_at: number;
   unavailable_since: number | null;
+  metadata: PhysicalModelMetadata;
+}
+
+export type CapabilityState = 'supported' | 'unsupported' | 'unknown';
+export type CapabilityConfidence = 'high' | 'medium' | 'low';
+
+export interface CapabilityEvidence {
+  state: CapabilityState;
+  source: 'models_endpoint' | 'provider_contract' | 'not_observed';
+  confidence: CapabilityConfidence;
+}
+
+export interface PhysicalModelMetadata {
+  capabilities: Partial<
+    Record<
+      'openai_models' | 'chat_completions' | 'streaming' | 'tool_calling' | 'vision',
+      CapabilityEvidence
+    >
+  >;
+  context_window_tokens?: {
+    value: number;
+    source: 'models_endpoint';
+    confidence: CapabilityConfidence;
+  };
 }
 
 export interface LogicalModelTarget {
@@ -151,6 +175,30 @@ export interface LogicalModelPatch extends Partial<LogicalModelInput> {
 
 export type APIKeyScope = 'openai' | 'claude';
 
+export type InferenceListeners = Record<APIKeyScope, { host: string; port: number } | null>;
+
+export async function getInferenceListeners(fetcher?: Fetcher): Promise<InferenceListeners> {
+  const body = await request(
+    '/api/admin/v1/inference-listeners',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body)) throw new Error('无法读取调用地址');
+  for (const k of ['openai', 'claude']) {
+    const x = body[k];
+    if (
+      x !== null &&
+      (!isRecord(x) ||
+        typeof x.host !== 'string' ||
+        !Number.isInteger(x.port) ||
+        Number(x.port) < 1 ||
+        Number(x.port) > 65535)
+    )
+      throw new Error('无法读取调用地址');
+  }
+  return body as InferenceListeners;
+}
+
 export interface APIKeyLimits {
   max_concurrency: number | null;
   requests_per_minute: number | null;
@@ -167,8 +215,8 @@ export interface APIKeyResource {
   status: 'active';
   scopes: APIKeyScope[];
   model_grants: string[];
-  expires_at: number | null;
-  limits: APIKeyLimits;
+  expires_at: number | string | null;
+  limits: { [K in keyof APIKeyLimits]: number | string | null };
   revision: number;
   created_at: number;
   updated_at: number;
@@ -192,6 +240,231 @@ export interface IssuedAPIKey {
   api_key: string;
 }
 
+export type UsageBucket = 'minute' | 'hour' | 'day';
+
+export interface UsageMetrics {
+  requests: number;
+  succeeded: number;
+  failed: number;
+  canceled: number;
+  metered_requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  exact_tokens: number;
+  estimated_tokens: number;
+  average_queue_us: number | null;
+  average_ttft_us: number | null;
+  average_output_tps_milli: number | null;
+}
+
+export interface UsageTimeBucket extends UsageMetrics {
+  start_at: number;
+}
+
+export interface UsageDimension extends UsageMetrics {
+  id: string;
+  name: string;
+}
+
+export interface UsageReport {
+  generated_at: number;
+  from: number;
+  to: number;
+  bucket: UsageBucket;
+  bucket_ms: number;
+  filters: {
+    api_key_id?: string;
+    logical_model_id?: string;
+    backend_id?: string;
+  };
+  summary: UsageMetrics;
+  series: UsageTimeBucket[];
+  by_api_key: UsageDimension[];
+  by_logical_model: UsageDimension[];
+  by_backend: UsageDimension[];
+}
+
+export interface UsageQueryInput {
+  from: number;
+  to: number;
+  bucket: UsageBucket;
+  api_key_id?: string;
+  logical_model_id?: string;
+  backend_id?: string;
+}
+
+export interface RuntimePressureTarget {
+  logical_model_id: string;
+  logical_model_revision: number;
+  physical_model_id: string;
+  backend_id: string;
+  backend_revision: number;
+  weight: number;
+  max_concurrency: number;
+  inflight: number;
+  inflight_work_milli: number;
+  samples: number;
+  ewma_ttft_us: number;
+  ewma_output_tps_milli: number;
+  error_penalty_us: number;
+}
+
+export interface RuntimePressure {
+  generated_at: number;
+  queue: {
+    waiting: number;
+    estimated_work_milli: number;
+    by_priority: number[];
+  };
+  targets: RuntimePressureTarget[];
+}
+
+export interface PricingModelRate {
+  logical_model_id: string;
+  input_rate: number;
+  output_rate: number;
+}
+
+export interface PricingVersion {
+  id: string;
+  plan_id: string;
+  version: number;
+  allow_estimated: boolean;
+  default_input_rate: number;
+  default_output_rate: number;
+  model_rates: PricingModelRate[];
+  created_at: number;
+}
+
+export interface PricingPlan {
+  id: string;
+  name: string;
+  currency: string;
+  status: 'active';
+  revision: number;
+  versions: PricingVersion[];
+  created_at: number;
+  updated_at: number;
+  archived_at: null;
+}
+
+export interface PricingVersionInput {
+  allow_estimated: boolean;
+  default_input_rate: number;
+  default_output_rate: number;
+  model_rates: PricingModelRate[];
+}
+
+export interface PricingAssignment {
+  id: string;
+  api_key_id: string;
+  api_key_name: string;
+  api_key_prefix: string;
+  pricing_version_id: string;
+  plan_id: string;
+  plan_name: string;
+  plan_version: number;
+  currency: string;
+  valid_from: number;
+}
+
+export interface InvoiceLine {
+  logical_model_id: string;
+  logical_model_name: string;
+  pricing_version_id: string;
+  pricing_plan_name: string;
+  pricing_plan_version: number;
+  usage_accuracy: 'exact' | 'estimated';
+  request_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  input_rate: number;
+  output_rate: number;
+  input_amount: number;
+  output_amount: number;
+  total_amount: number;
+}
+
+export interface Invoice {
+  id: string;
+  api_key_id: string;
+  api_key_name: string;
+  api_key_prefix: string;
+  currency: string;
+  period_start: number;
+  period_end: number;
+  status: 'finalized';
+  request_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  input_amount: number;
+  output_amount: number;
+  total_amount: number;
+  created_by_admin_id: string;
+  created_at: number;
+  finalized_at: number;
+  lines?: InvoiceLine[];
+}
+
+export interface Incident {
+  id: string;
+  kind: 'backend_health';
+  severity: 'critical';
+  resource_type: 'backend';
+  resource_id: string;
+  resource_name: string;
+  status: 'open' | 'acknowledged' | 'resolved';
+  reason_code: string;
+  revision: number;
+  opened_at: number;
+  last_observed_at: number;
+  acknowledged_at: number | null;
+  acknowledged_by_admin_id: string | null;
+  resolved_at: number | null;
+}
+
+export interface SMTPSettings {
+  configured: boolean;
+  enabled: boolean;
+  revision: number;
+  host: string;
+  port: number;
+  tls_mode: 'starttls' | 'tls' | '';
+  username: string;
+  password_configured: boolean;
+  from_address: string;
+  recipients: string[] | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SMTPSettingsInput {
+  revision: number;
+  enabled: boolean;
+  host: string;
+  port: number;
+  tls_mode: 'starttls' | 'tls';
+  username: string;
+  password?: string | null;
+  from_address: string;
+  recipients: string[];
+}
+
+export interface NotificationDelivery {
+  id: string;
+  incident_id: string | null;
+  event_type: 'incident_opened' | 'incident_resolved' | 'test';
+  status: 'pending' | 'sending' | 'sent' | 'failed';
+  attempt_count: number;
+  next_attempt_at: number;
+  last_error_code: string | null;
+  created_at: number;
+  sent_at: number | null;
+}
+
 interface ErrorEnvelope {
   error?: {
     code?: unknown;
@@ -212,6 +485,45 @@ export class AdminApiError extends Error {
 }
 
 type Fetcher = typeof fetch;
+
+export interface OverviewReport {
+  generated_at: number;
+  from: number;
+  to: number;
+  backends: number;
+  healthy_backends: number;
+  logical_models: number;
+  active_keys: number;
+  unresolved_incidents: number;
+  usage: UsageMetrics;
+}
+
+export async function getOverview(signal?: AbortSignal): Promise<OverviewReport> {
+  const body = await request('/api/admin/v1/overview', {
+    method: 'GET',
+    cache: 'no-store',
+    signal,
+  });
+  if (
+    !isRecord(body) ||
+    [
+      'generated_at',
+      'from',
+      'to',
+      'backends',
+      'healthy_backends',
+      'logical_models',
+      'active_keys',
+      'unresolved_incidents',
+    ].some((field) => !nonnegativeInteger(body[field]))
+  ) {
+    return invalidUsageResponse();
+  }
+  const report = body as unknown as OverviewReport;
+  if (report.from >= report.to || report.healthy_backends > report.backends)
+    return invalidUsageResponse();
+  return { ...report, usage: parseUsageMetrics(body.usage) };
+}
 
 async function parseBody(response: Response): Promise<unknown> {
   if (response.status === 204) return undefined;
@@ -244,11 +556,33 @@ function apiError(response: Response, body: unknown): AdminApiError {
   return new AdminApiError(code, message, response.status);
 }
 
+type SessionEndReason = 'expired' | 'logout' | 'csrf_missing';
+let sessionGeneration = 0;
+const sessionListeners = new Set<(reason: SessionEndReason) => void>();
+
+export function adminSessionGeneration(): number {
+  return sessionGeneration;
+}
+
+export function onAdminSessionEnd(listener: (reason: SessionEndReason) => void): () => void {
+  sessionListeners.add(listener);
+  return () => {
+    sessionListeners.delete(listener);
+  };
+}
+
+export function endAdminSession(reason: SessionEndReason, expected = sessionGeneration): void {
+  if (expected !== sessionGeneration) return;
+  sessionGeneration += 1;
+  for (const listener of sessionListeners) listener(reason);
+}
+
 async function request(
   path: string,
   init: RequestInit,
   fetcher: Fetcher = fetch,
 ): Promise<unknown> {
+  const generation = sessionGeneration;
   let response: Response;
   try {
     response = await fetcher(path, {
@@ -269,7 +603,20 @@ async function request(
   }
 
   const body = await parseBody(response);
-  if (!response.ok) throw apiError(response, body);
+  if (generation !== sessionGeneration) {
+    throw new AdminApiError('session_changed', '管理会话已改变，旧请求结果已丢弃。', 0);
+  }
+  if (!response.ok) {
+    if (
+      response.status === 401 &&
+      !path.endsWith('/auth/login') &&
+      !path.endsWith('/setup/admin') &&
+      !path.endsWith('/setup/status')
+    ) {
+      endAdminSession('expired', generation);
+    }
+    throw apiError(response, body);
+  }
   return body;
 }
 
@@ -338,7 +685,7 @@ function parseBackend(body: unknown): BackendResource {
   ) {
     return invalidBackendResponse();
   }
-  const providers = new Set(['auto', 'llama_cpp', 'vllm', 'generic_openai', '']);
+  const providers = new Set(['auto', 'llama_cpp', 'vllm', 'sglang', 'generic_openai', '']);
   const healthStates = new Set(['unknown', 'healthy', 'degraded', 'unhealthy', 'disabled']);
   const circuits = new Set(['closed', 'open', 'half_open']);
   const nullableNumber = (value: unknown) => value === null || typeof value === 'number';
@@ -406,7 +753,46 @@ function parsePhysicalModel(body: unknown): PhysicalModelResource {
   ) {
     return invalidBackendResponse();
   }
-  return body as unknown as PhysicalModelResource;
+  const metadata: PhysicalModelMetadata = { capabilities: {} };
+  if (body.metadata !== undefined) {
+    if (!isRecord(body.metadata)) return invalidBackendResponse();
+    if (body.metadata.capabilities !== undefined) {
+      if (!isRecord(body.metadata.capabilities)) return invalidBackendResponse();
+      for (const [name, evidence] of Object.entries(body.metadata.capabilities)) {
+        if (
+          !['openai_models', 'chat_completions', 'streaming', 'tool_calling', 'vision'].includes(
+            name,
+          ) ||
+          !isRecord(evidence) ||
+          !['supported', 'unsupported', 'unknown'].includes(String(evidence.state)) ||
+          !['models_endpoint', 'provider_contract', 'not_observed'].includes(
+            String(evidence.source),
+          ) ||
+          !['high', 'medium', 'low'].includes(String(evidence.confidence))
+        ) {
+          return invalidBackendResponse();
+        }
+        metadata.capabilities[name as keyof PhysicalModelMetadata['capabilities']] =
+          evidence as unknown as CapabilityEvidence;
+      }
+    }
+    if (body.metadata.context_window_tokens !== undefined) {
+      const contextWindow = body.metadata.context_window_tokens;
+      if (
+        !isRecord(contextWindow) ||
+        !Number.isSafeInteger(contextWindow.value) ||
+        (contextWindow.value as number) < 1 ||
+        contextWindow.source !== 'models_endpoint' ||
+        !['high', 'medium', 'low'].includes(String(contextWindow.confidence))
+      ) {
+        return invalidBackendResponse();
+      }
+      metadata.context_window_tokens = contextWindow as unknown as NonNullable<
+        PhysicalModelMetadata['context_window_tokens']
+      >;
+    }
+  }
+  return { ...(body as unknown as PhysicalModelResource), metadata };
 }
 
 function invalidLogicalModelResponse(): never {
@@ -466,10 +852,16 @@ function invalidAPIKeyResponse(): never {
 
 function parseAPIKey(body: unknown): APIKeyResource {
   if (!isRecord(body) || !isRecord(body.limits)) return invalidAPIKeyResponse();
-  const nullableSafeInteger = (value: unknown) =>
-    value === null || (typeof value === 'number' && Number.isSafeInteger(value));
+  const nullableExactInteger = (value: unknown) =>
+    value === null ||
+    (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) ||
+    (typeof value === 'string' &&
+      /^[1-9][0-9]{0,18}$/.test(value) &&
+      BigInt(value) > BigInt(Number.MAX_SAFE_INTEGER) &&
+      BigInt(value) <= 9_223_372_036_854_775_807n);
   const scopes = body.scopes;
-  const grants = body.model_grants;
+  // Older servers encoded an empty grant set as null. Never infer access.
+  const grants = body.model_grants === null ? [] : body.model_grants;
   if (
     typeof body.id !== 'string' ||
     typeof body.name !== 'string' ||
@@ -483,19 +875,19 @@ function parseAPIKey(body: unknown): APIKeyResource {
     scopes.some((scope) => scope !== 'openai' && scope !== 'claude') ||
     !Array.isArray(grants) ||
     grants.some((grant) => typeof grant !== 'string') ||
-    !nullableSafeInteger(body.expires_at) ||
-    !nullableSafeInteger(body.limits.max_concurrency) ||
-    !nullableSafeInteger(body.limits.requests_per_minute) ||
-    !nullableSafeInteger(body.limits.tokens_per_minute) ||
-    !nullableSafeInteger(body.limits.daily_token_limit) ||
-    !nullableSafeInteger(body.limits.monthly_token_limit) ||
+    !nullableExactInteger(body.expires_at) ||
+    !nullableExactInteger(body.limits.max_concurrency) ||
+    !nullableExactInteger(body.limits.requests_per_minute) ||
+    !nullableExactInteger(body.limits.tokens_per_minute) ||
+    !nullableExactInteger(body.limits.daily_token_limit) ||
+    !nullableExactInteger(body.limits.monthly_token_limit) ||
     !Number.isSafeInteger(body.revision) ||
     !Number.isSafeInteger(body.created_at) ||
     !Number.isSafeInteger(body.updated_at)
   ) {
     return invalidAPIKeyResponse();
   }
-  return body as unknown as APIKeyResource;
+  return { ...body, model_grants: grants } as unknown as APIKeyResource;
 }
 
 function parseIssuedAPIKey(body: unknown): IssuedAPIKey {
@@ -509,10 +901,312 @@ function parseIssuedAPIKey(body: unknown): IssuedAPIKey {
   return { resource: parseAPIKey(body.resource), api_key: body.api_key };
 }
 
+function invalidUsageResponse(): never {
+  throw new AdminApiError(
+    'invalid_response',
+    '管理服务返回了无效的用量统计，请检查服务版本。',
+    200,
+  );
+}
+
+function parseUsageMetrics(body: unknown): UsageMetrics {
+  if (!isRecord(body)) return invalidUsageResponse();
+  const integers = [
+    body.requests,
+    body.succeeded,
+    body.failed,
+    body.canceled,
+    body.metered_requests,
+    body.input_tokens,
+    body.output_tokens,
+    body.total_tokens,
+    body.exact_tokens,
+    body.estimated_tokens,
+  ];
+  const nullableInteger = (value: unknown) =>
+    value === null || (Number.isSafeInteger(value) && (value as number) >= 0);
+  if (
+    integers.some((value) => !Number.isSafeInteger(value) || (value as number) < 0) ||
+    (body.succeeded as number) + (body.failed as number) + (body.canceled as number) >
+      (body.requests as number) ||
+    (body.metered_requests as number) > (body.requests as number) ||
+    (body.input_tokens as number) + (body.output_tokens as number) !==
+      (body.total_tokens as number) ||
+    (body.exact_tokens as number) + (body.estimated_tokens as number) !==
+      (body.total_tokens as number) ||
+    !nullableInteger(body.average_queue_us) ||
+    !nullableInteger(body.average_ttft_us) ||
+    !nullableInteger(body.average_output_tps_milli)
+  ) {
+    return invalidUsageResponse();
+  }
+  return body as unknown as UsageMetrics;
+}
+
+function parseUsageDimension(body: unknown): UsageDimension {
+  if (!isRecord(body) || typeof body.id !== 'string' || typeof body.name !== 'string') {
+    return invalidUsageResponse();
+  }
+  return { id: body.id, name: body.name, ...parseUsageMetrics(body) };
+}
+
+function parseUsageTimeBucket(body: unknown): UsageTimeBucket {
+  if (!isRecord(body) || !Number.isSafeInteger(body.start_at)) return invalidUsageResponse();
+  return { start_at: body.start_at as number, ...parseUsageMetrics(body) };
+}
+
+function parseUsageReport(body: unknown): UsageReport {
+  if (
+    !isRecord(body) ||
+    !isRecord(body.filters) ||
+    !Number.isSafeInteger(body.generated_at) ||
+    !Number.isSafeInteger(body.from) ||
+    !Number.isSafeInteger(body.to) ||
+    (body.bucket !== 'minute' && body.bucket !== 'hour' && body.bucket !== 'day') ||
+    !Number.isSafeInteger(body.bucket_ms) ||
+    (body.bucket_ms as number) <= 0 ||
+    !Array.isArray(body.series) ||
+    !Array.isArray(body.by_api_key) ||
+    !Array.isArray(body.by_logical_model) ||
+    !Array.isArray(body.by_backend)
+  ) {
+    return invalidUsageResponse();
+  }
+  for (const value of [
+    body.filters.api_key_id,
+    body.filters.logical_model_id,
+    body.filters.backend_id,
+  ]) {
+    if (value !== undefined && typeof value !== 'string') return invalidUsageResponse();
+  }
+  return {
+    generated_at: body.generated_at as number,
+    from: body.from as number,
+    to: body.to as number,
+    bucket: body.bucket,
+    bucket_ms: body.bucket_ms as number,
+    filters: body.filters,
+    summary: parseUsageMetrics(body.summary),
+    series: body.series.map(parseUsageTimeBucket),
+    by_api_key: body.by_api_key.map(parseUsageDimension),
+    by_logical_model: body.by_logical_model.map(parseUsageDimension),
+    by_backend: body.by_backend.map(parseUsageDimension),
+  };
+}
+
+function parseRuntimePressure(body: unknown): RuntimePressure {
+  if (
+    !isRecord(body) ||
+    !nonnegativeInteger(body.generated_at) ||
+    !isRecord(body.queue) ||
+    !nonnegativeInteger(body.queue.waiting) ||
+    !nonnegativeInteger(body.queue.estimated_work_milli) ||
+    !Array.isArray(body.queue.by_priority) ||
+    body.queue.by_priority.length !== 11 ||
+    !body.queue.by_priority.every(nonnegativeInteger) ||
+    !Array.isArray(body.targets)
+  ) {
+    return invalidUsageResponse();
+  }
+  const targets = body.targets.map((target) => {
+    if (
+      !isRecord(target) ||
+      ['logical_model_id', 'physical_model_id', 'backend_id'].some(
+        (field) => typeof target[field] !== 'string',
+      ) ||
+      [
+        'logical_model_revision',
+        'backend_revision',
+        'weight',
+        'max_concurrency',
+        'inflight',
+        'inflight_work_milli',
+        'samples',
+        'ewma_ttft_us',
+        'ewma_output_tps_milli',
+        'error_penalty_us',
+      ].some((field) => !nonnegativeInteger(target[field]))
+    ) {
+      return invalidUsageResponse();
+    }
+    return target as unknown as RuntimePressureTarget;
+  });
+  return { ...(body as unknown as RuntimePressure), targets };
+}
+
+function invalidBillingResponse(): never {
+  throw new AdminApiError(
+    'invalid_response',
+    '管理服务返回了无效的计费数据，请检查服务版本。',
+    200,
+  );
+}
+
+function nonnegativeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+function parsePricingVersion(body: unknown): PricingVersion {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    typeof body.plan_id !== 'string' ||
+    !nonnegativeInteger(body.version) ||
+    typeof body.allow_estimated !== 'boolean' ||
+    !nonnegativeInteger(body.default_input_rate) ||
+    !nonnegativeInteger(body.default_output_rate) ||
+    !Array.isArray(body.model_rates) ||
+    !nonnegativeInteger(body.created_at)
+  ) {
+    return invalidBillingResponse();
+  }
+  const modelRates = body.model_rates.map((rate) => {
+    if (
+      !isRecord(rate) ||
+      typeof rate.logical_model_id !== 'string' ||
+      !nonnegativeInteger(rate.input_rate) ||
+      !nonnegativeInteger(rate.output_rate)
+    ) {
+      return invalidBillingResponse();
+    }
+    return rate as unknown as PricingModelRate;
+  });
+  return { ...(body as unknown as PricingVersion), model_rates: modelRates };
+}
+
+function parsePricingPlan(body: unknown): PricingPlan {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    typeof body.name !== 'string' ||
+    typeof body.currency !== 'string' ||
+    body.status !== 'active' ||
+    !nonnegativeInteger(body.revision) ||
+    !Array.isArray(body.versions) ||
+    !nonnegativeInteger(body.created_at) ||
+    !nonnegativeInteger(body.updated_at)
+  ) {
+    return invalidBillingResponse();
+  }
+  return { ...(body as unknown as PricingPlan), versions: body.versions.map(parsePricingVersion) };
+}
+
+function parsePricingAssignment(body: unknown): PricingAssignment {
+  if (
+    !isRecord(body) ||
+    [
+      'id',
+      'api_key_id',
+      'api_key_name',
+      'api_key_prefix',
+      'pricing_version_id',
+      'plan_id',
+      'plan_name',
+      'currency',
+    ].some((field) => typeof body[field] !== 'string') ||
+    !nonnegativeInteger(body.plan_version) ||
+    !nonnegativeInteger(body.valid_from)
+  ) {
+    return invalidBillingResponse();
+  }
+  return body as unknown as PricingAssignment;
+}
+
+function parseInvoice(body: unknown): Invoice {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    typeof body.api_key_id !== 'string' ||
+    typeof body.api_key_name !== 'string' ||
+    typeof body.api_key_prefix !== 'string' ||
+    typeof body.currency !== 'string' ||
+    body.status !== 'finalized' ||
+    !nonnegativeInteger(body.period_start) ||
+    !nonnegativeInteger(body.period_end) ||
+    !nonnegativeInteger(body.request_count) ||
+    !nonnegativeInteger(body.total_tokens) ||
+    !nonnegativeInteger(body.total_amount) ||
+    !(body.lines === undefined || Array.isArray(body.lines))
+  ) {
+    return invalidBillingResponse();
+  }
+  return body as unknown as Invoice;
+}
+
+function invalidAlertResponse(): never {
+  throw new AdminApiError(
+    'invalid_response',
+    '管理服务返回了无效的告警数据，请检查服务版本。',
+    200,
+  );
+}
+
+function parseIncident(body: unknown): Incident {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    body.kind !== 'backend_health' ||
+    body.severity !== 'critical' ||
+    body.resource_type !== 'backend' ||
+    typeof body.resource_id !== 'string' ||
+    typeof body.resource_name !== 'string' ||
+    !['open', 'acknowledged', 'resolved'].includes(String(body.status)) ||
+    typeof body.reason_code !== 'string' ||
+    !nonnegativeInteger(body.revision) ||
+    !nonnegativeInteger(body.opened_at) ||
+    !nonnegativeInteger(body.last_observed_at)
+  ) {
+    return invalidAlertResponse();
+  }
+  return body as unknown as Incident;
+}
+
+function parseSMTPSettings(body: unknown): SMTPSettings {
+  if (
+    !isRecord(body) ||
+    typeof body.configured !== 'boolean' ||
+    typeof body.enabled !== 'boolean' ||
+    !nonnegativeInteger(body.revision) ||
+    typeof body.host !== 'string' ||
+    !nonnegativeInteger(body.port) ||
+    !['', 'starttls', 'tls'].includes(String(body.tls_mode)) ||
+    typeof body.username !== 'string' ||
+    typeof body.password_configured !== 'boolean' ||
+    typeof body.from_address !== 'string' ||
+    !(
+      body.recipients === null ||
+      (Array.isArray(body.recipients) &&
+        body.recipients.every((value) => typeof value === 'string'))
+    )
+  ) {
+    return invalidAlertResponse();
+  }
+  return body as unknown as SMTPSettings;
+}
+
+function parseDelivery(body: unknown): NotificationDelivery {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    !(body.incident_id === null || typeof body.incident_id === 'string') ||
+    !['incident_opened', 'incident_resolved', 'test'].includes(String(body.event_type)) ||
+    !['pending', 'sending', 'sent', 'failed'].includes(String(body.status)) ||
+    !nonnegativeInteger(body.attempt_count) ||
+    !nonnegativeInteger(body.next_attempt_at) ||
+    !(body.last_error_code === null || typeof body.last_error_code === 'string') ||
+    !nonnegativeInteger(body.created_at) ||
+    !(body.sent_at === null || nonnegativeInteger(body.sent_at))
+  ) {
+    return invalidAlertResponse();
+  }
+  return body as unknown as NotificationDelivery;
+}
+
 function mutationHeaders(): HeadersInit {
   const csrfToken = readCookie('tm_admin_csrf');
   if (!csrfToken) {
-    throw new AdminApiError('missing_csrf', '管理会话安全令牌缺失，请刷新页面后重试。', 0);
+    endAdminSession('csrf_missing');
+    throw new AdminApiError('missing_csrf', '安全令牌缺失，请重新登录；原会话尚未撤销。', 0);
   }
   return { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken };
 }
@@ -536,7 +1230,9 @@ export async function setupAdmin(input: SetupAdminInput, fetcher?: Fetcher): Pro
     },
     fetcher,
   );
-  return parseSession(body);
+  const session = parseSession(body);
+  sessionGeneration += 1;
+  return session;
 }
 
 export async function loginAdmin(input: LoginInput, fetcher?: Fetcher): Promise<AuthSession> {
@@ -549,7 +1245,9 @@ export async function loginAdmin(input: LoginInput, fetcher?: Fetcher): Promise<
     },
     fetcher,
   );
-  return parseSession(body);
+  const session = parseSession(body);
+  sessionGeneration += 1;
+  return session;
 }
 
 export async function getAdminSession(fetcher?: Fetcher): Promise<AuthSession> {
@@ -571,9 +1269,19 @@ export function readCookie(name: string, cookieSource?: string): string | null {
 }
 
 export async function logoutAdmin(fetcher?: Fetcher): Promise<void> {
-  const csrfToken = readCookie('tm_admin_csrf');
+  const generation = sessionGeneration;
+  let csrfToken = readCookie('tm_admin_csrf');
   if (!csrfToken) {
-    throw new AdminApiError('missing_csrf', '管理会话安全令牌缺失，请刷新页面后重试。', 0);
+    try {
+      await getAdminSession(fetcher);
+    } catch (cause) {
+      if (cause instanceof AdminApiError && cause.status === 401) return;
+      throw cause;
+    }
+    csrfToken = readCookie('tm_admin_csrf');
+    if (!csrfToken) {
+      throw new AdminApiError('missing_csrf', '安全令牌缺失，请重新登录；原会话尚未撤销。', 0);
+    }
   }
 
   await request(
@@ -584,6 +1292,7 @@ export async function logoutAdmin(fetcher?: Fetcher): Promise<void> {
     },
     fetcher,
   );
+  endAdminSession('logout', generation);
 }
 
 export async function listBackends(fetcher?: Fetcher): Promise<BackendResource[]> {
@@ -743,6 +1452,111 @@ export async function listAPIKeys(fetcher?: Fetcher): Promise<APIKeyResource[]> 
   return body.items.map(parseAPIKey);
 }
 
+export interface BillingSubject {
+  id: string;
+  name: string;
+  prefix: string;
+  status: 'active' | 'revoked';
+}
+
+export async function listBillingSubjects(fetcher?: Fetcher): Promise<BillingSubject[]> {
+  const body = await request(
+    '/api/admin/v1/billing-subjects',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidAPIKeyResponse();
+  return body.items.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== 'string' ||
+      !item.id ||
+      typeof item.name !== 'string' ||
+      typeof item.prefix !== 'string' ||
+      (item.status !== 'active' && item.status !== 'revoked')
+    )
+      return invalidAPIKeyResponse();
+    return item as unknown as BillingSubject;
+  });
+}
+
+export interface APIKeyGroup {
+  id: string;
+  name: string;
+  revision: number;
+  member_ids: string[];
+  created_at: number;
+  updated_at: number;
+}
+
+function parseAPIKeyGroup(body: unknown): APIKeyGroup {
+  if (
+    !isRecord(body) ||
+    typeof body.id !== 'string' ||
+    !body.id ||
+    typeof body.name !== 'string' ||
+    !body.name ||
+    !Number.isSafeInteger(body.revision) ||
+    Number(body.revision) < 1 ||
+    !Array.isArray(body.member_ids) ||
+    !body.member_ids.every((id) => typeof id === 'string' && id.length > 0) ||
+    new Set(body.member_ids).size !== body.member_ids.length ||
+    !Number.isSafeInteger(body.created_at) ||
+    !Number.isSafeInteger(body.updated_at)
+  )
+    return invalidAPIKeyResponse();
+  return {
+    id: body.id,
+    name: body.name,
+    revision: Number(body.revision),
+    member_ids: body.member_ids as string[],
+    created_at: Number(body.created_at),
+    updated_at: Number(body.updated_at),
+  };
+}
+
+export async function listAPIKeyGroups(fetcher?: Fetcher): Promise<APIKeyGroup[]> {
+  const body = await request(
+    '/api/admin/v1/api-key-groups',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidAPIKeyResponse();
+  return body.items.map(parseAPIKeyGroup);
+}
+
+export async function createAPIKeyGroup(name: string, fetcher?: Fetcher): Promise<APIKeyGroup> {
+  return parseAPIKeyGroup(
+    await request(
+      '/api/admin/v1/api-key-groups',
+      { method: 'POST', headers: mutationHeaders(), body: JSON.stringify({ name }) },
+      fetcher,
+    ),
+  );
+}
+
+export async function updateAPIKeyGroup(
+  group: APIKeyGroup,
+  change:
+    | { name: string }
+    | { member_ids: string[] }
+    | { limits: Partial<APIKeyLimits> }
+    | { delete: true },
+  fetcher?: Fetcher,
+): Promise<void> {
+  const deleting = 'delete' in change;
+  const suffix = 'member_ids' in change ? '/members' : 'limits' in change ? '/limits' : '';
+  await request(
+    `/api/admin/v1/api-key-groups/${encodeURIComponent(group.id)}${suffix}`,
+    {
+      method: deleting ? 'DELETE' : 'member_ids' in change ? 'PUT' : 'PATCH',
+      headers: mutationHeaders(),
+      body: JSON.stringify({ revision: group.revision, ...(deleting ? {} : change) }),
+    },
+    fetcher,
+  );
+}
+
 export async function createAPIKey(input: APIKeyInput, fetcher?: Fetcher): Promise<IssuedAPIKey> {
   const body = await request(
     '/api/admin/v1/api-keys',
@@ -798,6 +1612,229 @@ export async function revealAPIKey(id: string, fetcher?: Fetcher): Promise<Issue
     fetcher,
   );
   return parseIssuedAPIKey(body);
+}
+
+export async function getUsageReport(
+  input: UsageQueryInput,
+  fetcher?: Fetcher,
+): Promise<UsageReport> {
+  const query = new URLSearchParams({
+    from: String(input.from),
+    to: String(input.to),
+    bucket: input.bucket,
+  });
+  if (input.api_key_id) query.set('api_key_id', input.api_key_id);
+  if (input.logical_model_id) query.set('logical_model_id', input.logical_model_id);
+  if (input.backend_id) query.set('backend_id', input.backend_id);
+  const body = await request(
+    `/api/admin/v1/usage?${query.toString()}`,
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  return parseUsageReport(body);
+}
+
+export async function getRuntimePressure(
+  fetcher?: Fetcher,
+  signal?: AbortSignal,
+): Promise<RuntimePressure> {
+  return parseRuntimePressure(
+    await request(
+      '/api/admin/v1/runtime/pressure',
+      { method: 'GET', cache: 'no-store', signal },
+      fetcher,
+    ),
+  );
+}
+
+export async function listPricingPlans(fetcher?: Fetcher): Promise<PricingPlan[]> {
+  const body = await request(
+    '/api/admin/v1/pricing-plans',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidBillingResponse();
+  return body.items.map(parsePricingPlan);
+}
+
+export async function createPricingPlan(
+  input: { name: string; currency: string } & PricingVersionInput,
+  fetcher?: Fetcher,
+): Promise<PricingPlan> {
+  return parsePricingPlan(
+    await request(
+      '/api/admin/v1/pricing-plans',
+      {
+        method: 'POST',
+        headers: mutationHeaders(),
+        body: JSON.stringify(input),
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function createPricingVersion(
+  planID: string,
+  revision: number,
+  input: PricingVersionInput,
+  fetcher?: Fetcher,
+): Promise<PricingPlan> {
+  return parsePricingPlan(
+    await request(
+      `/api/admin/v1/pricing-plans/${encodeURIComponent(planID)}/versions`,
+      {
+        method: 'POST',
+        headers: mutationHeaders(),
+        body: JSON.stringify({ revision, ...input }),
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function listPricingAssignments(fetcher?: Fetcher): Promise<PricingAssignment[]> {
+  const body = await request(
+    '/api/admin/v1/pricing-assignments',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidBillingResponse();
+  return body.items.map(parsePricingAssignment);
+}
+
+export async function setPricingAssignment(
+  apiKeyID: string,
+  expectedAssignmentID: string | null,
+  pricingVersionID: string | null,
+  fetcher?: Fetcher,
+): Promise<PricingAssignment | null> {
+  const body = await request(
+    `/api/admin/v1/api-keys/${encodeURIComponent(apiKeyID)}/pricing`,
+    {
+      method: 'POST',
+      headers: mutationHeaders(),
+      body: JSON.stringify({
+        expected_assignment_id: expectedAssignmentID,
+        pricing_version_id: pricingVersionID,
+      }),
+    },
+    fetcher,
+  );
+  if (!isRecord(body) || !(body.assignment === null || isRecord(body.assignment)))
+    return invalidBillingResponse();
+  return body.assignment === null ? null : parsePricingAssignment(body.assignment);
+}
+
+export async function listInvoices(fetcher?: Fetcher): Promise<Invoice[]> {
+  const body = await request(
+    '/api/admin/v1/invoices',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidBillingResponse();
+  return body.items.map(parseInvoice);
+}
+
+export async function generateInvoice(
+  input: { api_key_id: string; currency: string; period_start: number; period_end: number },
+  fetcher?: Fetcher,
+): Promise<Invoice> {
+  return parseInvoice(
+    await request(
+      '/api/admin/v1/invoices',
+      {
+        method: 'POST',
+        headers: mutationHeaders(),
+        body: JSON.stringify(input),
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function listIncidents(fetcher?: Fetcher): Promise<Incident[]> {
+  const body = await request(
+    '/api/admin/v1/incidents',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidAlertResponse();
+  return body.items.map(parseIncident);
+}
+
+export async function acknowledgeIncident(
+  id: string,
+  revision: number,
+  fetcher?: Fetcher,
+): Promise<Incident> {
+  return parseIncident(
+    await request(
+      `/api/admin/v1/incidents/${encodeURIComponent(id)}/acknowledge`,
+      {
+        method: 'POST',
+        headers: mutationHeaders(),
+        body: JSON.stringify({ revision }),
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function getSMTPSettings(fetcher?: Fetcher): Promise<SMTPSettings> {
+  return parseSMTPSettings(
+    await request(
+      '/api/admin/v1/notification-settings/smtp',
+      {
+        method: 'GET',
+        cache: 'no-store',
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function updateSMTPSettings(
+  input: SMTPSettingsInput,
+  fetcher?: Fetcher,
+): Promise<SMTPSettings> {
+  return parseSMTPSettings(
+    await request(
+      '/api/admin/v1/notification-settings/smtp',
+      {
+        method: 'PUT',
+        headers: mutationHeaders(),
+        body: JSON.stringify(input),
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function testSMTPSettings(fetcher?: Fetcher): Promise<NotificationDelivery> {
+  return parseDelivery(
+    await request(
+      '/api/admin/v1/notification-settings/smtp/test',
+      {
+        method: 'POST',
+        headers: mutationHeaders(),
+        body: '{}',
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function listNotificationDeliveries(
+  fetcher?: Fetcher,
+): Promise<NotificationDelivery[]> {
+  const body = await request(
+    '/api/admin/v1/notification-deliveries',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidAlertResponse();
+  return body.items.map(parseDelivery);
 }
 
 export function adminErrorMessage(error: unknown): string {

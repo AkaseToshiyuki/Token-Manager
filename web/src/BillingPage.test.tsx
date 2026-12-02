@@ -1,0 +1,261 @@
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import BillingPage from './BillingPage';
+
+const now = 1_725_000_000_000;
+
+function response(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function urlOf(input: RequestInfo | URL): string {
+  return typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+}
+
+const key = {
+  id: 'key-1',
+  name: 'Agent Team',
+  prefix: 'tm_live_AbCd12…',
+  priority: 2,
+  status: 'active',
+  scopes: ['openai'],
+  model_grants: ['logical-1'],
+  expires_at: null,
+  limits: {
+    max_concurrency: null,
+    requests_per_minute: null,
+    tokens_per_minute: null,
+    daily_token_limit: null,
+    monthly_token_limit: null,
+  },
+  revision: 1,
+  created_at: now,
+  updated_at: now,
+};
+
+const model = {
+  id: 'logical-1',
+  name: 'chat/default',
+  description: '',
+  enabled: true,
+  revision: 1,
+  targets: [],
+  created_at: now,
+  updated_at: now,
+};
+
+describe('billing management page', () => {
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    document.cookie = 'tm_admin_csrf=test-csrf; Path=/';
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('offers revoked keys for historical invoices without offering pricing mutation', async () => {
+    const generated: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = urlOf(input);
+        if (url === '/api/admin/v1/billing-subjects')
+          return response({
+            items: [{ id: key.id, name: key.name, prefix: key.prefix, status: 'revoked' }],
+          });
+        if (url === '/api/admin/v1/invoices' && init?.method === 'POST') {
+          generated.push(JSON.parse(String(init.body)));
+          return response({ error: { code: 'test_capture', message: 'Synthetic capture' } }, 400);
+        }
+        return response({ items: [] });
+      }),
+    );
+    render(<BillingPage />);
+    const option = await screen.findByRole('option', { name: 'Agent Team（已撤销，仅历史结算）' });
+    expect(option).toBeTruthy();
+    expect(screen.queryByRole('combobox', { name: 'Agent Team 价格版本' })).toBeNull();
+    await userEvent.setup().click(screen.getByRole('button', { name: '生成账单' }));
+    await waitFor(() => expect(generated).toHaveLength(1));
+    expect(generated[0]).toMatchObject({ api_key_id: key.id });
+  });
+
+  it('rejects blank default and one-sided model rates while preserving explicit zero', async () => {
+    const posted: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = urlOf(input);
+        if (url === '/api/admin/v1/logical-models') return response({ items: [model] });
+        if (url === '/api/admin/v1/pricing-plans' && init?.method === 'POST') {
+          posted.push(JSON.parse(String(init.body)));
+          return response(
+            { error: { code: 'test_capture', message: 'Synthetic validation capture' } },
+            400,
+          );
+        }
+        return response({ items: [] });
+      }),
+    );
+    render(<BillingPage />);
+    const user = userEvent.setup();
+    await screen.findByText('尚未创建价格方案。');
+    await user.click(screen.getByRole('button', { name: '新建方案' }));
+    await user.type(screen.getByLabelText('方案名称'), 'Synthetic plan');
+    const defaultInput = screen.getByLabelText('默认输入费率（microunits / 百万 Token）');
+    await user.clear(defaultInput);
+    await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
+    expect(screen.getByRole('alert').textContent).toContain('整数费率必须有效');
+    expect(posted).toHaveLength(0);
+    await user.type(defaultInput, '0');
+    await user.type(screen.getByLabelText('chat/default 输入覆盖费率'), '7');
+    await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
+    expect(screen.getByRole('alert').textContent).toContain('覆盖费率必须同时填写');
+    expect(posted).toHaveLength(0);
+    await user.type(screen.getByLabelText('chat/default 输出覆盖费率'), '0');
+    await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({
+      default_input_rate: 0,
+      model_rates: [{ logical_model_id: model.id, input_rate: 7, output_rate: 0 }],
+    });
+  });
+
+  it('creates an immutable pricing plan, binds a key, and generates a CSV invoice', async () => {
+    let plans: unknown[] = [];
+    let assignments: unknown[] = [];
+    let invoices: unknown[] = [];
+    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = urlOf(input);
+      requests.push({ url, init });
+      if (url === '/api/admin/v1/pricing-plans' && init?.method === 'GET')
+        return response({ items: plans });
+      if (url === '/api/admin/v1/pricing-assignments') return response({ items: assignments });
+      if (url === '/api/admin/v1/api-keys') return response({ items: [key] });
+      if (url === '/api/admin/v1/billing-subjects') return response({ items: [key] });
+      if (url === '/api/admin/v1/logical-models') return response({ items: [model] });
+      if (url === '/api/admin/v1/invoices' && init?.method === 'GET')
+        return response({ items: invoices });
+      if (url === '/api/admin/v1/pricing-plans' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        expect(body).toMatchObject({
+          name: 'Standard CNY',
+          currency: 'CNY',
+          default_input_rate: 100000,
+          default_output_rate: 200000,
+        });
+        plans = [
+          {
+            id: 'plan-1',
+            name: 'Standard CNY',
+            currency: 'CNY',
+            status: 'active',
+            revision: 1,
+            versions: [
+              {
+                id: 'version-1',
+                plan_id: 'plan-1',
+                version: 1,
+                allow_estimated: false,
+                default_input_rate: 100000,
+                default_output_rate: 200000,
+                model_rates: [],
+                created_at: now,
+              },
+            ],
+            created_at: now,
+            updated_at: now,
+            archived_at: null,
+          },
+        ];
+        return response(plans[0], 201);
+      }
+      if (url === '/api/admin/v1/api-keys/key-1/pricing') {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          expected_assignment_id: null,
+          pricing_version_id: 'version-1',
+        });
+        assignments = [
+          {
+            id: 'assignment-1',
+            api_key_id: 'key-1',
+            api_key_name: 'Agent Team',
+            api_key_prefix: 'tm_live_AbCd12…',
+            pricing_version_id: 'version-1',
+            plan_id: 'plan-1',
+            plan_name: 'Standard CNY',
+            plan_version: 1,
+            currency: 'CNY',
+            valid_from: now,
+          },
+        ];
+        return response({ assignment: assignments[0] });
+      }
+      if (url === '/api/admin/v1/invoices' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        expect(body.api_key_id).toBe('key-1');
+        expect(body.currency).toBe('CNY');
+        invoices = [
+          {
+            id: 'invoice-1',
+            api_key_id: 'key-1',
+            api_key_name: 'Agent Team',
+            api_key_prefix: 'tm_live_AbCd12…',
+            currency: 'CNY',
+            period_start: body.period_start,
+            period_end: body.period_end,
+            status: 'finalized',
+            request_count: 2,
+            input_tokens: 10,
+            output_tokens: 5,
+            total_tokens: 15,
+            input_amount: 1,
+            output_amount: 2,
+            total_amount: 3,
+            created_by_admin_id: 'owner-1',
+            created_at: now,
+            finalized_at: now,
+            lines: [],
+          },
+        ];
+        return response(invoices[0]);
+      }
+      throw new Error(`unexpected request ${url} ${init?.method}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    render(<BillingPage />);
+    expect(await screen.findByText('尚未创建价格方案。')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '新建方案' }));
+    await user.type(screen.getByLabelText('方案名称'), 'Standard CNY');
+    await user.clear(screen.getByLabelText('默认输入费率（microunits / 百万 Token）'));
+    await user.type(screen.getByLabelText('默认输入费率（microunits / 百万 Token）'), '100000');
+    await user.clear(screen.getByLabelText('默认输出费率'));
+    await user.type(screen.getByLabelText('默认输出费率'), '200000');
+    await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
+    expect(await screen.findByText('Standard CNY')).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText('Agent Team 价格版本'), 'version-1');
+    await waitFor(() => expect(assignments).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: '生成账单' }));
+    expect(await screen.findByText('CNY 0.000003')).toBeTruthy();
+    const csv = screen.getByRole('link', { name: 'CSV' });
+    expect(csv.getAttribute('href')).toBe('/api/admin/v1/invoices/invoice-1/csv');
+    expect(
+      requests
+        .filter(({ init }) => init?.method === 'POST')
+        .every(
+          ({ init }) => (init?.headers as Record<string, string>)['X-CSRF-Token'] === 'test-csrf',
+        ),
+    ).toBe(true);
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+});

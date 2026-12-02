@@ -1,0 +1,91 @@
+# TokenManager 定价与账单契约
+
+状态：阶段 7 数据、实时结算、内部账单/CSV 与 Owner 管理 API/Web 已实现；额度和调整仍为规划
+
+日期：2026-08-21
+
+## 1. 货币与定点单位
+
+- 币种使用三个 ASCII 大写字母的内部币种码，例如 `CNY`、`USD`。TokenManager 不执行汇率换算。
+- 所有金额使用整数 `microunits` 保存，1 个币种单位等于 1,000,000 microunits；数据库和 API 禁止使用浮点金额。
+- 输入和输出费率分别表示“每 1,000,000 Token 的 microunits”，范围为 0–1,000,000,000,000。0 表示免费，不表示缺少价格。
+- Web 表单必须区分空白与显式 0：默认费率不能为空；模型覆盖双空继承默认、双实值覆盖、单边空拒绝，不能把空字符串转换成免费费率。
+- 单项金额使用正整数 half-up 舍入：
+
+```text
+amount_microunits = floor((tokens * rate_microunits_per_million + 500,000) / 1,000,000)
+```
+
+输入、输出金额分别舍入后相加为总额。实现必须使用无溢出的整数运算，不能先转为浮点数。
+
+## 2. 价格对象
+
+`pricing_plan` 是管理员可识别的方案目录，具有稳定 id、name、currency、active/archived 状态和 revision。
+
+`pricing_version` 是不可变快照：
+
+- 每个 plan 内 version 从 1 严格递增。
+- 保存默认 input/output 费率和 `allow_estimated`。
+- 可为某个 LogicalModel 保存覆盖费率；未覆盖的模型使用默认费率。
+- 创建后不得更新或删除。调价必须创建新 version。
+
+`price_assignment` 把一个 API Key 与一个明确的 pricing version 绑定到 UTC 半开时段 `[valid_from, valid_until)`：
+
+- 同一 Key 任一时刻最多一个 assignment。
+- 绑定变更只允许关闭当前时段并创建新时段，不能改写历史起点或版本。
+- 请求使用 `logical_request.accepted_at` 时刻生效的 assignment 和模型费率；请求执行期间调价不影响它。
+- 没有 assignment 的 usage 保持“未定价”，不自动按后续创建的价格追溯收费。
+
+## 3. 原子结算与账本
+
+代理最终结算 usage 时，在同一个 SQLite 事务中查询价格快照并至多插入一条 `billing_ledger`：
+
+- `request_id` 是账本主键并引用唯一 usage record，防止透明 attempt 或重复 Finalize 造成重复收费。
+- 账本复制 pricing version、币种、input/output 费率、Token、精确度和分项/总金额；后续调价、改名或归档不能改变历史账本。
+- exact usage 可以进入账本；estimated usage 只有价格版本明确 `allow_estimated=true` 才可进入。无 usage 的失败或取消请求不计费。
+- 账本创建后不可更新或删除。退款、补差和人工修正必须使用后续 append-only adjustment（规划）。
+- usage 写入或适用价格的账本写入任一失败，整个 Finalize 回滚，不能出现有收费无 usage 或有 usage 但适用价格漏记的部分提交。
+
+## 4. 账单
+
+账单按 API Key、币种和 UTC 半开账期从未归属账单的 ledger 生成：
+
+- 相同 Key/币种/账期重复生成必须返回同一账单，不重复吸收 ledger。
+- V1 只允许为已经结束且不超过 366 天的账期生成账单，并在单个事务中建立 draft、吸收尚未归属任何账单且 `priced_at` 位于账期内的 ledger、核对汇总，然后立即 finalized；API 不暴露可编辑 draft。
+- finalized 的金额和明细不可更新或删除。退款、补差、人工 adjustment 和作废仍为规划，不能直接改写账单。
+- 空账期允许生成金额为 0 的幂等账单，用于明确证明该 Key/币种/账期没有已定价用量。
+- 已撤销 Key 仍可结算和查看历史账单。Web 的账单选择器使用独立只读计费主体目录（包含 active/revoked）；策略绑定仍只允许 active Key。目录不暴露 scopes、grants、限额或凭据，也不恢复推理或 reveal 权限。
+- Web 与 CSV 都显示币种、microunits 换算后的十进制定点金额、费率版本、输入/输出 Token 和金额。
+- 不同币种不得合并为一张账单；V1 不提供支付、税务发票、汇率、催收或 PDF。
+
+## 5. 隐私与权限
+
+价格、assignment、ledger、账单管理只接受 Owner 管理会话。推理 API Key 不能读取自身费率或账单。
+
+定价和账本不得保存 raw API Key/public id/digest、Prompt、响应正文、Backend URL/credential 或上游错误。管理列表使用 API Key 内部 id、管理员名称和安全 prefix 投影。
+
+## 6. Owner 管理 API
+
+首个管理切片使用以下 JSON API：
+
+```text
+GET  /api/admin/v1/pricing-plans
+POST /api/admin/v1/pricing-plans
+GET  /api/admin/v1/pricing-plans/{id}
+POST /api/admin/v1/pricing-plans/{id}/versions
+GET  /api/admin/v1/pricing-assignments
+GET  /api/admin/v1/billing-subjects
+POST /api/admin/v1/api-keys/{id}/pricing
+GET  /api/admin/v1/invoices
+POST /api/admin/v1/invoices
+GET  /api/admin/v1/invoices/{id}
+GET  /api/admin/v1/invoices/{id}/csv
+```
+
+- 创建 plan 时同时创建 version 1；后续调价要求 plan `revision` CAS 并追加 version，不能修改已有 version。
+- version 请求包含 `allow_estimated`、默认 input/output 费率，以及 0–1000 条按 LogicalModel id 唯一的覆盖费率。
+- Key 定价变更请求包含 `expected_assignment_id` 与 `pricing_version_id`。两者都可为 `null`：expected 表示调用方观察到“当前未绑定”，new version 为 null 表示解绑。服务端比较当前 assignment id，冲突返回 409，避免并发管理员静默覆盖。
+- 绑定/解绑采用服务端当前 UTC 时间；若同一毫秒内连续变更，下一边界单调推进至少 1 ms。
+- GET 只要求 Owner session；POST 同时要求 same-origin、Cookie-CSRF 和显式 Owner。所有成功写入与 `pricing_plan.create`、`pricing_plan.version`、`pricing_assignment.set` audit 位于同一事务。
+- 普通响应设置 `Cache-Control: no-store`，只返回内部资源 id、管理员名称、Key 安全 prefix、币种、整数费率/金额和时间，不返回任何完整凭据。
+- 生成账单请求包含 `api_key_id`、`currency`、`period_start` 和 `period_end`（UTC Unix 毫秒）。列表返回汇总，详情和 CSV 按 LogicalModel、价格版本、费率与 usage 精确度聚合行项目；CSV 金额从 microunits 格式化为固定 6 位十进制定点字符串，不使用浮点数。

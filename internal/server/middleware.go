@@ -114,10 +114,15 @@ func (response *responseCapture) Unwrap() http.ResponseWriter {
 
 // Flush preserves streaming behavior for SSE handlers wrapped by access logs.
 func (response *responseCapture) Flush() {
+	_ = response.FlushError()
+}
+
+// FlushError preserves network errors for http.ResponseController callers.
+func (response *responseCapture) FlushError() error {
 	if response.status == 0 {
 		response.WriteHeader(http.StatusOK)
 	}
-	_ = http.NewResponseController(response.ResponseWriter).Flush()
+	return http.NewResponseController(response.ResponseWriter).Flush()
 }
 
 // ReadFrom preserves the io.Copy fast path while accounting response bytes.

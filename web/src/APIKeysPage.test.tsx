@@ -1,7 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import APIKeysPage from './APIKeysPage';
+import APIKeysPage, { SecretDialog } from './APIKeysPage';
 
 const initialRaw = `tm_live_AbCdEfGhIjKlMnOp.${'A'.repeat(43)}`;
 const rotatedRaw = `tm_live_AbCdEfGhIjKlMnOp.${'B'.repeat(43)}`;
@@ -68,6 +68,58 @@ function requestURL(input: RequestInfo | URL): string {
 }
 
 describe('API Key management page', () => {
+  it('loads an older null-grant key and edits it without implicitly granting a model', async () => {
+    let saved: unknown;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestURL(input);
+      if (url.endsWith('/api-keys')) return response({ items: [resource({ model_grants: null })] });
+      if (url.endsWith('/logical-models')) return response({ items: [logicalModel()] });
+      if (url.endsWith('/key-1') && init?.method === 'PATCH') {
+        saved = JSON.parse(String(init.body)).model_grants;
+        return response(resource({ revision: 2, model_grants: saved }));
+      }
+      return response({ items: [] });
+    });
+    const user = userEvent.setup();
+    render(<APIKeysPage />);
+    await user.click(await screen.findByRole('button', { name: '编辑 Team Agent' }));
+    const model = screen.getByRole('checkbox', { name: /chat\/default/ }) as HTMLInputElement;
+    expect(model.checked).toBe(false);
+    await user.click(model);
+    await user.click(screen.getByRole('button', { name: '保存策略' }));
+    await waitFor(() => expect(saved).toEqual(['logical-1']));
+    expect(await screen.findByText('r2')).toBeTruthy();
+  });
+
+  it('does not hide a loaded key or enable grant editing when the model list fails', async () => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = requestURL(input);
+      if (url.endsWith('/logical-models')) return response({ items: null });
+      return response({ items: url.endsWith('/api-keys') ? [resource()] : [] });
+    });
+    render(<APIKeysPage />);
+    const edit = await screen.findByRole('button', { name: '编辑 Team Agent' });
+    expect((edit as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/逻辑模型列表：/)).toBeTruthy();
+    expect(screen.queryByText('尚未创建 API Key')).toBeNull();
+  });
+
+  it.each([{ grants: undefined }, { grants: 'invalid' }, { grants: [42] }])(
+    'rejects malformed grants without showing an empty list',
+    async ({ grants }) => {
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL) =>
+        response({
+          items: requestURL(input).endsWith('/api-keys')
+            ? [resource({ model_grants: grants })]
+            : [],
+        }),
+      );
+      render(<APIKeysPage />);
+      expect(await screen.findByText(/未能读取 API Key 列表/)).toBeTruthy();
+      expect(screen.queryByText('尚未创建 API Key')).toBeNull();
+    },
+  );
+
   beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
@@ -79,7 +131,124 @@ describe('API Key management page', () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    vi.useRealTimers();
     document.cookie = 'tm_admin_csrf=; Max-Age=0; Path=/';
+  });
+
+  it('blocks every cancel and other rotation entry while the operation is pending', async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = requestURL(input);
+        if (url.endsWith('/rotate'))
+          return new Promise<Response>((resolve) => {
+            finish = resolve;
+          });
+        if (url === '/api/admin/v1/api-keys')
+          return response({ items: [resource(), resource({ id: 'key-2', name: 'Other' })] });
+        if (url === '/api/admin/v1/logical-models') return response({ items: [] });
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    render(<APIKeysPage />);
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Team Agent' });
+    await user.click(screen.getByRole('button', { name: '轮换 Team Agent' }));
+    await user.click(screen.getByRole('button', { name: '轮换并显示新 Key' }));
+    const scrim = screen.getByRole('button', { name: '取消轮换' }) as HTMLButtonElement;
+    expect(scrim.disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '轮换 Other' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    await user.click(scrim);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    finish(response({ resource: resource({ revision: 2 }), api_key: rotatedRaw }));
+    expect(await screen.findByText(rotatedRaw)).toBeTruthy();
+  });
+
+  it('refreshes a failed rotation and presents the outcome outside the closed dialog', async () => {
+    let revision = 1;
+    let reads = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = requestURL(input);
+        if (url.endsWith('/rotate')) {
+          revision = 2;
+          throw new Error('synthetic lost response');
+        }
+        if (url === '/api/admin/v1/api-keys') {
+          reads += 1;
+          return response({ items: [resource({ revision })] });
+        }
+        if (url === '/api/admin/v1/logical-models') return response({ items: [] });
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    render(<APIKeysPage />);
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Team Agent' });
+    await user.click(screen.getByRole('button', { name: '轮换 Team Agent' }));
+    await user.click(screen.getByRole('button', { name: '轮换并显示新 Key' }));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.body.textContent).not.toContain(rotatedRaw);
+    expect(
+      (screen.getByRole('button', { name: '轮换 Team Agent' }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  it('keeps the original secret expiry when its parent rerenders', () => {
+    vi.useFakeTimers();
+    const close = vi.fn();
+    const expiresAt = Date.now() + 60_000;
+    const { rerender } = render(
+      <SecretDialog title="Synthetic" value={initialRaw} expiresAt={expiresAt} onClose={close} />,
+    );
+    act(() => vi.advanceTimersByTime(50_000));
+    rerender(
+      <SecretDialog
+        title="Synthetic"
+        value={initialRaw}
+        expiresAt={expiresAt}
+        onClose={() => close()}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(9_999));
+    expect(close).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires an explicit overlap value and still accepts zero', async () => {
+    const overlaps: number[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestURL(input);
+        if (url.endsWith('/rotate')) {
+          overlaps.push(JSON.parse(String(init?.body)).overlap_seconds);
+          return response({ resource: resource({ revision: 2 }), api_key: rotatedRaw });
+        }
+        if (url === '/api/admin/v1/api-keys') return response({ items: [resource()] });
+        if (url === '/api/admin/v1/logical-models') return response({ items: [] });
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    render(<APIKeysPage />);
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Team Agent' });
+    await user.click(screen.getByRole('button', { name: '轮换 Team Agent' }));
+    await user.clear(screen.getByLabelText('旧 Key 重叠秒数'));
+    await user.click(screen.getByRole('button', { name: '轮换并显示新 Key' }));
+    expect(screen.getByRole('alert').textContent).toContain('重叠时间必须');
+    expect(overlaps).toHaveLength(0);
+    await user.type(screen.getByLabelText('旧 Key 重叠秒数'), '0');
+    await user.click(screen.getByRole('button', { name: '轮换并显示新 Key' }));
+    await waitFor(() => expect(overlaps).toEqual([0]));
+    expect(await screen.findByText(rotatedRaw)).toBeTruthy();
   });
 
   it('reveals only after an explicit CSRF-protected action and clears the DOM on close', async () => {
@@ -94,6 +263,11 @@ describe('API Key management page', () => {
       if (url === '/api/admin/v1/api-keys/key-1/reveal') {
         return response({ resource: resource(), api_key: initialRaw });
       }
+      if (url === '/api/admin/v1/inference-listeners')
+        return response({
+          openai: { host: '', port: 19091 },
+          claude: { host: '::1', port: 19092 },
+        });
       throw new Error(`unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -104,6 +278,13 @@ describe('API Key management page', () => {
     expect(document.body.textContent).not.toContain(initialRaw);
 
     await user.click(screen.getByRole('button', { name: '查看 Key' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain(
+      'http://' + window.location.hostname + ':19091/v1/chat/completions',
+    );
+    expect(dialog.textContent).toContain('http://[::1]:19092/v1/messages');
+    expect(dialog.textContent).toContain('此 Key 已开通');
+    expect(dialog.textContent).toContain('此 Key 未开通');
     expect(await screen.findByText(initialRaw)).toBeTruthy();
     const revealRequest = requests[requests.length - 1];
     expect(revealRequest?.url).toBe('/api/admin/v1/api-keys/key-1/reveal');

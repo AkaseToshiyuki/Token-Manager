@@ -14,10 +14,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AkaseToshiyuki/TokenManager/internal/alerts"
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
 	"github.com/AkaseToshiyuki/TokenManager/internal/backendservice"
+	"github.com/AkaseToshiyuki/TokenManager/internal/billing"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
+	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 )
 
@@ -29,18 +33,24 @@ const (
 
 // Options controls HTTP-only security policy; identity policy lives in auth.
 type Options struct {
-	CookieSecure     bool
-	MaxJSONBodyBytes int64
-	Backends         *backendservice.ManagementService
-	APIKeys          *apikey.Repository
-	Catalog          *catalog.Repository
+	InferenceAddresses func() map[string]string
+	CookieSecure       bool
+	MaxJSONBodyBytes   int64
+	Backends           *backendservice.ManagementService
+	APIKeys            *apikey.Repository
+	Catalog            *catalog.Repository
+	Metering           *metering.Repository
+	Billing            *billing.Repository
+	Alerts             *alerts.Repository
+	RuntimePressure    *scheduler.Broker
 }
 
 // NewHandler returns the stage-one management API.
 func NewHandler(service *auth.Service, options Options) http.Handler {
 	handler := &handler{
 		auth: service, options: options, backends: options.Backends,
-		apiKeys: options.APIKeys, catalog: options.Catalog,
+		apiKeys: options.APIKeys, catalog: options.Catalog, metering: options.Metering, billing: options.Billing,
+		alerts: options.Alerts, runtimePressure: options.RuntimePressure,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/admin/v1/setup/status", handler.setupStatus)
@@ -48,6 +58,7 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	mux.HandleFunc("POST /api/admin/v1/auth/login", handler.login)
 	mux.HandleFunc("POST /api/admin/v1/auth/logout", handler.logout)
 	mux.HandleFunc("GET /api/admin/v1/auth/session", handler.session)
+	mux.HandleFunc("GET /api/admin/v1/inference-listeners", handler.inferenceListeners)
 	if options.Backends != nil {
 		handler.registerBackendRoutes(mux)
 	}
@@ -56,6 +67,18 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	}
 	if options.Catalog != nil {
 		handler.registerLogicalModelRoutes(mux)
+	}
+	if options.Metering != nil {
+		handler.registerUsageRoutes(mux)
+	}
+	if options.Billing != nil {
+		handler.registerPricingRoutes(mux)
+	}
+	if options.Alerts != nil {
+		handler.registerIncidentRoutes(mux)
+	}
+	if options.RuntimePressure != nil {
+		handler.registerPressureRoutes(mux)
 	}
 	for _, path := range []string{
 		"/api/admin/v1/setup/status", "/api/admin/v1/setup/admin",
@@ -74,11 +97,15 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 }
 
 type handler struct {
-	auth     *auth.Service
-	options  Options
-	backends *backendservice.ManagementService
-	apiKeys  *apikey.Repository
-	catalog  *catalog.Repository
+	auth            *auth.Service
+	options         Options
+	backends        *backendservice.ManagementService
+	apiKeys         *apikey.Repository
+	catalog         *catalog.Repository
+	metering        *metering.Repository
+	billing         *billing.Repository
+	alerts          *alerts.Repository
+	runtimePressure *scheduler.Broker
 }
 
 type authResponse struct {

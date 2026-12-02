@@ -1,8 +1,10 @@
 # TokenManager
 
-TokenManager 规划为一个面向 llama.cpp、vLLM 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
+当前发行版：**0.0.5**。使用 `tokenmanager --version` 检查已安装版本；发行变更见 [CHANGELOG.md](CHANGELOG.md)。
 
-> 当前状态：阶段 1 与阶段 2 的后端目录切片已完成，阶段 3 已提供 OpenAI 与 Claude 首个可用生成链路。工程可构建运行，并已提供安全的首次 Owner、后端接入与加密凭据、provider/模型发现、主动健康监测、熔断、物理模型到逻辑模型路由池的管理 API/Web、API Key 安全存储与 Owner 管理、OpenAI `GET /v1/models` 与文本子集 Chat JSON/SSE、Claude 纯文本 Messages JSON/SSE，以及进程内 0–10 严格优先队列与容量负载选择；工具/多模态、队列公平扩展、精确计量和计费仍是规划。
+TokenManager 是一个面向 llama.cpp、vLLM、SGLang 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
+
+> 当前状态：工程可构建和本地安装运行，已提供安全的首次 Owner、多个加密后端、provider/模型发现、证据化能力元数据、主动健康监测与熔断、逻辑路由池管理、可按需查看的 API Key、OpenAI/Claude 文本 JSON/SSE、0–10 严格优先队列、API Key 并发/RPM/TPM/日月 Token 限额、预测完成时间负载选择与实时压力快照 Web、可信 usage/性能统计 Web、版本化定价与 Key 绑定 Web、实时账本、幂等内部账单/CSV，以及可持久恢复的后端 incident、加密 SMTP 配置、异步重试邮件与告警 Web。工具/多模态、能力手工覆盖、上游引擎指标、队列公平扩展和预计算聚合仍是规划。
 
 ## V1 目标
 
@@ -23,7 +25,7 @@ TokenManager 规划为一个面向 llama.cpp、vLLM 和通用 OpenAI-compatible 
 | OpenAI-compatible API | 0.0.0.0:9091 | 可修改、禁用或与其他协议共用监听器 |
 | Claude-compatible API | 0.0.0.0:9092 | 可修改、禁用或与其他协议共用监听器 |
 
-管理监听器和管理员鉴权已实现；OpenAI listener 的 `GET /v1/models` 与文本子集 `POST /v1/chat/completions` 已可用并要求 API Key Bearer 鉴权。Claude listener 的纯文本 `POST /v1/messages` JSON/SSE 已可用，要求 `x-api-key`、`claude` scope 与 `anthropic-version: 2023-06-01`。两个协议复用实时模型 ACL、路由世代复核、健康目标解析、物理/逻辑模型名重写、硬并发容量租约，以及 API Key priority 0–10（数字越小越优先、同级 FIFO）的有界等待队列；工具、多模态、等待老化、同级 per-Key DRR、精确计量仍明确标为规划。
+管理监听器和管理员鉴权已实现；OpenAI listener 的 `GET /v1/models` 与文本子集 `POST /v1/chat/completions` 已可用并要求 API Key Bearer 鉴权。Claude listener 的纯文本 `POST /v1/messages` JSON/SSE 已可用，要求 `x-api-key`、`claude` scope 与 `anthropic-version: 2023-06-01`。两个协议复用实时模型 ACL、路由世代复核、健康目标解析、物理/逻辑模型名重写、API Key 并发/RPM/TPM/UTC 日月 Token 限额、硬并发容量租约、priority 0–10（数字越小优先级越高、同级 FIFO）的有界等待队列，以及 LogicalRequest/BackendAttempt/UsageRecord 实时计量与账本结算；工具、多模态、等待老化和同级 per-Key DRR 仍明确标为规划。
 
 ## 首次启动
 
@@ -48,9 +50,15 @@ make dev
 
 ## 接入推理后端
 
-登录后打开“后端服务”，可登记 `llama.cpp`、`vLLM` 或通用 OpenAI-compatible 地址。建议先执行“测试连接”；选择启用时，服务端仍会重新进行安全探测并以自己的结果提交，客户端测试结果不会被当成可信证明。后端凭据仅在写入表单中出现，提交或测试后立即清空，后续资源响应只显示是否已配置。
+登录后打开“后端服务”，可登记 `llama.cpp`、`vLLM`、`SGLang` 或通用 OpenAI-compatible 地址。支持根地址（如 `http://localhost:8000`）以及同源 `/v1`、`/v1/` API base，保存时规范化为根地址；不支持反向代理任意路径前缀。建议先执行“测试连接”；选择启用时，服务端仍会重新进行安全探测并以自己的结果提交，客户端测试结果不会被当成可信证明。后端凭据仅在写入表单中出现，提交或测试后立即清空，后续资源响应只显示是否已配置。
 
 停用的后端可作为不访问上游的配置草稿。启用后系统会持续执行健康检查和完整模型发现；“立即探测”可手工刷新状态与模型快照。归档是不可从当前 Web 页恢复的软删除操作，请在确认不再使用该后端后执行。
+
+## API Key 分组
+
+在“API Keys → 管理分组”创建分组，选择已创建的 Key 后保存成员，再批量设置最大并发、RPM、TPM 和 UTC 日/月 Token 限额。每项可选择“保持不变”“设为”或“取消限制”，提交前确认影响的成员数量。成员变更与限额应用是两个独立操作；加入分组不自动继承限额。
+
+一个 Key 最多属于一个组，每个 Key 独立执行限额、权限和计费，不共享组额度。批量修改是原子事务，版本冲突时刷新后重试；删除组不会撤销 Key 或清除现有限额。运行中启用或降低限额会计入已有请求，不重置当前窗口用量。
 
 ## 技术方向
 
@@ -69,6 +77,10 @@ make dev
 - [实施路线](docs/IMPLEMENTATION_PLAN.md)
 - [逻辑模型与 API Key 安全契约](docs/INFERENCE_ACCESS_CONTRACT.md)
 - [调度与容量租约契约](docs/SCHEDULER_CONTRACT.md)
+- [定价与账单契约](docs/BILLING_CONTRACT.md)
+- [告警与邮件契约](docs/ALERTING_CONTRACT.md)
+- [本地安装与服务管理](docs/DEPLOYMENT.md)
+- [V1 交付说明与验收边界](docs/V1_RELEASE_NOTES.md)
 
 ## 项目边界
 

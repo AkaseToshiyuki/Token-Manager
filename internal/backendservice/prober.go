@@ -198,7 +198,7 @@ func (prober *Prober) probe(
 		models[index] = catalog.DiscoveredModel{
 			UpstreamModelID: model.ID,
 			OwnedBy:         model.OwnedBy,
-			MetadataJSON:    "{}",
+			MetadataJSON:    safeModelMetadata(selection.Effective, model),
 		}
 	}
 	return ProbeResult{
@@ -360,7 +360,7 @@ func mapUpstreamError(err error) error {
 func providerKind(value catalog.Provider) (provider.Kind, bool) {
 	kind := provider.Kind(value)
 	switch kind {
-	case provider.KindAuto, provider.KindVLLM, provider.KindLlamaCPP, provider.KindGenericOpenAI:
+	case provider.KindAuto, provider.KindVLLM, provider.KindLlamaCPP, provider.KindSGLang, provider.KindGenericOpenAI:
 		return kind, true
 	default:
 		return "", false
@@ -381,6 +381,8 @@ func catalogEvidence(detection provider.Detection, observedAt time.Time) ([]cata
 	}
 	var source catalog.ProviderEvidenceSource
 	switch detection.Source {
+	case provider.EvidenceModelInfoEndpoint:
+		source = catalog.EvidenceSourceModelInfo
 	case provider.EvidenceVersionEndpoint:
 		source = catalog.EvidenceSourceVersion
 	case provider.EvidencePropsEndpoint:
@@ -392,6 +394,8 @@ func catalogEvidence(detection provider.Detection, observedAt time.Time) ([]cata
 	}
 	var code catalog.ProviderEvidenceCode
 	switch detection.Code {
+	case provider.EvidenceSGLangModelInfoJSON:
+		code = catalog.EvidenceCodeSGLangModelInfo
 	case provider.EvidenceVLLMVersionJSON:
 		code = catalog.EvidenceCodeVLLMVersion
 	case provider.EvidenceLlamaPropsJSON:
@@ -512,7 +516,7 @@ func cloneProviderResponse(response provider.HTTPResponse) provider.HTTPResponse
 
 func allowedProbeRequest(path string, bodyLimit int64) bool {
 	switch path {
-	case "/version", "/props", "/health":
+	case "/version", "/props", "/health", "/model_info", "/get_model_info", "/ready":
 		return bodyLimit > 0 && bodyLimit <= provider.MaxFingerprintBodyBytes
 	case "/v1/models":
 		return bodyLimit > 0 && bodyLimit <= provider.MaxModelsBodyBytes

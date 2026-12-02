@@ -202,8 +202,8 @@ func TestManagementServiceProbesOnlyRequiredMutationBoundaries(t *testing.T) {
 		t.Fatalf("connection test persisted Backends: %+v / %v", listed, err)
 	}
 	afterTestRequests := requests.Load()
-	if afterTestRequests != 3 {
-		t.Fatalf("connection test requests = %d, want 3", afterTestRequests)
+	if afterTestRequests != 5 {
+		t.Fatalf("connection test requests = %d, want 5", afterTestRequests)
 	}
 
 	draft, err := management.CreateBackend(ctx, backendservice.CreateBackendInput{
@@ -233,7 +233,7 @@ func TestManagementServiceProbesOnlyRequiredMutationBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !enabled.Enabled || enabled.EffectiveProvider != catalog.ProviderVLLM || requests.Load() != afterTestRequests+3 {
+	if !enabled.Enabled || enabled.EffectiveProvider != catalog.ProviderVLLM || requests.Load() != afterTestRequests+5 {
 		t.Fatalf("verified enable = %+v / requests %d", enabled, requests.Load())
 	}
 	beforeRenameRequests := requests.Load()
@@ -254,7 +254,7 @@ func TestManagementServiceProbesOnlyRequiredMutationBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if providerChanged.ConfiguredProvider != catalog.ProviderVLLM || requests.Load() != beforeRenameRequests+3 {
+	if providerChanged.ConfiguredProvider != catalog.ProviderVLLM || requests.Load() != beforeRenameRequests+5 {
 		t.Fatalf("provider verified update = %+v / requests %d", providerChanged, requests.Load())
 	}
 	beforeStaleRequests := requests.Load()
@@ -391,77 +391,92 @@ func TestActiveHealthServiceBorrowsCredentialAndSkipsCanceledWrites(t *testing.T
 }
 
 func TestCompositeProbePersistsAsVerifiedCatalogSnapshot(t *testing.T) {
-	const bearer = "integration-bearer"
-	var requests atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		requests.Add(1)
-		if request.Header.Get("Authorization") != "Bearer "+bearer {
-			http.Error(response, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		response.Header().Set("Content-Type", "application/json")
-		switch request.URL.Path {
-		case "/version":
-			_, _ = response.Write([]byte(`{"version":"0.27.1"}`))
-		case "/health":
-			response.WriteHeader(http.StatusNoContent)
-		case "/v1/models":
-			_, _ = response.Write([]byte(`{"object":"list","data":[{"id":"model-a","owned_by":"integration"}]}`))
-		default:
-			http.NotFound(response, request)
-		}
-	}))
-	t.Cleanup(upstream.Close)
+	for _, test := range []struct {
+		kind                                                     catalog.Provider
+		fingerprintPath, fingerprintBody, healthPath, healthBody string
+		healthStatus                                             int
+		requests                                                 int64
+	}{
+		{catalog.ProviderVLLM, "/version", `{"version":"0.27.1"}`, "/health", "", 204, 5},
+		{catalog.ProviderLlamaCPP, "/props", `{"default_generation_settings":{"n_ctx":4096},"total_slots":2,"chat_template":"fixture"}`, "/health", `{"status":"ok"}`, 200, 6},
+		{catalog.ProviderSGLang, "/model_info", `{"model_path":"fixture","tokenizer_path":"fixture","is_generation":true,"preferred_sampling_params":null}`, "/ready", "", 200, 3},
+		{catalog.ProviderSGLang, "/get_model_info", `{"model_path":"fixture","tokenizer_path":"fixture","is_generation":true,"preferred_sampling_params":null}`, "/health", "", 200, 5},
+	} {
+		t.Run(string(test.kind)+test.fingerprintPath, func(t *testing.T) {
+			const bearer = "integration-bearer"
+			var requests atomic.Int64
+			upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+				requests.Add(1)
+				if request.Header.Get("Authorization") != "Bearer "+bearer {
+					http.Error(response, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				response.Header().Set("Content-Type", "application/json")
+				switch request.URL.Path {
+				case test.fingerprintPath:
+					_, _ = response.Write([]byte(test.fingerprintBody))
+				case test.healthPath:
+					response.WriteHeader(test.healthStatus)
+					_, _ = response.Write([]byte(test.healthBody))
+				case "/v1/models":
+					_, _ = response.Write([]byte(`{"object":"list","data":[{"id":"model-a","owned_by":"integration"}]}`))
+				default:
+					http.NotFound(response, request)
+				}
+			}))
+			t.Cleanup(upstream.Close)
 
-	ctx := context.Background()
-	database, err := store.Open(ctx, filepath.Join(t.TempDir(), "tokenmanager.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-	repository, err := catalog.NewRepository(database.DB(), bytes.Repeat([]byte{0x5a}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	prober, err := backendservice.NewProber(backendservice.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret := []byte(bearer)
-	result, err := prober.Probe(ctx, backendservice.ProbeInput{
-		BaseURL: upstream.URL, ConfiguredProvider: catalog.ProviderAuto, BearerToken: secret,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	backend, err := repository.CreateFromVerifiedProbe(ctx, catalog.CreateVerifiedBackendInput{
-		Name: "integration-vllm", BaseURL: upstream.URL,
-		ConfiguredProvider: catalog.ProviderAuto,
-		Credential:         catalog.BearerCredential(secret),
-		Probe:              result.Snapshot,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !backend.Enabled || backend.VerifiedRevision != backend.Revision ||
-		backend.EffectiveProvider != catalog.ProviderVLLM || !backend.Credential.Configured {
-		t.Fatalf("verified Backend = %+v", backend)
-	}
-	models, err := repository.ListModels(ctx, backend.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(models) != 1 || models[0].UpstreamModelID != "model-a" ||
-		models[0].Availability != catalog.ModelAvailable {
-		t.Fatalf("persisted models = %+v", models)
-	}
-	var evidenceCount int
-	if err := database.DB().QueryRowContext(ctx, `
+			ctx := context.Background()
+			database, err := store.Open(ctx, filepath.Join(t.TempDir(), "tokenmanager.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = database.Close() })
+			repository, err := catalog.NewRepository(database.DB(), bytes.Repeat([]byte{0x5a}, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			prober, err := backendservice.NewProber(backendservice.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			secret := []byte(bearer)
+			result, err := prober.Probe(ctx, backendservice.ProbeInput{
+				BaseURL: upstream.URL, ConfiguredProvider: catalog.ProviderAuto, BearerToken: secret,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			backend, err := repository.CreateFromVerifiedProbe(ctx, catalog.CreateVerifiedBackendInput{
+				Name: "integration-vllm", BaseURL: upstream.URL,
+				ConfiguredProvider: catalog.ProviderAuto,
+				Credential:         catalog.BearerCredential(secret),
+				Probe:              result.Snapshot,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !backend.Enabled || backend.VerifiedRevision != backend.Revision ||
+				backend.EffectiveProvider != test.kind || !backend.Credential.Configured {
+				t.Fatalf("verified Backend = %+v", backend)
+			}
+			models, err := repository.ListModels(ctx, backend.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(models) != 1 || models[0].UpstreamModelID != "model-a" ||
+				models[0].Availability != catalog.ModelAvailable {
+				t.Fatalf("persisted models = %+v", models)
+			}
+			var evidenceCount int
+			if err := database.DB().QueryRowContext(ctx, `
 SELECT COUNT(*) FROM provider_evidence
 WHERE backend_id = ? AND backend_revision = ?`, backend.ID, backend.Revision).Scan(&evidenceCount); err != nil {
-		t.Fatal(err)
-	}
-	if evidenceCount != 1 || requests.Load() != 3 {
-		t.Fatalf("evidence/requests = %d/%d, want 1/3", evidenceCount, requests.Load())
+				t.Fatal(err)
+			}
+			if evidenceCount != 1 || requests.Load() != test.requests {
+				t.Fatalf("evidence/requests = %d/%d, want 1/%d", evidenceCount, requests.Load(), test.requests)
+			}
+		})
 	}
 }

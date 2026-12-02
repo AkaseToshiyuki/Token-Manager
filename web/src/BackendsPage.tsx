@@ -53,6 +53,7 @@ const providerLabels: Record<BackendProvider | '', string> = {
   auto: '自动识别',
   llama_cpp: 'llama.cpp',
   vllm: 'vLLM',
+  sglang: 'SGLang',
   generic_openai: 'OpenAI-compatible',
 };
 
@@ -103,14 +104,13 @@ function BackendSummary({ items }: { items: BackendResource[] }) {
         <ShieldCheck size={18} />
         <span>
           健康后端<strong>{healthy}</strong>
-          <small>可参与后续路由</small>
+          <small>已启用且健康</small>
         </span>
       </article>
       <article>
         <Zap size={18} />
         <span>
           可用模型<strong>{models}</strong>
-          <small>来自完整发现快照</small>
         </span>
       </article>
       <article className={attention ? 'backend-summary__attention' : ''}>
@@ -244,7 +244,6 @@ function BackendForm({
     <section className="panel backend-editor" aria-labelledby="backend-editor-title">
       <div className="panel__heading">
         <div>
-          <span className="eyebrow">{editing ? '修改配置' : '安全接入'}</span>
           <h2 id="backend-editor-title">{editing ? `编辑 ${editing.name}` : '登记推理后端'}</h2>
         </div>
         <button
@@ -297,6 +296,7 @@ function BackendForm({
             >
               <option value="auto">自动识别</option>
               <option value="vllm">vLLM</option>
+              <option value="sglang">SGLang</option>
               <option value="llama_cpp">llama.cpp</option>
               <option value="generic_openai">通用 OpenAI-compatible</option>
             </select>
@@ -313,7 +313,7 @@ function BackendForm({
             placeholder="http://localhost:8000"
             required
           />
-          <small>仅接受 canonical HTTP(S) 地址；服务端会执行内网目标与重定向安全校验。</small>
+          <small>填写本机或内网 HTTP(S) 地址，可带 /v1。</small>
         </div>
         <div className="form-row">
           <div className="form-field">
@@ -551,9 +551,7 @@ export default function BackendsPage() {
     <div className="page backend-page">
       <section className="backend-heading">
         <div>
-          <span className="eyebrow">资源目录</span>
           <h2>推理后端</h2>
-          <p>统一登记、验证和监测本机或内网的 llama.cpp、vLLM 与 OpenAI-compatible 服务。</p>
         </div>
         <button
           className="button button--primary"
@@ -613,7 +611,6 @@ export default function BackendsPage() {
       <section className="backend-list" aria-busy={loading} aria-label="后端服务列表">
         <div className="backend-list__heading">
           <div>
-            <span className="eyebrow">实时目录</span>
             <h2>全部后端</h2>
           </div>
           <button
@@ -637,7 +634,7 @@ export default function BackendsPage() {
               <Server size={25} />
             </span>
             <h3>尚未登记推理后端</h3>
-            <p>从 localhost:8000 或内网可达地址开始；可先测试连接，再决定是否立即启用。</p>
+            <p>添加 llama.cpp、vLLM、SGLang 或 OpenAI-compatible 服务地址。</p>
             <button
               className="button button--primary"
               type="button"

@@ -21,6 +21,7 @@ type Kind string
 const (
 	KindAuto          Kind = "auto"
 	KindVLLM          Kind = "vllm"
+	KindSGLang        Kind = "sglang"
 	KindLlamaCPP      Kind = "llama_cpp"
 	KindGenericOpenAI Kind = "generic_openai"
 )
@@ -55,17 +56,19 @@ type Adapter interface {
 type EvidenceSource string
 
 const (
-	EvidenceVersionEndpoint EvidenceSource = "version_endpoint"
-	EvidencePropsEndpoint   EvidenceSource = "props_endpoint"
-	EvidenceModelsEndpoint  EvidenceSource = "models_endpoint"
+	EvidenceVersionEndpoint   EvidenceSource = "version_endpoint"
+	EvidencePropsEndpoint     EvidenceSource = "props_endpoint"
+	EvidenceModelInfoEndpoint EvidenceSource = "model_info_endpoint"
+	EvidenceModelsEndpoint    EvidenceSource = "models_endpoint"
 )
 
 type EvidenceCode string
 
 const (
-	EvidenceVLLMVersionJSON EvidenceCode = "vllm_version_json"
-	EvidenceLlamaPropsJSON  EvidenceCode = "llama_props_json"
-	EvidenceOpenAIModels    EvidenceCode = "openai_models_json"
+	EvidenceVLLMVersionJSON     EvidenceCode = "vllm_version_json"
+	EvidenceLlamaPropsJSON      EvidenceCode = "llama_props_json"
+	EvidenceSGLangModelInfoJSON EvidenceCode = "sglang_model_info_json"
+	EvidenceOpenAIModels        EvidenceCode = "openai_models_json"
 )
 
 // Detection contains fixed evidence only. Summary never incorporates an
@@ -109,8 +112,9 @@ type HealthObservation struct {
 // Model is the complete allowlisted projection of one upstream model item.
 // Unknown upstream fields are intentionally absent.
 type Model struct {
-	ID      string
-	OwnedBy string
+	ID                  string
+	OwnedBy             string
+	ContextWindowTokens *int64
 }
 
 type Discovery struct {

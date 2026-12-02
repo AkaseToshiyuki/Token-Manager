@@ -61,6 +61,10 @@ func validateProviderEvidence(
 
 func validCanonicalEvidence(item ProviderEvidence) bool {
 	switch {
+	case item.Provider == ProviderSGLang && item.Source == EvidenceSourceModelInfo &&
+		item.Code == EvidenceCodeSGLangModelInfo && item.Confidence == ConfidenceHigh &&
+		item.Summary == "SGLang model information contract matched":
+		return true
 	case item.Provider == ProviderVLLM &&
 		item.Source == EvidenceSourceVersion &&
 		item.Code == EvidenceCodeVLLMVersion &&

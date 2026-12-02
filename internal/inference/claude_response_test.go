@@ -1,9 +1,14 @@
 package inference
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +22,7 @@ func TestForwardClaudeJSONMapsTextStopAndUsage(t *testing.T) {
 		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 		Body: strings.NewReader(`{"id":"chatcmpl-1","model":"physical-secret","choices":[{"message":{"role":"assistant","content":"hello","tool_calls":null},"finish_reason":"length"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`),
 	}, false, "logical/chat", time.Now)
-	if err != nil || !observation.Completed || observation.OutputTokens != 2 {
+	if err != nil || !observation.Completed || observation.InputTokens != 3 || observation.OutputTokens != 2 || !observation.UsageObserved {
 		t.Fatalf("observation=%+v err=%v", observation, err)
 	}
 	body := response.Body.String()
@@ -39,7 +44,7 @@ func TestForwardClaudeSSEMapsNamedEventSequence(t *testing.T) {
 		"data: [DONE]\n\n"
 	response := httptest.NewRecorder()
 	observation, err := forwardClaudeSSE(response, strings.NewReader(upstream), "logical/chat", time.Now)
-	if err != nil || !observation.Completed || observation.OutputTokens != 2 {
+	if err != nil || !observation.Completed || observation.InputTokens != 4 || observation.OutputTokens != 2 || !observation.UsageObserved {
 		t.Fatalf("observation=%+v err=%v body=%s", observation, err, response.Body.String())
 	}
 	body := response.Body.String()
@@ -51,6 +56,53 @@ func TestForwardClaudeSSEMapsNamedEventSequence(t *testing.T) {
 			t.Fatalf("missing event %s: %s", event, body)
 		}
 		position += next + 1
+	}
+	// Independent consumer semantics: the official SDK overwrites cumulative
+	// usage fields in message_delta instead of adding them to message_start.
+	var clientInput, clientOutput int64
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var event struct {
+			Type    string `json:"type"`
+			Message struct {
+				Usage map[string]int64 `json:"usage"`
+			} `json:"message"`
+			Usage map[string]int64 `json:"usage"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type == "message_start" {
+			clientInput, clientOutput = event.Message.Usage["input_tokens"], event.Message.Usage["output_tokens"]
+		}
+		if event.Type == "message_delta" {
+			if value, present := event.Usage["input_tokens"]; present {
+				clientInput = value
+			}
+			clientOutput = event.Usage["output_tokens"]
+		}
+	}
+	if clientInput != 4 || clientOutput != 2 {
+		t.Fatalf("client final usage=%d/%d, want synthetic upstream 4/2", clientInput, clientOutput)
+	}
+	if os.Getenv("TOKENMANAGER_ANTHROPIC_SDK_MODULE") != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, "node", filepath.Join("..", "..", "scripts", "claude_sdk_smoke.mjs"))
+		command.Stdin = strings.NewReader(body)
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("official SDK smoke: %v %s", err, output)
+		}
+		var usage struct {
+			Input  int64 `json:"input_tokens"`
+			Output int64 `json:"output_tokens"`
+		}
+		if err := json.Unmarshal(output, &usage); err != nil || usage.Input != 4 || usage.Output != 2 {
+			t.Fatalf("official SDK usage=%s err=%v", output, err)
+		}
 	}
 	if strings.Contains(body, "physical-secret") || strings.Contains(body, "chatcmpl-1") || strings.Contains(body, "[DONE]") ||
 		!strings.Contains(body, `"text":"hello","type":"text_delta"`) ||

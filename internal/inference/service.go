@@ -6,13 +6,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
+	"github.com/AkaseToshiyuki/TokenManager/internal/quota"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
+	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
@@ -32,15 +37,22 @@ type Options struct {
 	AdditionalAllowedCIDRs []netip.Prefix
 	Resolver               upstreamhttp.Resolver
 	DialContext            upstreamhttp.DialContextFunc
+	Meter                  Meter
+	Limiter                *quota.Limiter
+	OnMeteringError        func(error)
 }
 
 type Service struct {
-	catalog    Catalog
-	broker     *scheduler.Broker
-	additional []netip.Prefix
-	resolver   upstreamhttp.Resolver
-	dial       upstreamhttp.DialContextFunc
-	now        func() time.Time
+	catalog         Catalog
+	broker          *scheduler.Broker
+	additional      []netip.Prefix
+	resolver        upstreamhttp.Resolver
+	dial            upstreamhttp.DialContextFunc
+	now             func() time.Time
+	meter           Meter
+	quota           *quota.Limiter
+	onMeteringError func(error)
+	requestTimeout  time.Duration
 }
 
 type upstreamBodyBuilder func(string) ([]byte, error)
@@ -63,9 +75,15 @@ func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options)
 		}
 		additional[index] = prefix.Masked()
 	}
+	limiter := options.Limiter
+	if limiter == nil {
+		limiter = quota.NewLimiter(nil)
+	}
 	return &Service{
 		catalog: modelCatalog, broker: broker, additional: additional,
 		resolver: options.Resolver, dial: options.DialContext, now: time.Now,
+		meter: options.Meter, quota: limiter, onMeteringError: options.OnMeteringError,
+		requestTimeout: maximumInferenceDuration,
 	}, nil
 }
 
@@ -78,10 +96,11 @@ func (service *Service) ServeChat(
 	principal apikey.Principal,
 ) {
 	response.Header().Set("Cache-Control", "no-store")
-	if service == nil || service.catalog == nil || service.broker == nil || service.now == nil {
+	if service == nil || service.catalog == nil || service.broker == nil || service.quota == nil || service.now == nil {
 		writeChatError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 		return
 	}
+	acceptedAt := service.now()
 	parsed, raw, estimatedWork, err := readChatRequest(request)
 	if err != nil {
 		writeChatError(response, http.StatusBadRequest, "validation_failed", "The Chat Completions request is invalid or unsupported.")
@@ -89,10 +108,12 @@ func (service *Service) ServeChat(
 	}
 	defer clear(raw)
 	service.proxyInference(
-		response, request, principal, parsed.Model, estimatedWork,
-		func(upstreamModel string) ([]byte, error) { return rewriteChatModel(parsed, upstreamModel) },
+		response, request, principal, parsed.Model, estimatedWork, estimatedChatTokens(parsed, len(raw)), acceptedAt,
+		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream,
+		func(upstreamModel string) ([]byte, error) { return rewriteChatUpstreamRequest(parsed, upstreamModel) },
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
-			return forwardChatResponse(response, upstream, parsed.Stream, logicalModel, now)
+			exposeUsage := parsed.StreamOptions != nil && parsed.StreamOptions.IncludeUsage
+			return forwardChatResponse(response, upstream, parsed.Stream, exposeUsage, logicalModel, now)
 		},
 		func(response http.ResponseWriter, _ *http.Request, status int, code, message string) {
 			writeChatError(response, status, code, message)
@@ -106,17 +127,62 @@ func (service *Service) proxyInference(
 	principal apikey.Principal,
 	logicalModel string,
 	estimatedWork float64,
+	estimatedTokens int64,
+	acceptedAt time.Time,
+	protocol metering.Protocol,
+	endpoint metering.Endpoint,
+	stream bool,
 	buildBody upstreamBodyBuilder,
 	forward upstreamResponseForwarder,
 	writeError protocolErrorWriter,
 ) {
-	ctx, cancel := context.WithTimeout(request.Context(), maximumInferenceDuration)
+	ctx, cancel := context.WithTimeout(request.Context(), service.requestTimeout)
 	defer cancel()
+	stopWriteCancellation := server.InterruptResponseOnCancel(response, ctx)
+	defer stopWriteCancellation()
+	protocolError := writeError
+	writeError = func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+		// A timed-out operation must stop, but an untouched healthy client
+		// still needs the established JSON error contract. Stop the operation
+		// callback before installing a separate, short error-write budget.
+		stopWriteCancellation()
+		if r.Context().Err() != nil {
+			return
+		}
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
+		protocolError(w, r, status, code, message)
+	}
 	dispatch, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
 	if err != nil {
 		service.writeCatalogError(response, request, err, writeError)
 		return
 	}
+	reservation, err := service.quota.Admit(ctx, principal.APIKeyID, principal.Limits, estimatedTokens, acceptedAt)
+	if err != nil {
+		service.writeQuotaError(response, request, err, writeError)
+		return
+	}
+	var forwarded responseObservation
+	var dispatched bool
+	defer func() {
+		actualTokens := int64(0)
+		if dispatched {
+			actualTokens = estimatedTokens
+		}
+		if forwarded.UsageObserved && forwarded.InputTokens >= 0 && forwarded.OutputTokens >= 0 &&
+			forwarded.InputTokens <= math.MaxInt64-forwarded.OutputTokens {
+			actualTokens = forwarded.InputTokens + forwarded.OutputTokens
+		}
+		reservation.Complete(actualTokens)
+	}()
+	meterSession, err := service.beginMetering(ctx, principal, dispatch, protocol, endpoint, acceptedAt, stream, estimatedTokens)
+	if err != nil {
+		writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not record the request.")
+		return
+	}
+	writeError = meterSession.errorWriter(writeError)
+	var operationErr error
+	defer func() { meterSession.finalize(request, forwarded, operationErr, service.now()) }()
 	candidates := schedulerCandidates(dispatch)
 	var lease *scheduler.Lease
 	var target catalog.DispatchTarget
@@ -157,6 +223,7 @@ func (service *Service) proxyInference(
 		dispatch = refreshed
 		candidates = schedulerCandidates(dispatch)
 	}
+	defer lease.Release()
 	upstreamBody, err := buildBody(target.UpstreamModelID)
 	if err != nil {
 		lease.Release()
@@ -166,11 +233,14 @@ func (service *Service) proxyInference(
 	defer clear(upstreamBody)
 
 	startedAt := service.now()
-	var forwarded responseObservation
-	var operationErr error
 	credentialErr := service.catalog.WithEnabledCredentialAtRevision(
 		ctx, target.BackendID, target.BackendRevision,
 		func(credentialType catalog.CredentialType, credential []byte) error {
+			if err := meterSession.beginAttempt(ctx, target); err != nil {
+				operationErr = err
+				return err
+			}
+			dispatched = true
 			client, err := upstreamhttp.New(ctx, target.BaseURL, upstreamhttp.Options{
 				AdditionalAllowedCIDRs: append([]netip.Prefix(nil), service.additional...),
 				Resolver:               service.resolver, DialContext: service.dial,
@@ -188,6 +258,10 @@ func (service *Service) proxyInference(
 			transportErr := client.PostStream(ctx, upstreamhttp.StreamingRequest{
 				Path: "/v1/chat/completions", BearerToken: bearer, JSONBody: upstreamBody,
 			}, func(upstream upstreamhttp.StreamingResponse) error {
+				status := upstream.StatusCode
+				if meterSession != nil {
+					meterSession.upstreamStatus = &status
+				}
 				forwarded, forwardErr = forward(response, upstream, dispatch.Name, service.now)
 				return forwardErr
 			})
@@ -225,6 +299,38 @@ func (service *Service) proxyInference(
 		return
 	}
 	service.writeProxyError(response, request, operationErr, writeError)
+}
+
+func (service *Service) writeQuotaError(
+	response http.ResponseWriter,
+	request *http.Request,
+	err error,
+	writeError protocolErrorWriter,
+) {
+	if errors.Is(err, context.Canceled) && request.Context().Err() != nil {
+		return
+	}
+	var exceeded *quota.ExceededError
+	if !errors.As(err, &exceeded) {
+		writeError(response, request, http.StatusInternalServerError, "quota_unavailable", "TokenManager could not verify the API Key usage limit.")
+		return
+	}
+	seconds := max(int64(1), int64((exceeded.RetryAfter+time.Second-1)/time.Second))
+	response.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+	code := "usage_limit_exceeded"
+	switch exceeded.Kind {
+	case quota.KindConcurrency:
+		code = "concurrency_limit_exceeded"
+	case quota.KindRPM:
+		code = "request_rate_limit_exceeded"
+	case quota.KindTPM:
+		code = "token_rate_limit_exceeded"
+	case quota.KindDaily:
+		code = "daily_token_limit_exceeded"
+	case quota.KindMonthly:
+		code = "monthly_token_limit_exceeded"
+	}
+	writeError(response, request, http.StatusTooManyRequests, code, "The API Key usage limit has been reached.")
 }
 
 func (service *Service) writeCatalogError(
@@ -332,6 +438,9 @@ func writeChatError(response http.ResponseWriter, status int, code, message stri
 }
 
 func chatErrorType(status int) string {
+	if status == http.StatusTooManyRequests {
+		return "rate_limit_error"
+	}
 	if status >= http.StatusInternalServerError {
 		return "server_error"
 	}

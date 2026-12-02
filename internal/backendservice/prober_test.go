@@ -42,24 +42,61 @@ type pipeUpstream struct {
 	mu        sync.Mutex
 	requests  []recordedRequest
 	dialAddrs []string
+	closed    bool
+	clients   map[*cancelingPipeConn]struct{}
+	workers   sync.WaitGroup
 }
 
-func (upstream *pipeUpstream) dial(_ context.Context, _, address string) (net.Conn, error) {
+type cancelingPipeConn struct {
+	net.Conn
+	cancel context.CancelFunc
+}
+
+func (connection *cancelingPipeConn) Close() error {
+	connection.cancel()
+	return connection.Conn.Close()
+}
+
+func (upstream *pipeUpstream) dial(ctx context.Context, _, address string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	client, server := net.Pipe()
+	// net/http's dialing context may be detached from the HTTP request.
+	// Model server-side cancellation explicitly when the client closes its pipe.
+	serverCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	wrapped := &cancelingPipeConn{Conn: client, cancel: cancel}
 	upstream.mu.Lock()
+	if upstream.closed {
+		upstream.mu.Unlock()
+		_ = wrapped.Close()
+		_ = server.Close()
+		return nil, net.ErrClosed
+	}
+	if upstream.clients == nil {
+		upstream.clients = make(map[*cancelingPipeConn]struct{})
+	}
+	upstream.clients[wrapped] = struct{}{}
+	upstream.workers.Add(1)
 	upstream.dialAddrs = append(upstream.dialAddrs, address)
 	upstream.mu.Unlock()
-	go upstream.serveOne(server)
-	return client, nil
+	go func() {
+		defer upstream.workers.Done()
+		defer cancel()
+		defer func() { upstream.mu.Lock(); delete(upstream.clients, wrapped); upstream.mu.Unlock() }()
+		upstream.serveOne(serverCtx, server)
+	}()
+	return wrapped, nil
 }
 
-func (upstream *pipeUpstream) serveOne(connection net.Conn) {
+func (upstream *pipeUpstream) serveOne(ctx context.Context, connection net.Conn) {
 	defer connection.Close()
 	request, err := http.ReadRequest(bufio.NewReader(connection))
 	if err != nil {
 		return
 	}
 	defer request.Body.Close()
+	request = request.WithContext(ctx)
 	upstream.mu.Lock()
 	upstream.requests = append(upstream.requests, recordedRequest{
 		path:          request.URL.RequestURI(),
@@ -91,6 +128,27 @@ func (upstream *pipeUpstream) serveOne(connection net.Conn) {
 	_ = response.Write(connection)
 }
 
+func (upstream *pipeUpstream) cleanup(t *testing.T) {
+	t.Helper()
+	upstream.mu.Lock()
+	upstream.closed = true
+	clients := make([]*cancelingPipeConn, 0, len(upstream.clients))
+	for client := range upstream.clients {
+		clients = append(clients, client)
+	}
+	upstream.mu.Unlock()
+	for _, client := range clients {
+		_ = client.Close()
+	}
+	done := make(chan struct{})
+	go func() { upstream.workers.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Error("fake upstream workers did not exit")
+	}
+}
+
 func (upstream *pipeUpstream) snapshot() ([]recordedRequest, []string) {
 	upstream.mu.Lock()
 	defer upstream.mu.Unlock()
@@ -115,6 +173,7 @@ func (resolver *fakeResolver) LookupNetIP(_ context.Context, network, host strin
 func newPipeProber(t *testing.T, handler func(*http.Request) fakeHTTPResponse) (*Prober, *pipeUpstream, *fakeResolver) {
 	t.Helper()
 	upstream := &pipeUpstream{handler: handler}
+	t.Cleanup(func() { upstream.cleanup(t) })
 	resolver := &fakeResolver{addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
 	prober, err := NewProber(Options{Resolver: resolver, DialContext: upstream.dial})
 	if err != nil {
@@ -179,18 +238,18 @@ func TestProbeAutoVLLMProducesVerifiedSnapshot(t *testing.T) {
 		t.Fatalf("provider evidence = %+v, want %+v", result.Snapshot.ProviderEvidence, wantEvidence)
 	}
 	wantModels := []catalog.DiscoveredModel{
-		{UpstreamModelID: "model-a", OwnedBy: "team", MetadataJSON: "{}"},
-		{UpstreamModelID: "model-b", MetadataJSON: "{}"},
+		{UpstreamModelID: "model-a", OwnedBy: "team", MetadataJSON: safeModelMetadata(provider.KindVLLM, provider.Model{ID: "model-a", OwnedBy: "team"})},
+		{UpstreamModelID: "model-b", MetadataJSON: safeModelMetadata(provider.KindVLLM, provider.Model{ID: "model-b"})},
 	}
 	if fmt.Sprint(result.Snapshot.Models.Models) != fmt.Sprint(wantModels) || !result.Snapshot.Models.Complete {
 		t.Fatalf("models = %+v, want %+v", result.Snapshot.Models, wantModels)
 	}
 	requests, addresses := upstream.snapshot()
-	if len(requests) != 3 || resolver.calls.Load() != 4 {
-		t.Fatalf("requests/resolutions = %d/%d, want 3/4", len(requests), resolver.calls.Load())
+	if len(requests) != 5 || resolver.calls.Load() != 6 {
+		t.Fatalf("requests/resolutions = %d/%d, want 5/6", len(requests), resolver.calls.Load())
 	}
-	paths := []string{requests[0].path, requests[1].path, requests[2].path}
-	if fmt.Sprint(paths) != fmt.Sprint([]string{"/version", "/health", "/v1/models"}) {
+	paths := []string{requests[0].path, requests[1].path, requests[2].path, requests[3].path, requests[4].path}
+	if fmt.Sprint(paths) != fmt.Sprint([]string{"/model_info", "/get_model_info", "/version", "/health", "/v1/models"}) {
 		t.Fatalf("paths = %v", paths)
 	}
 	for _, request := range requests {
@@ -229,8 +288,8 @@ func TestProbeAutoGenericCachesModelsAcrossAllAdapterOperations(t *testing.T) {
 		t.Fatalf("provider/model requests = %s/%d", result.Snapshot.EffectiveProvider, modelRequests.Load())
 	}
 	requests, _ := upstream.snapshot()
-	if len(requests) != 3 {
-		t.Fatalf("network requests = %d, want version, props, and one models", len(requests))
+	if len(requests) != 5 {
+		t.Fatalf("network requests = %d, want model_info, get_model_info, version, props, and one models", len(requests))
 	}
 }
 
@@ -537,6 +596,7 @@ func TestAdditionalCIDRsAreDefensivelyCopied(t *testing.T) {
 		}
 		return fakeHTTPResponse{status: 200, body: `{"data":[{"id":"model"}]}`}
 	}}
+	t.Cleanup(func() { upstream.cleanup(t) })
 	resolver := &fakeResolver{addresses: []netip.Addr{netip.MustParseAddr("203.0.113.9")}}
 	prober, err := NewProber(Options{
 		AdditionalAllowedCIDRs: additional,
@@ -686,6 +746,7 @@ func TestFixedBridgePathLimitCacheAndErrorMappings(t *testing.T) {
 	upstream := &pipeUpstream{handler: func(*http.Request) fakeHTTPResponse {
 		return fakeHTTPResponse{status: 200, body: `{"data":[]}`}
 	}}
+	t.Cleanup(func() { upstream.cleanup(t) })
 	resolver := &fakeResolver{addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
 	httpClient, err := upstreamhttp.New(context.Background(), testBaseURL, upstreamhttp.Options{
 		Resolver: resolver, DialContext: upstream.dial,

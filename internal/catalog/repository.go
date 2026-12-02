@@ -792,7 +792,7 @@ func validConfiguredProvider(provider Provider) bool {
 }
 
 func validEffectiveProvider(provider Provider) bool {
-	return provider == ProviderLlamaCPP || provider == ProviderVLLM || provider == ProviderGenericOpenAI
+	return provider == ProviderLlamaCPP || provider == ProviderVLLM || provider == ProviderSGLang || provider == ProviderGenericOpenAI
 }
 
 func validConfidence(confidence ProviderConfidence) bool {

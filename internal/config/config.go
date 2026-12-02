@@ -52,6 +52,8 @@ type ListenerConfig struct {
 // ServerConfig contains HTTP lifecycle limits shared by all listeners.
 type ServerConfig struct {
 	ReadHeaderTimeout time.Duration `yaml:"read_header_timeout"`
+	ReadTimeout       time.Duration `yaml:"read_timeout"`
+	WriteIdleTimeout  time.Duration `yaml:"write_idle_timeout"`
 	IdleTimeout       time.Duration `yaml:"idle_timeout"`
 	ShutdownTimeout   time.Duration `yaml:"shutdown_timeout"`
 	MaxHeaderBytes    int           `yaml:"max_header_bytes"`
@@ -95,6 +97,8 @@ func Default() Config {
 		},
 		Server: ServerConfig{
 			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteIdleTimeout:  30 * time.Second,
 			IdleTimeout:       2 * time.Minute,
 			ShutdownTimeout:   15 * time.Second,
 			MaxHeaderBytes:    1 << 20,
@@ -214,6 +218,8 @@ func applyEnvironment(cfg *Config, lookup envLookup) error {
 		target *time.Duration
 	}{
 		{"TOKENMANAGER_READ_HEADER_TIMEOUT", &cfg.Server.ReadHeaderTimeout},
+		{"TOKENMANAGER_READ_TIMEOUT", &cfg.Server.ReadTimeout},
+		{"TOKENMANAGER_WRITE_IDLE_TIMEOUT", &cfg.Server.WriteIdleTimeout},
 		{"TOKENMANAGER_IDLE_TIMEOUT", &cfg.Server.IdleTimeout},
 		{"TOKENMANAGER_SHUTDOWN_TIMEOUT", &cfg.Server.ShutdownTimeout},
 		{"TOKENMANAGER_SESSION_ABSOLUTE_TTL", &cfg.Security.SessionAbsoluteTTL},
@@ -272,6 +278,12 @@ func (c Config) Validate() error {
 	}
 	if c.Server.ReadHeaderTimeout <= 0 {
 		return errors.New("server.read_header_timeout must be positive")
+	}
+	if c.Server.ReadTimeout <= 0 {
+		return errors.New("server.read_timeout must be positive")
+	}
+	if c.Server.WriteIdleTimeout <= 0 {
+		return errors.New("server.write_idle_timeout must be positive")
 	}
 	if c.Server.IdleTimeout <= 0 {
 		return errors.New("server.idle_timeout must be positive")

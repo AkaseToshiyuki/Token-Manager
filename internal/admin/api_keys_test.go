@@ -32,6 +32,47 @@ type issuedAPIKeyResponse struct {
 	APIKey   string                 `json:"api_key"`
 }
 
+func TestEmptyModelGrantsAreArraysOnCreateAndList(t *testing.T) {
+	f := newAPIKeyHTTPFixture(t)
+	defer f.store.Close()
+	const path = "/api/admin/v1/api-keys"
+	headers := map[string]string{"Content-Type": "application/json", CSRFHeaderName: f.csrf.Value}
+	created := serve(t, f.handler, http.MethodPost, path,
+		`{"name":"no-grants","priority":5,"scopes":["openai"],"model_grants":[],"limits":{}}`,
+		headers, f.session, f.csrf)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status: %d", created.Code)
+	}
+	type wireKey struct {
+		Grants json.RawMessage `json:"model_grants"`
+	}
+	var issued struct{ Resource wireKey }
+	if err := json.Unmarshal(created.Body.Bytes(), &issued); err != nil || string(issued.Resource.Grants) != "[]" {
+		t.Fatal("issued resource must encode zero model grants as []")
+	}
+	listed := serve(t, f.handler, http.MethodGet, path, "", nil, f.session)
+	var list struct{ Items []wireKey }
+	if listed.Code != http.StatusOK || json.Unmarshal(listed.Body.Bytes(), &list) != nil ||
+		len(list.Items) != 1 || string(list.Items[0].Grants) != "[]" {
+		t.Fatal("listed resource must encode zero model grants as []")
+	}
+}
+
+func TestOwnerInferenceListeners(t *testing.T) {
+	f := newAPIKeyHTTPFixture(t)
+	defer f.store.Close()
+	const path = "/api/admin/v1/inference-listeners"
+	if serve(t, f.handler, http.MethodGet, path, "", nil).Code != http.StatusUnauthorized {
+		t.Fatal("anonymous listener metadata should be denied")
+	}
+	got := serve(t, f.handler, http.MethodGet, path, "", nil, f.session)
+	var v map[string]*inferenceListener
+	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &v) != nil || len(v) != 2 ||
+		v["openai"] == nil || *v["openai"] != (inferenceListener{Port: 19091}) || v["claude"] != nil {
+		t.Fatal("expected configured OpenAI port, wildcard host and disabled Claude listener")
+	}
+}
+
 func TestAPIKeyManagementAPIAllowsExplicitOwnerReveal(t *testing.T) {
 	fixture := newAPIKeyHTTPFixture(t)
 	defer fixture.store.Close()
@@ -61,7 +102,7 @@ func TestAPIKeyManagementAPIAllowsExplicitOwnerReveal(t *testing.T) {
 		t.Fatal(err)
 	}
 	if created.Resource.ID == "" || created.Resource.Revision != 1 || created.Resource.Priority != 3 ||
-		created.Resource.Limits.MaxConcurrency == nil || *created.Resource.Limits.MaxConcurrency != 4 ||
+		created.Resource.Limits.MaxConcurrency != float64(4) ||
 		!strings.HasPrefix(created.APIKey, "tm_live_") {
 		t.Fatalf("created API Key resource = %+v", created.Resource)
 	}
@@ -266,8 +307,10 @@ INSERT INTO logical_models (
 		t.Fatal(err)
 	}
 	return apiKeyHTTPFixture{
-		handler: NewHandler(authService, Options{MaxJSONBodyBytes: 64 << 10, APIKeys: repository}),
-		store:   database, repository: repository, ownerID: setup.User.ID,
+		handler: NewHandler(authService, Options{MaxJSONBodyBytes: 64 << 10, APIKeys: repository, InferenceAddresses: func() map[string]string {
+			return map[string]string{"openai": "[::]:19091", "admin": "127.0.0.1:9394"}
+		}}),
+		store: database, repository: repository, ownerID: setup.User.ID,
 		session: &http.Cookie{Name: SessionCookieName, Value: setup.Session.Token},
 		csrf:    &http.Cookie{Name: CSRFCookieName, Value: setup.Session.CSRFToken},
 	}

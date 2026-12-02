@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
@@ -112,22 +113,29 @@ func forwardClaudeJSON(
 	response.Header().Set("Cache-Control", "no-store")
 	response.WriteHeader(http.StatusOK)
 	first := now()
-	if _, err := response.Write(encoded); err != nil {
-		return responseObservation{Started: true, FirstTokenAt: first}, err
+	observation := responseObservation{
+		Started: true, FirstTokenAt: first,
+		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: true,
 	}
-	return responseObservation{Started: true, Completed: true, FirstTokenAt: first, OutputTokens: outputTokens}, nil
+	if _, err := response.Write(encoded); err != nil {
+		return observation, err
+	}
+	observation.Completed = true
+	return observation, nil
 }
 
 type claudeStreamState struct {
-	response     http.ResponseWriter
-	logicalModel string
-	now          func() time.Time
-	observation  responseObservation
-	id           string
-	opened       bool
-	finishReason *string
-	inputTokens  int64
-	outputTokens int64
+	response       http.ResponseWriter
+	logicalModel   string
+	now            func() time.Time
+	observation    responseObservation
+	id             string
+	opened         bool
+	finishReason   *string
+	inputTokens    int64
+	outputTokens   int64
+	inputObserved  bool
+	outputObserved bool
 }
 
 func forwardClaudeSSE(
@@ -207,7 +215,9 @@ func forwardClaudeSSE(
 		return state.observation, errInvalidUpstreamResponse
 	}
 	state.observation.Completed = true
+	state.observation.InputTokens = state.inputTokens
 	state.observation.OutputTokens = state.outputTokens
+	state.observation.UsageObserved = state.inputObserved && state.outputObserved
 	return state.observation, nil
 }
 
@@ -229,6 +239,11 @@ func (state *claudeStreamState) consume(raw []byte) error {
 			return err
 		}
 		state.inputTokens, state.outputTokens = input, output
+		if chunk.Usage != nil {
+			state.inputObserved = chunk.Usage.PromptTokens != nil
+			state.outputObserved = chunk.Usage.CompletionTokens != nil
+		}
+		state.observeUsage()
 		if err := state.write("message_start", map[string]any{
 			"type": "message_start",
 			"message": map[string]any{
@@ -260,6 +275,11 @@ func (state *claudeStreamState) consume(raw []byte) error {
 	if output > state.outputTokens {
 		state.outputTokens = output
 	}
+	if chunk.Usage != nil {
+		state.inputObserved = state.inputObserved || chunk.Usage.PromptTokens != nil
+		state.outputObserved = state.outputObserved || chunk.Usage.CompletionTokens != nil
+	}
+	state.observeUsage()
 	if len(chunk.Choices) == 0 {
 		return nil
 	}
@@ -285,6 +305,12 @@ func (state *claudeStreamState) consume(raw []byte) error {
 	return nil
 }
 
+func (state *claudeStreamState) observeUsage() {
+	state.observation.InputTokens = state.inputTokens
+	state.observation.OutputTokens = state.outputTokens
+	state.observation.UsageObserved = state.inputObserved && state.outputObserved
+}
+
 func unsupportedClaudeField(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) != 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("[]"))
@@ -308,7 +334,7 @@ func (state *claudeStreamState) finish() error {
 	}
 	if err := state.write("message_delta", map[string]any{
 		"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
-		"usage": map[string]int64{"output_tokens": state.outputTokens},
+		"usage": map[string]int64{"input_tokens": state.inputTokens, "output_tokens": state.outputTokens},
 	}); err != nil {
 		return err
 	}
@@ -360,6 +386,9 @@ func claudeUsage(usage *openAIClaudeUsage, required bool) (int64, int64, error) 
 	}
 	if usage.CompletionTokens != nil {
 		output = *usage.CompletionTokens
+	}
+	if input > metering.MaximumMeteredTokens || output > metering.MaximumMeteredTokens {
+		return 0, 0, errInvalidUpstreamResponse
 	}
 	return input, output, nil
 }
