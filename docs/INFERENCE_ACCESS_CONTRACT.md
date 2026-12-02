@@ -333,6 +333,11 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 - Chat 允许在 assistant 历史中回送兼容后端已有的字符串 `reasoning_content`（如 Qwen 工具轮）；它与消息同样只在请求内存中使用，不开启推理模式。Claude 客户端工具/块的有效 ephemeral cache hint 仅作为提示接受，不承诺缓存或缓存计费；错误工具结果映射为带 `Tool error: ` 前缀的文本。单轮最多 128 个函数/并行调用，Claude 工具流累计参数不超过 1 MiB；第一路分片即时发出，其余交错调用在第一路闭合后依次发出。
 - 参考：[OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)、[Claude 工具定义](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)、[Claude 流事件](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
+#### DSH 普通追问的思考历史回传
+
+Chat 请求仅在 assistant 消息上支持 DSH/pi-ai 回放的三个字符串字段 `reasoning_content`、`reasoning`、`reasoning_text`，以及 `reasoning_details` 数组。保留上游原有字段名和 JSON 值，不依赖回合中是否有工具，不将思考拼入可见回答，不开启服务端推理模式。
+数组最多 128 项，只接受 `reasoning.text`（字符串 text，可选 signature）、`reasoning.summary`（字符串 summary）、`reasoning.encrypted`（字符串 data）；共用可选元数据为 id、format、非负整数 index。其余未知字段、角色门禁、总量/深度约束和不记录正文的约定不变。不支持的顶层 reasoning 设置仍返回 400。
+
 ## 9. 错误与安全响应
 
 管理 API 使用稳定 envelope：

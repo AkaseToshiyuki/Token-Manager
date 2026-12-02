@@ -95,7 +95,7 @@ func validText(raw json.RawMessage) bool {
 func validChatHistory(messages []chatMessage) bool {
 	pending := map[string]bool{}
 	for _, m := range messages {
-		if m.Name != nil && !validMessageName(*m.Name) || len(m.ToolCalls) > maxToolCalls || m.ReasoningContent != nil && m.Role != "assistant" {
+		if m.Name != nil && !validMessageName(*m.Name) || len(m.ToolCalls) > maxToolCalls || !m.validReasoningReplay() {
 			return false
 		}
 		if m.Role == "tool" {

@@ -12,6 +12,8 @@
 
 ## 验证方法
 
+- DSH 的普通追问与工具回传分开验收。设置下述 `TOKENMANAGER_DSH_MODULES` 后运行 `go test ./internal/inference -run '^TestDSHConversationReplay$' -count=1 -v`：覆盖无思考、三个字符串思考字段和结构化思考字段，用实际 pi-ai 适配器连续发起三轮对话，并检查发往模拟上游的历史。0.0.6 曾只支持其中的 `reasoning_content` 字符串；另三种回放格式可能导致首轮成功、次轮 400。
+
 - 常规回归：`umask 077; go test ./...`。测试只用 loopback 和合成数据，覆盖两轮完整 HTTP 调用、非流工具响应、并行参数交错、缺失终止符、非法结果 ID、阻塞上游时的首段刷新，以及已有的取消/用量契约。
 - 可选真实适配器：把 `TOKENMANAGER_DSH_MODULES` 指向已安装 DSH 的 `node_modules`，运行 `go test ./internal/inference -run '^TestInstalledHarnessSDKs$' -count=1 -v`。不启动 DSH profile，不需要真实 Key。已用 DSH 0.2.1-rc.5 的 pi-ai 1.4.0 和 Anthropic SDK 0.129.0 验证：客户端实际接收分片、解出参数、执行合成加倍函数、回传结果并接收下一轮文本。
 - 转发基准：`go test ./internal/inference -run '^$' -bench '^BenchmarkHarnessRelay$' -benchmem -cpu=1 -count=5 -benchtime=350ms`。Go 1.25.8、同机同输入、每条流 64 个文本增量再加结束和 usage；输出端丢弃内容但每个事件执行 Flush。下表是五次中位数，基线为 v0.0.5 加同一个 benchmark。
