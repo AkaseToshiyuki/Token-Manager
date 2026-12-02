@@ -30,6 +30,22 @@ func TestClaudeCodeCLI(t *testing.T) {
 	if binary == "" {
 		t.Skip("set TOKENMANAGER_CLAUDE_CLI to an absolute Linux Claude Code binary")
 	}
+	runCodingCLI(t, "claude", binary, "")
+}
+
+func TestOpenCodeCLI(t *testing.T) {
+	binary, wrapper := os.Getenv("TOKENMANAGER_OPENCODE_CLI"), os.Getenv("TOKENMANAGER_SOCKET_WRAPPER")
+	if binary == "" || wrapper == "" {
+		t.Skip("set TOKENMANAGER_OPENCODE_CLI and TOKENMANAGER_SOCKET_WRAPPER")
+	}
+	runCodingCLI(t, "opencode", binary, wrapper)
+}
+
+func runCodingCLI(t *testing.T, client, binary, wrapper string) {
+	toolName, pathArg, listenerName := "Read", "file_path", "g.sock"
+	if client == "opencode" {
+		toolName, pathArg, listenerName = "read", "filePath", "T013039"
+	}
 	for _, mode := range []string{"tools", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			work := t.TempDir()
@@ -47,7 +63,7 @@ func TestClaudeCodeCLI(t *testing.T) {
 					Tools    []struct{ Function struct{ Name string } }
 					Messages []chatMessage
 				}
-				if json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "physical/model" || !req.Stream || len(req.Tools) != 1 || req.Tools[0].Function.Name != "Read" {
+				if json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "physical/model" || !req.Stream || len(req.Tools) != 1 || req.Tools[0].Function.Name != toolName {
 					t.Error("unexpected request, tool, or upstream model")
 					w.WriteHeader(400)
 					return
@@ -63,9 +79,9 @@ func TestClaudeCodeCLI(t *testing.T) {
 					return
 				}
 				if n == 1 {
-					args, _ := json.Marshal(map[string]string{"file_path": fixture})
+					args, _ := json.Marshal(map[string]string{pathArg: fixture})
 					argString, _ := json.Marshal(string(args))
-					frame := fmt.Sprintf(`{"id":"stream","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_fixture","type":"function","function":{"name":"Read","arguments":%s}}]},"finish_reason":"tool_calls"}]}`, argString)
+					frame := fmt.Sprintf(`{"id":"stream","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_fixture","type":"function","function":{"name":%q,"arguments":%s}}]},"finish_reason":"tool_calls"}]}`, toolName, argString)
 					_, _ = io.WriteString(w, wire(frame, toolUsage, "[DONE]"))
 					return
 				}
@@ -73,7 +89,7 @@ func TestClaudeCodeCLI(t *testing.T) {
 				for _, m := range req.Messages {
 					user = user || m.Role == "user" && strings.Contains(string(m.Content), "Read the supplied local synthetic fixture")
 					tool = tool || m.Role == "tool" && m.ToolCallID == "call_fixture" && strings.Contains(string(m.Content), marker)
-					prior = prior || m.Role == "assistant" && len(m.ToolCalls) == 1 && m.ToolCalls[0].ID == "call_fixture" && m.ToolCalls[0].Function.Name == "Read"
+					prior = prior || m.Role == "assistant" && len(m.ToolCalls) == 1 && m.ToolCalls[0].ID == "call_fixture" && m.ToolCalls[0].Function.Name == toolName
 				}
 				if n != 2 || !user || !tool || !prior {
 					t.Errorf("unexpected followup: turns=%d user=%t result=%t prior=%t", n, user, tool, prior)
@@ -87,16 +103,22 @@ func TestClaudeCodeCLI(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ln, err := net.Listen("unix", filepath.Join(work, "g.sock"))
+			ln, err := net.Listen("unix", filepath.Join(work, listenerName))
 			if err != nil {
 				t.Fatal(err)
 			}
 			gw := &http.Server{Handler: server.NewAnthropicHandler(fixtureAuth{}, svc)}
+			if client != "claude" {
+				gw.Handler = server.NewOpenAIHandler(fixtureAuth{}, nil, svc)
+			}
 			go gw.Serve(ln)
 			defer gw.Close()
 			ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 			defer stop()
 			cmd := exec.CommandContext(ctx, "python3", "-I", "../../scripts/claude_code_fixture.py", binary, work, ln.Addr().String(), mode)
+			if client != "claude" {
+				cmd = exec.CommandContext(ctx, "python3", "-I", "../../scripts/chat_cli_fixture.py", client, binary, work, work, wrapper, mode)
+			}
 			var output bytes.Buffer
 			cmd.Stdout = &output
 			if err := cmd.Start(); err != nil {
@@ -131,8 +153,9 @@ func TestClaudeCodeCLI(t *testing.T) {
 				var evt struct {
 					Type, Result string
 					Failed       bool `json:"is_error"`
+					Part         struct{ Text string }
 				}
-				if json.Unmarshal(scan.Bytes(), &evt) == nil && evt.Type == "result" && !evt.Failed && evt.Result == "finished fixture" {
+				if json.Unmarshal(scan.Bytes(), &evt) == nil && (evt.Type == "result" && !evt.Failed && evt.Result == "finished fixture" || client == "opencode" && evt.Type == "text" && evt.Part.Text == "finished fixture") {
 					result = true
 				}
 			}
