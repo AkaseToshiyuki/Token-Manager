@@ -1,7 +1,6 @@
 package inference
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
@@ -110,40 +108,10 @@ func forwardChatSSE(
 	logicalModel string,
 	now func() time.Time,
 ) (responseObservation, error) {
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64<<10), maximumSSEEventBytes)
-	lines := make([]string, 0, 2)
-	eventBytes := 0
-	totalBytes := 0
 	observation := responseObservation{}
 	done := false
-
-	process := func() error {
-		if len(lines) == 0 {
-			eventBytes = 0
-			return nil
-		}
-		dataLines := make([]string, 0, len(lines))
-		for _, line := range lines {
-			if strings.HasPrefix(line, ":") {
-				continue
-			}
-			if !strings.HasPrefix(line, "data:") {
-				return errInvalidUpstreamResponse
-			}
-			value := strings.TrimPrefix(line, "data:")
-			if strings.HasPrefix(value, " ") {
-				value = value[1:]
-			}
-			dataLines = append(dataLines, value)
-		}
-		lines = lines[:0]
-		eventBytes = 0
-		if len(dataLines) == 0 {
-			return nil
-		}
-		data := strings.Join(dataLines, "\n")
-		if data == "[DONE]" {
+	err := readDataEvents(body, func(data []byte) error {
+		if bytes.Equal(data, []byte("[DONE]")) {
 			if done {
 				return errInvalidUpstreamResponse
 			}
@@ -154,7 +122,7 @@ func forwardChatSSE(
 			return errInvalidUpstreamResponse
 		}
 		rewritten, inputTokens, outputTokens, usageObserved, skip, err := rewriteResponseDocument(
-			[]byte(data), logicalModel, false, exposeUsage,
+			data, logicalModel, false, exposeUsage,
 		)
 		if err != nil {
 			return err
@@ -172,31 +140,9 @@ func forwardChatSSE(
 			return nil
 		}
 		return writeSSEData(response, rewritten, &observation, now)
-	}
-
-	for scanner.Scan() {
-		line := scanner.Text()
-		consumed := len(line) + 1
-		totalBytes += consumed
-		eventBytes += consumed
-		if totalBytes > maximumSSEResponseBytes || eventBytes > maximumSSEEventBytes {
-			return observation, errInvalidUpstreamResponse
-		}
-		if line == "" {
-			if err := process(); err != nil {
-				return observation, err
-			}
-			continue
-		}
-		lines = append(lines, line)
-	}
-	if err := scanner.Err(); err != nil {
-		return observation, errInvalidUpstreamResponse
-	}
-	if len(lines) > 0 {
-		if err := process(); err != nil {
-			return observation, err
-		}
+	})
+	if err != nil {
+		return observation, err
 	}
 	if !done {
 		return observation, errInvalidUpstreamResponse
@@ -236,7 +182,7 @@ func rewriteResponseDocument(
 	requireChoices bool,
 	exposeUsage bool,
 ) ([]byte, int64, int64, bool, bool, error) {
-	if err := rejectDuplicateJSONKeys(raw); err != nil {
+	if err := uniqueWireJSON(raw); err != nil {
 		return nil, 0, 0, false, false, errInvalidUpstreamResponse
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))

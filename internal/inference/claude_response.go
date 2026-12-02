@@ -1,7 +1,6 @@
 package inference
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,7 +9,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
@@ -145,37 +143,9 @@ func forwardClaudeSSE(
 	now func() time.Time,
 ) (responseObservation, error) {
 	state := &claudeStreamState{response: response, logicalModel: logicalModel, now: now}
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64<<10), maximumSSEEventBytes)
-	lines := make([]string, 0, 2)
-	eventBytes, totalBytes := 0, 0
 	done := false
-	process := func() error {
-		if len(lines) == 0 {
-			eventBytes = 0
-			return nil
-		}
-		dataLines := make([]string, 0, len(lines))
-		for _, line := range lines {
-			if strings.HasPrefix(line, ":") {
-				continue
-			}
-			if !strings.HasPrefix(line, "data:") {
-				return errInvalidUpstreamResponse
-			}
-			value := strings.TrimPrefix(line, "data:")
-			if strings.HasPrefix(value, " ") {
-				value = value[1:]
-			}
-			dataLines = append(dataLines, value)
-		}
-		lines = lines[:0]
-		eventBytes = 0
-		if len(dataLines) == 0 {
-			return nil
-		}
-		data := strings.Join(dataLines, "\n")
-		if data == "[DONE]" {
+	err := readDataEvents(body, func(data []byte) error {
+		if bytes.Equal(data, []byte("[DONE]")) {
 			if done {
 				return errInvalidUpstreamResponse
 			}
@@ -185,31 +155,10 @@ func forwardClaudeSSE(
 		if done {
 			return errInvalidUpstreamResponse
 		}
-		return state.consume([]byte(data))
-	}
-	for scanner.Scan() {
-		line := scanner.Text()
-		consumed := len(line) + 1
-		totalBytes += consumed
-		eventBytes += consumed
-		if totalBytes > maximumSSEResponseBytes || eventBytes > maximumSSEEventBytes {
-			return state.observation, errInvalidUpstreamResponse
-		}
-		if line == "" {
-			if err := process(); err != nil {
-				return state.observation, err
-			}
-			continue
-		}
-		lines = append(lines, line)
-	}
-	if scanner.Err() != nil {
-		return state.observation, errInvalidUpstreamResponse
-	}
-	if len(lines) > 0 {
-		if err := process(); err != nil {
-			return state.observation, err
-		}
+		return state.consume(data)
+	})
+	if err != nil {
+		return state.observation, err
 	}
 	if !done {
 		return state.observation, errInvalidUpstreamResponse
@@ -222,7 +171,7 @@ func forwardClaudeSSE(
 }
 
 func (state *claudeStreamState) consume(raw []byte) error {
-	if rejectDuplicateJSONKeys(raw) != nil {
+	if uniqueWireJSON(raw) != nil {
 		return errInvalidUpstreamResponse
 	}
 	var chunk openAIClaudeDocument
