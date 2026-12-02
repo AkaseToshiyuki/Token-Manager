@@ -139,6 +139,8 @@ describe('backend management page', () => {
     const user = userEvent.setup();
     await screen.findByText('尚未登记推理后端');
     await user.click(screen.getByRole('button', { name: '添加后端' }));
+    const generic = screen.getByRole<HTMLOptionElement>('option', { name: /Ollama、LM Studio/ });
+    expect(generic.value).toBe('generic_openai');
     await user.clear(screen.getByLabelText('名称'));
     await user.type(screen.getByLabelText('名称'), 'Private llama.cpp');
     await user.clear(screen.getByLabelText('API 地址'));

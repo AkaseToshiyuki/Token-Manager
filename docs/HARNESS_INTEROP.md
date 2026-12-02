@@ -1,0 +1,32 @@
+# Harness 接入与验证
+
+在客户端选择与监听器一致的协议；使用管理页选中 API Key 时显示的调用地址，以及该 Key 获授权的**逻辑模型名**。如果设置项是 OpenAI **Base URL**，填到 `/v1` 为止，不要再拼一次完整的 `/v1/chat/completions`。Anthropic SDK 的 **baseURL** 是 Claude 监听器的根地址，SDK 会拼 `/v1/messages`。管理端口不是推理端口。
+
+新安装的回环地址仅供网关本机或通过隧道使用。显式通配监听时，页面根据当前主机名和监听端口推导的地址不是连通性或 TLS 验证；远程客户端应使用部署者确认的安全推理入口，不能把管理页的 HTTPS 地址当作推理入口。
+
+| 客户端模式 | 已验证范围 | 边界 |
+|---|---|---|
+| DSH / OpenAI Chat Completions | 文本块、`store:false`、函数声明、流式工具参数、结果回传后继续生成 | 使用普通 Chat Completions 适配器；物理后端必须支持 tool calling |
+| Anthropic Messages | 文本、客户端 `tool_use` / `tool_result`、具名 SSE、末尾用量及并行工具索引隔离 | 接口版本 `2023-06-01`；不是对 Claude Code 的 beta、服务端工具或订阅登录的承诺 |
+| Codex CLI / 无状态 OpenAI Responses | 0.1.1 候选见[协议与启动配置](CODEX_RESPONSES.md) | 不代理托管工具或持久会话 |
+| Gemini CLI | 0.1.1 候选的[客户端回环桥](GEMINI_LOCAL.md) | 不在管理/推理监听器上暴露 Google 原生端口 |
+| MCP 服务端 | 未实现，属规划 | 客户端自行运行 MCP 工具并通过函数协议回传结果 |
+
+网关不执行工具，不将提示词、参数、工具结果或响应写入账本。有新一轮结果时仍要携带完整历史并通过原有 ACL、配额和优先级调度。支持的字段、大小限制和并行流行为见[推理契约 §8.3](INFERENCE_ACCESS_CONTRACT.md#83-harness-工具互操作实现验收契约)。能列出模型并不能证明物理后端能生成工具调用。
+
+## 验证方法
+
+推理入口在把数组展开为消息或工具对象前检查长度：每请求最多 1024 条消息、128 个工具、4 个停止串；每消息最多 128 个工具调用、128 个思考细节，文本或工具结果内容数组最多 1024 个块。工具的 JSON Schema 和用户传给工具的 JSON 对象不套用这些协议字段的计数规则，仍受整包大小、深度和重复键限制。
+
+- DSH 的普通追问与工具回传分开验收。设置下述 `TOKENMANAGER_DSH_MODULES` 后运行 `go test ./internal/inference -run '^TestDSHConversationReplay$' -count=1 -v`：覆盖无思考、三个字符串思考字段和结构化思考字段，用实际 pi-ai 适配器连续发起三轮对话，并检查发往模拟上游的历史。0.0.6 曾只支持其中的 `reasoning_content` 字符串；另三种回放格式可能导致首轮成功、次轮 400。
+
+- 常规回归：`umask 077; go test ./...`。测试只用 loopback 和合成数据，覆盖两轮完整 HTTP 调用、非流工具响应、并行参数交错、缺失终止符、非法结果 ID、阻塞上游时的首段刷新，以及已有的取消/用量契约。
+- 可选真实适配器：把 `TOKENMANAGER_DSH_MODULES` 指向已安装 DSH 的 `node_modules`，运行 `go test ./internal/inference -run '^TestInstalledHarnessSDKs$' -count=1 -v`。不启动 DSH profile，不需要真实 Key。已用 DSH 0.2.1-rc.5 的 pi-ai 1.4.0 和 Anthropic SDK 0.129.0 验证：客户端实际接收分片、解出参数、执行合成加倍函数、回传结果并接收下一轮文本。
+- 转发基准：`go test ./internal/inference -run '^$' -bench '^BenchmarkHarnessRelay$' -benchmem -cpu=1 -count=5 -benchtime=350ms`。Go 1.25.8、同机同输入、每条流 64 个文本增量再加结束和 usage；输出端丢弃内容但每个事件执行 Flush。下表是五次中位数，基线为 v0.0.5 加同一个 benchmark。
+
+| 协议 | 每流耗时（前 → 后） | 每流分配字节（前 → 后） | 每流分配次数（前 → 后） |
+|---|---:|---:|---:|
+| OpenAI Chat | 810 → 398 µs | 396,307 → 163,356 | 8,476 → 2,718 |
+| Claude Messages | 697 → 321 µs | 364,486 → 133,153 | 7,878 → 2,120 |
+
+这里测的是**网关流解析和编码开销**，不含排队、数据库、网络写阻塞或模型生成；不是生产 TTFT、应用 RSS 或模型 tokens/s。未以生产流量压测。

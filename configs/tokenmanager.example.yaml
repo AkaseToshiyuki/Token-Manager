@@ -10,10 +10,10 @@ listeners:
     address: 127.0.0.1:9090
   openai:
     enabled: true
-    address: 0.0.0.0:9091
+    address: 127.0.0.1:9091
   anthropic:
     enabled: true
-    address: 0.0.0.0:9092
+    address: 127.0.0.1:9092
 
 server:
   read_header_timeout: 5s

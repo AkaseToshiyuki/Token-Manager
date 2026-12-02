@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import APIKeysPage, { SecretDialog } from './APIKeysPage';
+import InferenceAddresses from './InferenceAddresses';
 
 const initialRaw = `tm_live_AbCdEfGhIjKlMnOp.${'A'.repeat(43)}`;
 const rotatedRaw = `tm_live_AbCdEfGhIjKlMnOp.${'B'.repeat(43)}`;
@@ -68,6 +69,19 @@ function requestURL(input: RequestInfo | URL): string {
 }
 
 describe('API Key management page', () => {
+  it('shows the gateway loopback address literally without contacting inference', () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    render(
+      <InferenceAddresses
+        listeners={{ openai: { host: '127.0.0.1', port: 9091 }, claude: null }}
+      />,
+    );
+    expect(screen.getByText('http://127.0.0.1:9091/v1')).toBeTruthy();
+    expect(screen.getByText(/此回环地址指向那台机器自身/)).toBeTruthy();
+    expect(screen.queryByText(/未验证可达性/)).toBeNull();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it('loads an older null-grant key and edits it without implicitly granting a model', async () => {
     let saved: unknown;
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -283,6 +297,9 @@ describe('API Key management page', () => {
       'http://' + window.location.hostname + ':19091/v1/chat/completions',
     );
     expect(dialog.textContent).toContain('http://[::1]:19092/v1/messages');
+    expect(dialog.textContent).toContain('未验证可达性');
+    expect(dialog.textContent).toContain('此回环地址指向那台机器自身');
+    expect(dialog.textContent).toContain('HTTPS 推理入口');
     expect(dialog.textContent).toContain('此 Key 已开通');
     expect(dialog.textContent).toContain('此 Key 未开通');
     expect(await screen.findByText(initialRaw)).toBeTruthy();

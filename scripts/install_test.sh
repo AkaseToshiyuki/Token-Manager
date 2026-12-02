@@ -46,12 +46,17 @@ installer=(
 [[ "$(stat -c '%a' "$install_dir/config/tokenmanager.yaml")" == "600" ]] || fail "配置权限不是 0600"
 [[ "$(stat -c '%a' "$install_dir/data")" == "700" ]] || fail "数据目录权限不是 0700"
 grep -qF 'address: 127.0.0.1:19090' "$install_dir/config/tokenmanager.yaml" || fail "管理端口错误"
-grep -qF 'address: 0.0.0.0:19091' "$install_dir/config/tokenmanager.yaml" || fail "OpenAI 端口错误"
+grep -qF 'address: 127.0.0.1:19091' "$install_dir/config/tokenmanager.yaml" || fail "OpenAI 未默认绑定回环"
+grep -qF 'address: 127.0.0.1:19092' "$install_dir/config/tokenmanager.yaml" || fail "Claude 未默认绑定回环"
 
+# Simulate an existing deployment which explicitly opted into remote inference.
+sed -i 's/127\.0\.0\.1:19091/0.0.0.0:19091/;s/127\.0\.0\.1:19092/192.168.1.20:19092/' "$install_dir/config/tokenmanager.yaml"
 original_config_hash="$(sha256sum "$install_dir/config/tokenmanager.yaml" | cut -d ' ' -f 1)"
 "${installer[@]}" --admin-port 20090 --openai-port 20091 --claude-port 20092 >/dev/null
 preserved_config_hash="$(sha256sum "$install_dir/config/tokenmanager.yaml" | cut -d ' ' -f 1)"
 [[ "$preserved_config_hash" == "$original_config_hash" ]] || fail "重复安装覆盖了已有配置"
+grep -qF 'address: 0.0.0.0:19091' "$install_dir/config/tokenmanager.yaml" || fail "已有通配监听被迁移"
+grep -qF 'address: 192.168.1.20:19092' "$install_dir/config/tokenmanager.yaml" || fail "已有网卡监听被迁移"
 
 "${installer[@]}" --force-config --admin-port 21090 --openai-port 21091 --claude-port 21092 >/dev/null
 grep -qF 'address: 127.0.0.1:21090' "$install_dir/config/tokenmanager.yaml" || fail "强制配置未生效"

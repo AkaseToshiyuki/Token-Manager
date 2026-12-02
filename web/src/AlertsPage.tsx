@@ -339,7 +339,7 @@ export default function AlertsPage() {
                 autoComplete="new-password"
                 value={form.password}
                 disabled={form.clearPassword}
-                placeholder={settings?.password_configured ? '留空保留当前密码' : '未配置'}
+                placeholder={settings?.password_configured ? '原服务及账号不变时可留空' : '未配置'}
                 onChange={(event) =>
                   setForm((current) => ({ ...current, password: event.target.value }))
                 }

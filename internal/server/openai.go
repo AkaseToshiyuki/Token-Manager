@@ -24,6 +24,10 @@ type OpenAIChatHandler interface {
 	ServeChat(http.ResponseWriter, *http.Request, apikey.Principal)
 }
 
+type openAIResponsesHandler interface {
+	ServeResponses(http.ResponseWriter, *http.Request, apikey.Principal)
+}
+
 type inferencePrincipalKey struct{}
 
 // NewOpenAIHandler exposes the OpenAI-compatible inference security domain.
@@ -55,6 +59,7 @@ func NewOpenAIHandler(
 			for index, model := range routable {
 				data[index] = openAIModel{
 					ID: model.Name, Object: "model", Created: model.CreatedAt / 1000, OwnedBy: "tokenmanager",
+					ContextLength: model.ContextLength,
 				}
 			}
 			writeJSON(response, http.StatusOK, openAIModelList{Object: "list", Data: data})
@@ -74,6 +79,15 @@ func NewOpenAIHandler(
 			chats.ServeChat(response, request, principal)
 		},
 	)))
+	mux.Handle("POST /v1/responses", requireOpenAIPrincipal(authenticator, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, ok := r.Context().Value(inferencePrincipalKey{}).(apikey.Principal)
+		handler, implemented := chats.(openAIResponsesHandler)
+		if !ok || !implemented {
+			writeOpenAIError(w, http.StatusNotImplemented, "not_implemented", "Responses is not available.")
+			return
+		}
+		handler.ServeResponses(w, r, p)
+	})))
 	return mux
 }
 
@@ -83,10 +97,11 @@ type openAIModelList struct {
 }
 
 type openAIModel struct {
-	ID      string `json:"id"`
-	Object  string `json:"object"`
-	Created int64  `json:"created"`
-	OwnedBy string `json:"owned_by"`
+	ID            string `json:"id"`
+	Object        string `json:"object"`
+	Created       int64  `json:"created"`
+	OwnedBy       string `json:"owned_by"`
+	ContextLength int64  `json:"context_length,omitempty"`
 }
 
 func requireOpenAIPrincipal(authenticator OpenAIAuthenticator, next http.Handler) http.Handler {

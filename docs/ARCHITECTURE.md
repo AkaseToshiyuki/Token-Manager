@@ -63,14 +63,14 @@ V1 采用模块化单体，而不是微服务：
 
 监听器由配置文件声明，可以独立地址/端口，也可以共享地址后按路径分流。
 
-| Listener | 规划默认值 | 路由 |
+| Listener | 默认值 | 路由 |
 |---|---|---|
 | admin | 127.0.0.1:9090 | /、/api/admin/v1、/healthz、/readyz |
-| openai | 0.0.0.0:9091 | /v1/models、/v1/chat/completions |
-| anthropic | 0.0.0.0:9092 | /v1/messages |
-| metrics | 默认与 admin 共用且限制来源 | /metrics |
+| openai | 127.0.0.1:9091 | /v1/models、/v1/chat/completions |
+| anthropic | 127.0.0.1:9092 | /v1/messages |
+| metrics（规划） | 与 admin 共用且限制来源 | /metrics |
 
-安装脚本可以修改管理端口。若管理面绑定非回环地址，安装器必须显示风险提示，并要求启用 TLS 或明确配置受信反向代理。信任 X-Forwarded-* 头必须显式配置代理 CIDR。
+三个端口都可以由安装脚本指定，管理员监听只允许回环地址。推理监听默认同样只对网关本机开放；用户可显式设置推理监听地址，已有显式配置不会被迁移。远程调用优先通过同机 TLS 反向代理；原生推理 HTTP 直连需要另行保护传输。管理页只展示原生监听信息，不把远程 TLS 代理地址当作已知事实。
 
 ## 5. 模块边界
 

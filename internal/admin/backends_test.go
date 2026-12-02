@@ -135,8 +135,22 @@ func TestBackendManagementAPIEndToEndSecurityAndPagination(t *testing.T) {
 		t.Fatalf("health events = %d %s", events.Code, events.Body.String())
 	}
 
+	var newOriginRequests atomic.Int64
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		newOriginRequests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(other.Close)
+	for _, enabled := range []bool{true, false} {
+		changed := serve(t, fixture.handler, http.MethodPatch, "/api/admin/v1/backends/"+backend.ID,
+			`{"revision":1,"base_url":`+quoteJSON(other.URL)+`,"enabled":`+strconv.FormatBool(enabled)+`}`, mutationHeaders, fixture.session, fixture.csrf)
+		assertErrorCode(t, changed, http.StatusBadRequest, "validation_failed")
+		if newOriginRequests.Load() != 0 || !strings.Contains(changed.Body.String(), "无鉴权") {
+			t.Fatal("new origin must be rejected before probing, with actionable guidance")
+		}
+	}
 	renamed := serve(t, fixture.handler, http.MethodPatch, "/api/admin/v1/backends/"+backend.ID, `{
-        "revision":1,"name":"api-vllm-renamed"
+        "revision":1,"name":"api-vllm-renamed","base_url":`+quoteJSON(upstream.URL+"/v1/")+`
     }`, mutationHeaders, fixture.session, fixture.csrf)
 	if renamed.Code != http.StatusOK || strings.Contains(renamed.Body.String(), bearer) {
 		t.Fatalf("rename = %d %s", renamed.Code, renamed.Body.String())

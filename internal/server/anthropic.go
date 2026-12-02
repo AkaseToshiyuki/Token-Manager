@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 )
@@ -47,8 +48,8 @@ func NewAnthropicHandler(
 
 func requireAnthropicPrincipal(authenticator InferenceAuthenticator, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.URL.RawQuery != "" || len(request.Header.Values("Authorization")) != 0 ||
-			len(request.Header.Values("anthropic-beta")) != 0 {
+		if request.URL.RawQuery != "" && request.URL.RawQuery != "beta=true" || len(request.Header.Values("Authorization")) != 0 ||
+			!validAnthropicBetas(request.Header.Values("anthropic-beta")) {
 			writeAnthropicError(response, request, http.StatusBadRequest, "invalid_request_error", "The request headers are invalid or unsupported.")
 			return
 		}
@@ -78,8 +79,40 @@ func requireAnthropicPrincipal(authenticator InferenceAuthenticator, next http.H
 			return
 		}
 		ctx := context.WithValue(request.Context(), anthropicPrincipalKey{}, principal)
-		next.ServeHTTP(response, request.WithContext(ctx))
+		if request.URL.RawQuery != "" || len(request.Header.Values("anthropic-beta")) != 0 {
+			// SDK negotiation markers are not permission to forward beta
+			// payloads; inference still validates the ordinary Messages subset.
+			request = request.Clone(ctx)
+			request.URL.RawQuery = ""
+			request.Header.Del("anthropic-beta")
+		} else {
+			request = request.WithContext(ctx)
+		}
+		next.ServeHTTP(response, request)
 	})
+}
+
+func validAnthropicBetas(values []string) bool {
+	if len(values) == 0 {
+		return true
+	}
+	if len(values) != 1 || len(values[0]) > 128 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, item := range strings.Split(values[0], ",") {
+		item = strings.TrimSpace(item)
+		switch item {
+		case "claude-code-20250219", "mid-conversation-system-2026-04-07", "effort-2025-11-24":
+		default:
+			return false
+		}
+		if seen[item] {
+			return false
+		}
+		seen[item] = true
+	}
+	return true
 }
 
 func writeAnthropicError(response http.ResponseWriter, request *http.Request, status int, errorType, message string) {

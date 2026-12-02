@@ -90,3 +90,50 @@ func TestForwardChatSSEMetersInternalUsageWithoutExposingIt(t *testing.T) {
 		t.Fatalf("internal usage leaked to caller: %q", response.Body.String())
 	}
 }
+
+func TestResponseChoicesWireCompatibility(t *testing.T) {
+	const usage = `"usage":{"prompt_tokens":2,"completion_tokens":3}`
+	for _, tt := range []struct {
+		name    string
+		choices string // JSON object member, including trailing comma, or absent
+		encoded string // expected compact member in the response
+		empty   bool
+		invalid bool
+	}{
+		{name: "absent"},
+		{name: "null", choices: `"choices": null,`, encoded: `"choices":null,`, empty: true},
+		{name: "array of whitespace", choices: "\"choices\": \n [ \r\t ] ,", encoded: `"choices":[],`, empty: true},
+		{name: "null element", choices: `"choices":[ null ],`, encoded: `"choices":[null],`},
+		{name: "opaque elements", choices: `"choices":[ {"x":9007199254740993}, "]", [] ],`,
+			encoded: `"choices":[{"x":9007199254740993},"]",[]],`},
+		{name: "wrong type", choices: `"choices":{},`, invalid: true},
+		{name: "string resembling array", choices: `"choices":"[]",`, invalid: true},
+		{name: "number", choices: `"choices":1,`, invalid: true},
+		{name: "false", choices: `"choices":false,`, invalid: true},
+		{name: "bad element", choices: `"choices":[0,],`, invalid: true},
+		{name: "duplicate nested key", choices: `"choices":[{"x":1,"\u0078":2}],`, invalid: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := []byte("{" + tt.choices + usage + "}")
+			for _, tc := range []struct{ requireChoices, exposeUsage bool }{
+				{true, true}, {false, true}, {false, false},
+			} {
+				data, in, out, seen, skip, err := rewriteResponseDocument(raw, "logical", tc.requireChoices, tc.exposeUsage)
+				if tt.invalid || (tc.requireChoices && tt.choices == "") {
+					if !errors.Is(err, errInvalidUpstreamResponse) || len(data) != 0 {
+						t.Fatalf("mode=%+v: expected rejection, got %q, %v", tc, data, err)
+					}
+					continue
+				}
+				want := "{" + tt.encoded + `"model":"logical"`
+				if tc.exposeUsage {
+					want += "," + usage
+				}
+				want += "}"
+				if err != nil || string(data) != want || in != 2 || out != 3 || !seen || skip != (tt.empty && !tc.exposeUsage) {
+					t.Fatalf("mode=%+v: data=%q in=%d out=%d seen=%t skip=%t err=%v", tc, data, in, out, seen, skip, err)
+				}
+			}
+		})
+	}
+}

@@ -10,10 +10,13 @@ import (
 )
 
 type claudeRequest struct {
-	Model         string          `json:"model"`
-	MaxTokens     int             `json:"max_tokens"`
-	Messages      []claudeMessage `json:"messages"`
-	System        *string         `json:"system,omitempty"`
+	Model         string            `json:"model"`
+	MaxTokens     int               `json:"max_tokens"`
+	Messages      []claudeMessage   `json:"messages"`
+	System        json.RawMessage   `json:"system,omitempty"`
+	Tools         []claudeTool      `json:"tools,omitempty"`
+	ToolChoice    *claudeToolChoice `json:"tool_choice,omitempty"`
+	translated    chatRequest
 	Stream        bool            `json:"stream,omitempty"`
 	Temperature   *float64        `json:"temperature,omitempty"`
 	TopP          *float64        `json:"top_p,omitempty"`
@@ -22,8 +25,8 @@ type claudeRequest struct {
 }
 
 type claudeMessage struct {
-	Role    string  `json:"role"`
-	Content *string `json:"content"`
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
 }
 
 type claudeMetadata struct {
@@ -43,7 +46,7 @@ func readClaudeRequest(request *http.Request) (claudeRequest, []byte, float64, e
 		clear(raw)
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
-	if err := rejectDuplicateJSONKeys(raw); err != nil {
+	if err := walkJSON(raw, shapeRequest); err != nil {
 		clear(raw)
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
@@ -55,6 +58,11 @@ func readClaudeRequest(request *http.Request) (claudeRequest, []byte, float64, e
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) || validateClaudeRequest(parsed) != nil {
+		clear(raw)
+		return claudeRequest{}, nil, 0, errInvalidChatRequest
+	}
+	parsed.translated, err = translateClaude(parsed)
+	if err != nil {
 		clear(raw)
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
@@ -94,31 +102,38 @@ func estimatedClaudeTokens(request claudeRequest, rawBytes int) int64 {
 	return int64(max(1, (rawBytes+3)/4)) + int64(request.MaxTokens)
 }
 
-func rewriteClaudeRequest(request claudeRequest, upstreamModel string) ([]byte, error) {
+func translateClaude(request claudeRequest) (chatRequest, error) {
 	maximum := request.MaxTokens
 	translated := chatRequest{
-		Model: upstreamModel, Stream: request.Stream, Temperature: request.Temperature,
+		Model: request.Model, Stream: request.Stream, Temperature: request.Temperature,
 		TopP: request.TopP, MaxTokens: &maximum,
 	}
 	if request.Stream {
 		translated.StreamOptions = &streamOptions{IncludeUsage: true}
 	}
 	translated.Messages = make([]chatMessage, 0, len(request.Messages)+1)
-	if request.System != nil {
-		translated.Messages = append(translated.Messages, chatMessage{Role: "system", Content: request.System})
-	}
-	for _, message := range request.Messages {
-		translated.Messages = append(translated.Messages, chatMessage{Role: message.Role, Content: message.Content})
+	if err := translateClaudeTools(request, &translated); err != nil {
+		return chatRequest{}, err
 	}
 	if len(request.StopSequences) > 0 {
 		stop, err := json.Marshal(request.StopSequences)
 		if err != nil {
-			return nil, errInvalidChatRequest
+			return chatRequest{}, errInvalidChatRequest
 		}
 		translated.Stop = stop
 	}
 	if request.Metadata != nil {
 		translated.User = request.Metadata.UserID
 	}
-	return rewriteChatModel(translated, upstreamModel)
+	// The incoming Messages limit excludes its optional system instruction.
+	// Validate tool correlation after expansion without rejecting a previously
+	// valid 1024-message text request just because system is prepended.
+	if len(translated.Messages) > maximumMessages+1 || !validChatTools(translated.Tools, translated.ToolChoice) || !validChatHistory(translated.Messages) {
+		return chatRequest{}, errInvalidChatRequest
+	}
+	return translated, nil
+}
+
+func rewriteClaudeRequest(request claudeRequest, upstreamModel string) ([]byte, error) {
+	return rewriteChatModel(request.translated, upstreamModel)
 }

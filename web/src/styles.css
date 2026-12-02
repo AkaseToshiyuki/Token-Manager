@@ -3221,6 +3221,27 @@ select:focus-visible {
   font-size: 12px;
 }
 
+.usage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.usage-bucket-details {
+  margin-top: 14px;
+  font-size: 13px;
+}
+
+.usage-bucket-details summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.usage-bucket-details .usage-table-wrap {
+  max-height: 22rem;
+  overflow: auto;
+}
+
 .usage-controls {
   display: grid;
   gap: 15px;

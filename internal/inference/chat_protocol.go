@@ -32,6 +32,7 @@ type chatRequest struct {
 	Stream              bool            `json:"stream,omitempty"`
 	Temperature         *float64        `json:"temperature,omitempty"`
 	TopP                *float64        `json:"top_p,omitempty"`
+	TopK                *int            `json:"top_k,omitempty"`
 	MaxTokens           *int            `json:"max_tokens,omitempty"`
 	MaxCompletionTokens *int            `json:"max_completion_tokens,omitempty"`
 	Stop                json.RawMessage `json:"stop,omitempty"`
@@ -41,12 +42,22 @@ type chatRequest struct {
 	Seed                *int64          `json:"seed,omitempty"`
 	User                string          `json:"user,omitempty"`
 	StreamOptions       *streamOptions  `json:"stream_options,omitempty"`
+	Tools               []chatTool      `json:"tools,omitempty"`
+	ToolChoice          json.RawMessage `json:"tool_choice,omitempty"`
+	ParallelToolCalls   *bool           `json:"parallel_tool_calls,omitempty"`
+	Store               *bool           `json:"store,omitempty"`
 }
 
 type chatMessage struct {
-	Role    string  `json:"role"`
-	Content *string `json:"content"`
-	Name    *string `json:"name,omitempty"`
+	Role             string          `json:"role"`
+	Content          json.RawMessage `json:"content"`
+	Name             *string         `json:"name,omitempty"`
+	ToolCalls        []chatToolCall  `json:"tool_calls,omitempty"`
+	ToolCallID       string          `json:"tool_call_id,omitempty"`
+	ReasoningContent *string         `json:"reasoning_content,omitempty"`
+	Reasoning        *string         `json:"reasoning,omitempty"`
+	ReasoningText    *string         `json:"reasoning_text,omitempty"`
+	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
 }
 
 type streamOptions struct {
@@ -66,7 +77,7 @@ func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error
 		clear(raw)
 		return chatRequest{}, nil, 0, errInvalidChatRequest
 	}
-	if err := rejectDuplicateJSONKeys(raw); err != nil {
+	if err := walkJSON(raw, shapeRequest); err != nil {
 		clear(raw)
 		return chatRequest{}, nil, 0, errInvalidChatRequest
 	}
@@ -92,19 +103,12 @@ func validateChatRequest(request chatRequest) error {
 	if request.Model == "" || len(request.Model) > 128 || len(request.Messages) == 0 || len(request.Messages) > maximumMessages {
 		return errInvalidChatRequest
 	}
-	for _, message := range request.Messages {
-		if message.Role != "system" && message.Role != "user" && message.Role != "assistant" {
-			return errInvalidChatRequest
-		}
-		if message.Content == nil {
-			return errInvalidChatRequest
-		}
-		if message.Name != nil && !validMessageName(*message.Name) {
-			return errInvalidChatRequest
-		}
+	if request.Store != nil && *request.Store || !validChatTools(request.Tools, request.ToolChoice) || !validChatHistory(request.Messages) {
+		return errInvalidChatRequest
 	}
 	if request.Temperature != nil && (!finiteRange(*request.Temperature, 0, 2)) ||
 		request.TopP != nil && (!finiteRange(*request.TopP, 0, 1)) ||
+		request.TopK != nil && (*request.TopK < 1 || *request.TopK > 65536) ||
 		request.PresencePenalty != nil && (!finiteRange(*request.PresencePenalty, -2, 2)) ||
 		request.FrequencyPenalty != nil && (!finiteRange(*request.FrequencyPenalty, -2, 2)) {
 		return errInvalidChatRequest
@@ -208,10 +212,72 @@ func finiteRange(value, minimum, maximum float64) bool {
 }
 
 func rejectDuplicateJSONKeys(raw []byte) error {
+	return walkJSON(raw, shapeOpaque)
+}
+
+// Keep request-only collection limits in the existing token walk. Applying
+// them by key name alone would also reject valid tool arguments and schemas.
+type jsonShape uint8
+
+const (
+	shapeOpaque jsonShape = iota
+	shapeRequest
+	shapeMessages
+	shapeMessage
+	shapeContent
+	shapePart
+	shapeTools
+	shapeStop
+)
+
+func (s jsonShape) field(key string) jsonShape {
+	switch s {
+	case shapeRequest:
+		switch {
+		case strings.EqualFold(key, "messages"):
+			return shapeMessages
+		case strings.EqualFold(key, "tools"):
+			return shapeTools
+		case strings.EqualFold(key, "stop"), strings.EqualFold(key, "stop_sequences"):
+			return shapeStop
+		case strings.EqualFold(key, "system"):
+			return shapeContent
+		}
+	case shapeMessage:
+		if strings.EqualFold(key, "tool_calls") || strings.EqualFold(key, "reasoning_details") {
+			return shapeTools
+		}
+		if strings.EqualFold(key, "content") {
+			return shapeContent
+		}
+	case shapePart:
+		if strings.EqualFold(key, "content") {
+			return shapeContent
+		}
+	}
+	return shapeOpaque
+}
+
+func (s jsonShape) array() (int, jsonShape) {
+	switch s {
+	case shapeMessages:
+		return maximumMessages, shapeMessage
+	case shapeContent:
+		return maximumMessages, shapePart
+	case shapeTools:
+		return maxToolCalls, shapeOpaque
+	case shapeStop:
+		return maximumStopSequences, shapeOpaque
+	default:
+		return 0, shapeOpaque
+	}
+}
+
+func walkJSON(raw []byte, root jsonShape) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	var walk func(int) error
-	walk = func(depth int) error {
+	var walk func(int, jsonShape) error
+	walk = func(depth int, shape jsonShape) error {
 		if depth > 64 {
 			return errInvalidChatRequest
 		}
@@ -239,7 +305,7 @@ func rejectDuplicateJSONKeys(raw []byte) error {
 					return errInvalidChatRequest
 				}
 				seen[key] = struct{}{}
-				if err := walk(depth + 1); err != nil {
+				if err := walk(depth+1, shape.field(key)); err != nil {
 					return err
 				}
 			}
@@ -248,8 +314,12 @@ func rejectDuplicateJSONKeys(raw []byte) error {
 				return errInvalidChatRequest
 			}
 		case '[':
-			for decoder.More() {
-				if err := walk(depth + 1); err != nil {
+			limit, child := shape.array()
+			for count := 0; decoder.More(); count++ {
+				if limit != 0 && count >= limit {
+					return errInvalidChatRequest
+				}
+				if err := walk(depth+1, child); err != nil {
 					return err
 				}
 			}
@@ -262,7 +332,7 @@ func rejectDuplicateJSONKeys(raw []byte) error {
 		}
 		return nil
 	}
-	if err := walk(0); err != nil {
+	if err := walk(0, root); err != nil {
 		return err
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {

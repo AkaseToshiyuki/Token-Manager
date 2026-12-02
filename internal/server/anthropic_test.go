@@ -47,6 +47,23 @@ func TestAnthropicMessagesAuthenticatesVersionScopeAndPrincipal(t *testing.T) {
 	assertAnthropicError(t, placeholder, http.StatusNotImplemented, "not_implemented_error")
 }
 
+func TestAnthropicSDKNegotiationDoesNotReachInference(t *testing.T) {
+	var calls int
+	h := requireAnthropicPrincipal(&stubOpenAIAuthenticator{principal: apikey.Principal{Scopes: []apikey.Scope{apikey.ScopeClaude}}}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.RawQuery != "" || len(r.Header.Values("anthropic-beta")) != 0 {
+			t.Error("negotiation markers forwarded")
+		}
+	}))
+	r := validAnthropicRequest(nil)
+	r.URL.RawQuery = "beta=true"
+	r.Header.Set("anthropic-beta", "claude-code-20250219,mid-conversation-system-2026-04-07,effort-2025-11-24")
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	if calls != 1 || r.URL.RawQuery != "beta=true" || r.Header.Get("anthropic-beta") == "" {
+		t.Error("request not accepted or caller's metadata mutated")
+	}
+}
+
 func TestAnthropicMessagesRejectsHeadersBeforeReadingBody(t *testing.T) {
 	tests := map[string]struct {
 		mutate func(*http.Request)
@@ -59,8 +76,15 @@ func TestAnthropicMessagesRejectsHeadersBeforeReadingBody(t *testing.T) {
 		"query":             {mutate: func(request *http.Request) { request.URL.RawQuery = "api_key=secret" }, status: 400, code: "invalid_request_error"},
 		"authorization":     {mutate: func(request *http.Request) { request.Header.Set("Authorization", "Bearer secret") }, status: 400, code: "invalid_request_error"},
 		"beta":              {mutate: func(request *http.Request) { request.Header.Set("anthropic-beta", "future") }, status: 400, code: "invalid_request_error"},
-		"missing key":       {mutate: func(request *http.Request) { request.Header.Del("x-api-key") }, status: 401, code: "authentication_error"},
-		"duplicate key":     {mutate: func(request *http.Request) { request.Header.Add("x-api-key", "second") }, status: 401, code: "authentication_error"},
+		"mixed beta":        {mutate: func(r *http.Request) { r.Header.Set("anthropic-beta", "claude-code-20250219,future") }, status: 400, code: "invalid_request_error"},
+		"duplicate beta":    {mutate: func(r *http.Request) { r.Header.Set("anthropic-beta", "claude-code-20250219,claude-code-20250219") }, status: 400, code: "invalid_request_error"},
+		"repeated beta header": {mutate: func(r *http.Request) {
+			r.Header.Add("anthropic-beta", "claude-code-20250219")
+			r.Header.Add("anthropic-beta", "effort-2025-11-24")
+		}, status: 400, code: "invalid_request_error"},
+		"mixed query":   {mutate: func(r *http.Request) { r.URL.RawQuery = "beta=true&key=x" }, status: 400, code: "invalid_request_error"},
+		"missing key":   {mutate: func(request *http.Request) { request.Header.Del("x-api-key") }, status: 401, code: "authentication_error"},
+		"duplicate key": {mutate: func(request *http.Request) { request.Header.Add("x-api-key", "second") }, status: 401, code: "authentication_error"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -24,7 +24,7 @@ func TestSafeModelMetadataUsesConservativeProviderEvidence(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			encoded := safeModelMetadata(test.kind, provider.Model{
-				ID: "private-model-name", ContextWindowTokens: &contextWindow,
+				ID: "private-model-name", ContextWindowTokens: &contextWindow, RuntimeContextWindow: 4096,
 			})
 			var metadata discoveredModelMetadata
 			if err := json.Unmarshal([]byte(encoded), &metadata); err != nil {
@@ -38,6 +38,10 @@ func TestSafeModelMetadataUsesConservativeProviderEvidence(t *testing.T) {
 			}
 			if metadata.ContextWindowTokens == nil || metadata.ContextWindowTokens.Value != contextWindow {
 				t.Fatalf("context window = %+v", metadata.ContextWindowTokens)
+			}
+			wantSource := map[provider.Kind]string{provider.KindLlamaCPP: "llama_props_slot_n_ctx", provider.KindVLLM: "models_max_model_len"}[test.kind]
+			if w := metadata.RuntimeContextWindow; (w == nil) != (wantSource == "") || (w != nil && (w.Value != 4096 || w.Source != wantSource || w.Confidence != "high")) {
+				t.Fatalf("runtime evidence = %+v, want source %q", w, wantSource)
 			}
 			if strings.Contains(encoded, "private-model-name") || strings.Contains(encoded, "secret") ||
 				strings.Contains(encoded, "base_url") {

@@ -8,6 +8,17 @@ import (
 	"strings"
 )
 
+var ErrCredentialDestinationChanged = errors.New("backend destination changed without replacing or clearing the credential")
+
+// CheckCredentialDestination requires explicit authorization to send a bearer to
+// a different origin. Both URLs are validated canonical origins at this boundary.
+func (current Backend) CheckCredentialDestination(baseURL string, mode CredentialUpdateMode) error {
+	if current.Credential.Configured && current.BaseURL != baseURL && mode != CredentialClear && mode != CredentialReplace {
+		return ErrCredentialDestinationChanged
+	}
+	return nil
+}
+
 // WithCredentialAtRevision borrows the credential for an exact active catalog
 // revision. It is intended for management probes, which may legitimately test
 // a disabled Backend before enabling it.

@@ -19,8 +19,9 @@ type contextWindowEvidence struct {
 }
 
 type discoveredModelMetadata struct {
-	Capabilities        map[string]capabilityEvidence `json:"capabilities"`
-	ContextWindowTokens *contextWindowEvidence        `json:"context_window_tokens,omitempty"`
+	Capabilities         map[string]capabilityEvidence `json:"capabilities"`
+	ContextWindowTokens  *contextWindowEvidence        `json:"context_window_tokens,omitempty"`
+	RuntimeContextWindow *contextWindowEvidence        `json:"runtime_context_window,omitempty"`
 }
 
 func safeModelMetadata(kind provider.Kind, model provider.Model) string {
@@ -41,6 +42,14 @@ func safeModelMetadata(kind provider.Kind, model provider.Model) string {
 	if model.ContextWindowTokens != nil {
 		metadata.ContextWindowTokens = &contextWindowEvidence{
 			Value: *model.ContextWindowTokens, Source: "models_endpoint", Confidence: "high",
+		}
+	}
+	if n := model.RuntimeContextWindow; n > 0 && n <= (1<<31)-1 {
+		switch kind {
+		case provider.KindLlamaCPP:
+			metadata.RuntimeContextWindow = &contextWindowEvidence{Value: n, Source: "llama_props_slot_n_ctx", Confidence: "high"}
+		case provider.KindVLLM, provider.KindSGLang:
+			metadata.RuntimeContextWindow = &contextWindowEvidence{Value: n, Source: "models_max_model_len", Confidence: "high"}
 		}
 	}
 	encoded, err := json.Marshal(metadata)

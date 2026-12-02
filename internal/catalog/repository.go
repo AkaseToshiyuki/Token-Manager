@@ -226,6 +226,9 @@ func (repository *Repository) Update(ctx context.Context, backendID string, expe
 	if current.Enabled && !onlyBackendNameChanged(changed) {
 		return Backend{}, ErrVerifiedProbeRequired
 	}
+	if err := current.CheckCredentialDestination(input.BaseURL, CredentialPreserve); err != nil {
+		return Backend{}, err
+	}
 	newRevision := current.Revision + 1
 	now := repository.now().UTC().UnixMilli()
 	proofMode := ""

@@ -67,7 +67,7 @@ func TestOpenAIModelsAuthenticatesScopeAndReturnsSafeProjection(t *testing.T) {
 		ModelGrants: []string{"logical-b", "logical-a"},
 	}}
 	models := &stubOpenAIModelCatalog{models: []catalog.RoutableLogicalModel{
-		{ID: "logical-a", Name: "chat/a", CreatedAt: 1_725_000_123_999},
+		{ID: "logical-a", Name: "chat/a", CreatedAt: 1_725_000_123_999, ContextLength: 8192},
 		{ID: "logical-b", Name: "chat/b", CreatedAt: 1_725_000_456_000},
 	}}
 	handler := NewOpenAIHandler(authenticator, models)
@@ -90,10 +90,11 @@ func TestOpenAIModelsAuthenticatesScopeAndReturnsSafeProjection(t *testing.T) {
 	var body struct {
 		Object string `json:"object"`
 		Data   []struct {
-			ID      string `json:"id"`
-			Object  string `json:"object"`
-			Created int64  `json:"created"`
-			OwnedBy string `json:"owned_by"`
+			ID            string `json:"id"`
+			Object        string `json:"object"`
+			Created       int64  `json:"created"`
+			OwnedBy       string `json:"owned_by"`
+			ContextLength *int64 `json:"context_length"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
@@ -101,7 +102,8 @@ func TestOpenAIModelsAuthenticatesScopeAndReturnsSafeProjection(t *testing.T) {
 	}
 	if body.Object != "list" || len(body.Data) != 2 || body.Data[0].ID != "chat/a" ||
 		body.Data[0].Object != "model" || body.Data[0].Created != 1_725_000_123 ||
-		body.Data[0].OwnedBy != "tokenmanager" {
+		body.Data[0].OwnedBy != "tokenmanager" || body.Data[0].ContextLength == nil || *body.Data[0].ContextLength != 8192 ||
+		body.Data[1].ContextLength != nil || strings.Count(response.Body.String(), `"context_length"`) != 1 {
 		t.Fatalf("models response = %+v", body)
 	}
 	for _, forbidden := range []string{"logical-a", "logical-b", "key-internal", "Backend", "localhost"} {

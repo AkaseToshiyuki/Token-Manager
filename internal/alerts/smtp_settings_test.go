@@ -81,8 +81,24 @@ func TestSMTPSettingsVersionOutboxDispatchAndRetry(t *testing.T) {
 		t.Fatalf("first delivery=%+v err=%v", firstDelivery, err)
 	}
 	now = now.Add(time.Second)
+	for name, change := range map[string]func(*UpdateSMTPInput){
+		"host":    func(i *UpdateSMTPInput) { i.Host = "other.example.test" },
+		"port":    func(i *UpdateSMTPInput) { i.Port++ },
+		"TLS":     func(i *UpdateSMTPInput) { i.TLSMode = TLSImplicit },
+		"account": func(i *UpdateSMTPInput) { i.Username = "other" },
+	} {
+		t.Run("retain rejects changed "+name, func(t *testing.T) {
+			i := UpdateSMTPInput{ExpectedRevision: 1, Enabled: false, Host: settings.Host, Port: settings.Port,
+				TLSMode: settings.TLSMode, Username: settings.Username, PasswordAction: PasswordRetain,
+				FromAddress: settings.FromAddress, Recipients: settings.Recipients}
+			change(&i)
+			if _, err := repository.UpdateSMTPSettings(ctx, i); !errors.Is(err, ErrPasswordDestinationChanged) {
+				t.Fatalf("retain: %v", err)
+			}
+		})
+	}
 	settings, err = repository.UpdateSMTPSettings(ctx, UpdateSMTPInput{
-		ExpectedRevision: 1, Enabled: true, Host: "smtp.example.test", Port: 587,
+		ExpectedRevision: 1, Enabled: true, Host: "SMTP.example.test", Port: 587,
 		TLSMode: TLSStartTLS, Username: "mailer@example.test", PasswordAction: PasswordRetain,
 		FromAddress: "mailer@example.test", Recipients: []string{"second@example.test"},
 	})
@@ -173,6 +189,22 @@ func TestSMTPSettingsVersionOutboxDispatchAndRetry(t *testing.T) {
 	}
 	if _, err := database.DB().Exec(`UPDATE notification_channel_versions SET host = 'tampered' WHERE version = 1`); err == nil {
 		t.Fatal("SMTP version was updated")
+	}
+	next := UpdateSMTPInput{ExpectedRevision: settings.Revision, Host: "new.example.test", Port: 465,
+		TLSMode: TLSImplicit, Username: "new-account", PasswordAction: PasswordSet, Password: []byte("new-fixture"),
+		FromAddress: settings.FromAddress, Recipients: settings.Recipients}
+	replaced, err := repository.UpdateSMTPSettings(ctx, next)
+	if err != nil || !replaced.PasswordConfigured || replaced.Host != next.Host {
+		t.Fatalf("explicit replacement: %v", err)
+	}
+	next.ExpectedRevision, next.Host, next.Username, next.PasswordAction, next.Password = replaced.Revision, "clear.example.test", "", PasswordClear, nil
+	cleared, err := repository.UpdateSMTPSettings(ctx, next)
+	if err != nil || cleared.PasswordConfigured {
+		t.Fatalf("explicit clear: %v", err)
+	}
+	next.ExpectedRevision, next.Host, next.PasswordAction = cleared.Revision, "no-secret.example.test", PasswordRetain
+	if _, err := repository.UpdateSMTPSettings(ctx, next); err != nil {
+		t.Fatalf("retain with no saved password: %v", err)
 	}
 }
 

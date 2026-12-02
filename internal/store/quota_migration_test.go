@@ -16,6 +16,7 @@ func TestQuotaMigrationPreservesLegacyTerminalRowsAndAddsBudgetGuard(t *testing.
 	db.SetMaxOpenConns(1)
 	old := testMigrationMap(t)
 	delete(old, "0017_quota_budgets.sql")
+	delete(old, "0018_responses_endpoint.sql")
 	if err := Migrate(ctx, db, old); err != nil {
 		t.Fatal(err)
 	}

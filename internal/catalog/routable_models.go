@@ -39,28 +39,35 @@ func (repository *Repository) ListRoutableLogicalModels(
 	}
 	defer tx.Rollback()
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(arguments)), ",")
+	// MIN ignores NULLs. Map every unusable or legacy capacity to zero so a
+	// single unknown target suppresses the advertised limit for the group.
 	query := `
-SELECT lm.id, lm.name, lm.created_at
+SELECT lm.id, lm.name, lm.created_at,
+       MIN(CASE WHEN NOT json_valid(p.metadata_json) THEN 0
+                WHEN json_type(p.metadata_json, '$.runtime_context_window.value') = 'integer'
+                 AND json_extract(p.metadata_json, '$.runtime_context_window.value') BETWEEN 1 AND 2147483647
+                 AND json_extract(p.metadata_json, '$.runtime_context_window.confidence') = 'high'
+                 AND ((b.effective_provider IN ('vllm','sglang') AND json_extract(p.metadata_json, '$.runtime_context_window.source') = 'models_max_model_len')
+                   OR (b.effective_provider = 'llama_cpp' AND json_extract(p.metadata_json, '$.runtime_context_window.source') = 'llama_props_slot_n_ctx'))
+                THEN json_extract(p.metadata_json, '$.runtime_context_window.value')
+                ELSE 0 END)
 FROM logical_models AS lm
+JOIN route_targets AS rt ON rt.logical_model_id = lm.id
+JOIN physical_models AS p ON p.id = rt.physical_model_id
+JOIN backends AS b ON b.id = p.backend_id
+JOIN backend_health AS h ON h.backend_id = b.id
 WHERE lm.id IN (` + placeholders + `)
   AND lm.archived_at IS NULL
   AND lm.enabled = 1
-  AND EXISTS (
-      SELECT 1
-      FROM route_targets AS rt
-      JOIN physical_models AS p ON p.id = rt.physical_model_id
-      JOIN backends AS b ON b.id = p.backend_id
-      JOIN backend_health AS h ON h.backend_id = b.id
-      WHERE rt.logical_model_id = lm.id
-        AND rt.enabled = 1
-        AND p.availability = 'available'
-        AND b.archived_at IS NULL
-        AND b.enabled = 1
-        AND b.verified_revision = b.revision
-        AND h.backend_revision = b.revision
-        AND h.health_state IN ('healthy', 'degraded')
-        AND h.circuit_state = 'closed'
-  )
+  AND rt.enabled = 1
+  AND p.availability = 'available'
+  AND b.archived_at IS NULL
+  AND b.enabled = 1
+  AND b.verified_revision = b.revision
+  AND h.backend_revision = b.revision
+  AND h.health_state IN ('healthy', 'degraded')
+  AND h.circuit_state = 'closed'
+GROUP BY lm.id
 ORDER BY lm.name COLLATE BINARY
 LIMIT ?`
 	arguments = append(arguments, maximumLogicalModels+1)
@@ -72,7 +79,7 @@ LIMIT ?`
 	models := make([]RoutableLogicalModel, 0)
 	for rows.Next() {
 		var model RoutableLogicalModel
-		if err := rows.Scan(&model.ID, &model.Name, &model.CreatedAt); err != nil {
+		if err := rows.Scan(&model.ID, &model.Name, &model.CreatedAt, &model.ContextLength); err != nil {
 			return nil, fmt.Errorf("scan routable LogicalModel: %w", err)
 		}
 		models = append(models, model)

@@ -73,5 +73,5 @@ func (sglangAdapter) CheckHealth(ctx context.Context, client ProbeClient) (Healt
 }
 
 func (sglangAdapter) DiscoverModels(ctx context.Context, client ProbeClient) (Discovery, error) {
-	return discoverModels(ctx, client)
+	return discoverModels(ctx, client, KindSGLang)
 }

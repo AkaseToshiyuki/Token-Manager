@@ -52,6 +52,10 @@ test-go: ## 运行 Go 单元测试
 test-web: ## 运行前端单元测试
 	$(NPM) --prefix $(WEB_DIR) test
 
+.PHONY: test-harness-bridges
+test-harness-bridges: ## 用 Node 22+ 测试客户端启动器和 Gemini 协议桥（仅回环）
+	node --test scripts/codex_local.test.mjs scripts/gemini_wire.test.mjs scripts/gemini_bridge.test.mjs
+
 test-install: ## 运行安装与服务脚本回归测试
 	./scripts/install_test.sh
 	./scripts/dev_test.sh

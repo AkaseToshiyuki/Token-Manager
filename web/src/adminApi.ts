@@ -1617,6 +1617,7 @@ export async function revealAPIKey(id: string, fetcher?: Fetcher): Promise<Issue
 export async function getUsageReport(
   input: UsageQueryInput,
   fetcher?: Fetcher,
+  signal?: AbortSignal,
 ): Promise<UsageReport> {
   const query = new URLSearchParams({
     from: String(input.from),
@@ -1628,10 +1629,20 @@ export async function getUsageReport(
   if (input.backend_id) query.set('backend_id', input.backend_id);
   const body = await request(
     `/api/admin/v1/usage?${query.toString()}`,
-    { method: 'GET', cache: 'no-store' },
+    { method: 'GET', cache: 'no-store', signal },
     fetcher,
   );
-  return parseUsageReport(body);
+  const report = parseUsageReport(body);
+  if (
+    report.from !== input.from ||
+    report.to !== input.to ||
+    report.bucket !== input.bucket ||
+    report.filters.api_key_id !== (input.api_key_id || undefined) ||
+    report.filters.logical_model_id !== (input.logical_model_id || undefined) ||
+    report.filters.backend_id !== (input.backend_id || undefined)
+  )
+    return invalidUsageResponse();
+  return report;
 }
 
 export async function getRuntimePressure(

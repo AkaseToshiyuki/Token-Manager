@@ -11,6 +11,10 @@ const (
 )
 
 func parseModels(document []byte) (Discovery, error) {
+	return parseModelListing(document, KindGenericOpenAI)
+}
+
+func parseModelListing(document []byte, kind Kind) (Discovery, error) {
 	object, ok := decodeObject(document)
 	if !ok {
 		return Discovery{}, newError(CodeInvalidResponse)
@@ -51,9 +55,15 @@ func parseModels(document []byte) (Discovery, error) {
 				return Discovery{}, newError(CodeInvalidResponse)
 			}
 		}
-		models = append(models, Model{
+		model := Model{
 			ID: id, OwnedBy: ownedBy, ContextWindowTokens: modelContextWindow(item),
-		})
+		}
+		if kind == KindVLLM || kind == KindSGLang {
+			if value, ok := positiveBoundedInteger(item["max_model_len"], (1<<31)-1); ok {
+				model.RuntimeContextWindow = value
+			}
+		}
+		models = append(models, model)
 	}
 	return Discovery{Complete: true, Models: models}, nil
 }

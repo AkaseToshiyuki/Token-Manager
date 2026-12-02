@@ -1,10 +1,10 @@
 # TokenManager
 
-当前发行版：**0.0.5**。使用 `tokenmanager --version` 检查已安装版本；发行变更见 [CHANGELOG.md](CHANGELOG.md)。
+本工作树版本：**0.1.1 候选**，尚未正式发布或部署。使用 `tokenmanager --version` 检查已安装版本；变更见 [CHANGELOG.md](CHANGELOG.md)。见[七客户端、五后端的验收矩阵与部署门禁](docs/MAINSTREAM_INTEROP.md)及 [DSH 窗口更新步骤](docs/DSH_CONTEXT_WINDOW.md)。
 
 TokenManager 是一个面向 llama.cpp、vLLM、SGLang 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
 
-> 当前状态：工程可构建和本地安装运行，已提供安全的首次 Owner、多个加密后端、provider/模型发现、证据化能力元数据、主动健康监测与熔断、逻辑路由池管理、可按需查看的 API Key、OpenAI/Claude 文本 JSON/SSE、0–10 严格优先队列、API Key 并发/RPM/TPM/日月 Token 限额、预测完成时间负载选择与实时压力快照 Web、可信 usage/性能统计 Web、版本化定价与 Key 绑定 Web、实时账本、幂等内部账单/CSV，以及可持久恢复的后端 incident、加密 SMTP 配置、异步重试邮件与告警 Web。工具/多模态、能力手工覆盖、上游引擎指标、队列公平扩展和预计算聚合仍是规划。
+> 当前状态：工程可构建和本地安装运行，已提供安全的首次 Owner、多个加密后端、provider/模型发现、证据化能力元数据、主动健康监测与熔断、逻辑路由池管理、可按需查看的 API Key、OpenAI/Claude 文本与客户端函数调用 JSON/SSE、0–10 严格优先队列、API Key 并发/RPM/TPM/日月 Token 限额、预测完成时间负载选择与实时压力快照 Web、可信 usage/性能统计 Web、版本化定价与 Key 绑定 Web、实时账本、幂等内部账单/CSV，以及可持久恢复的后端 incident、加密 SMTP 配置、异步重试邮件与告警 Web。服务端工具/多模态、能力手工覆盖、上游引擎指标、队列公平扩展和预计算聚合仍是规划。
 
 ## V1 目标
 
@@ -22,10 +22,10 @@ TokenManager 是一个面向 llama.cpp、vLLM、SGLang 和通用 OpenAI-compatib
 | 用途 | 默认监听 | 说明 |
 |---|---|---|
 | Web 管理面板与管理 API | 127.0.0.1:9090 | 安装时可修改；远程暴露时要求 TLS 或受信反向代理 |
-| OpenAI-compatible API | 0.0.0.0:9091 | 可修改、禁用或与其他协议共用监听器 |
-| Claude-compatible API | 0.0.0.0:9092 | 可修改、禁用或与其他协议共用监听器 |
+| OpenAI-compatible API | 127.0.0.1:9091 | 新安装仅监听回环；已有显式监听地址不变 |
+| Claude-compatible API | 127.0.0.1:9092 | 远程客户端优先使用部署者配置的 TLS 入口 |
 
-管理监听器和管理员鉴权已实现；OpenAI listener 的 `GET /v1/models` 与文本子集 `POST /v1/chat/completions` 已可用并要求 API Key Bearer 鉴权。Claude listener 的纯文本 `POST /v1/messages` JSON/SSE 已可用，要求 `x-api-key`、`claude` scope 与 `anthropic-version: 2023-06-01`。两个协议复用实时模型 ACL、路由世代复核、健康目标解析、物理/逻辑模型名重写、API Key 并发/RPM/TPM/UTC 日月 Token 限额、硬并发容量租约、priority 0–10（数字越小优先级越高、同级 FIFO）的有界等待队列，以及 LogicalRequest/BackendAttempt/UsageRecord 实时计量与账本结算；工具、多模态、等待老化和同级 per-Key DRR 仍明确标为规划。
+管理监听器和管理员鉴权已实现；OpenAI listener 的 `GET /v1/models` 与`POST /v1/chat/completions` 已可用并要求 API Key Bearer 鉴权。Claude listener 的 `POST /v1/messages` JSON/SSE 已可用，要求 `x-api-key`、`claude` scope 与 `anthropic-version: 2023-06-01`。两个协议复用实时模型 ACL、路由世代复核、健康目标解析、物理/逻辑模型名重写、API Key 并发/RPM/TPM/UTC 日月 Token 限额、硬并发容量租约、priority 0–10（数字越小优先级越高、同级 FIFO）的有界等待队列，以及 LogicalRequest/BackendAttempt/UsageRecord 实时计量与账本结算；两个接口均支持文本与客户端工具的流式多轮调用（见[范围与验证](docs/HARNESS_INTEROP.md)）。服务端工具、多模态、等待老化和同级 per-Key DRR 仍明确标为规划。
 
 ## 首次启动
 

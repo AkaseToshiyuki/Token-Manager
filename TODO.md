@@ -71,14 +71,14 @@
 - [~] queue、TTFT、TPS 和错误原始指标已持久化；聚合与管理视图规划
 - [ ] 1m/1h/1d 聚合与保留策略
 - [x] Owner 时间窗口/Key/LogicalModel/Backend 筛选统计 API 与 Web 仪表盘
-- [ ] CSV 导出
+- [x] 导出已完成加载且与当前筛选一致的用量聚合快照（不含请求明细或聊天正文）
 
 ## 阶段 6：Claude Messages
 
-- [x] POST /v1/messages 纯文本子集 JSON/SSE
+- [x] POST /v1/messages 文本与客户端工具子集 JSON/SSE
 - [x] x-api-key、anthropic-version 与统一 principal 门禁
-- [~] 纯文本请求/响应、stop reason 和 usage 映射已完成；结构化内容块与工具规划
-- [~] HTTP JSON/SSE contract tests 已完成；官方 Claude SDK smoke test 规划
+- [~] 文本块、tool_use/tool_result、stop reason 和 usage 映射已完成；多模态与服务端工具规划
+- [x] HTTP JSON/SSE 合约测试与可选 DSH 适配器/官方 Claude SDK 多轮 smoke test
 
 ## 阶段 7：计费与告警
 
@@ -93,7 +93,7 @@
 - [x] install.sh 端口/目录选择
 - [x] systemd 自动启动和手工 start/stop/status
 - [x] 专用用户、权限、主密钥和 setup token 生命周期
-- [ ] 备份、恢复和升级演练
+- [x] SQLite 与配套主密钥的离线备份、恢复及启动迁移演练（隔离合成库；在线备份与自动回滚仍为规划，见[演练说明](docs/RECOVERY_DRILL.md)）
 - [ ] llama.cpp/vLLM 兼容、负载、故障和安全验收
 - [x] V1 交付说明与需求覆盖/规划边界
 
