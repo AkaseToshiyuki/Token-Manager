@@ -115,6 +115,9 @@ type Model struct {
 	ID                  string
 	OwnedBy             string
 	ContextWindowTokens *int64
+	// RuntimeContextWindow is per sequence, verified by the selected adapter.
+	// Zero is unknown; ContextWindowTokens may instead be a training maximum.
+	RuntimeContextWindow int64
 }
 
 type Discovery struct {

@@ -1,0 +1,25 @@
+# DSH：发现本地逻辑模型的上下文窗口
+
+DSH 以自定义 OpenAI Chat Completions 提供方连接 TokenManager 时，Base URL 填推理端口并以 `/v1` 结尾。网关在已授权的 `GET /v1/models` 列表项中可返回 `"context_length":8192`；DSH 将它读为模型的 `contextWindow`。它代表单序列输入加输出的窗口，**不是**可额外生成的 Token 数，网关不据此生成 `max_tokens`。
+
+## 从哪里取值
+
+| 后端 | 接受的运行时证据 |
+|---|---|
+| vLLM | 每个模型在 `/v1/models` 中自己的正整数 `max_model_len`。[vLLM 实现](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/openai/models/serving.py) 从运行中的 ModelConfig 取值。 |
+| SGLang | 同一模型的 `max_model_len`。例如 [v0.4.9.post6 实现](https://github.com/sgl-project/sglang/blob/v0.4.9.post6/python/sglang/srt/entrypoints/http_server.py#L711-L724) 使用运行时 `model_config.context_len`。未自行公布的条目不能继承别的模型的窗口。 |
+| llama.cpp | 单模型列表配合有界 `GET /props`；`default_generation_settings.n_ctx` [已是每槽窗口](https://github.com/ggml-org/llama.cpp/blob/10bf611e533d81f739128304991c5e133c6aebd8/tools/server/server-context.cpp#L4574-L4589)，不能再除以槽数。若同时有 `model_alias`，它必须匹配该模型。多模型路由器的全局属性、缺失/无效属性均不推断。 |
+| 通用兼容服务、历史记录 | 没有可区分来源的单序列运行时证据。管理面的旧模型卡字段可能来自 `meta.n_ctx_train` 或通用 `context_length`；即使数值很大也不作为运行窗口。 |
+
+发布的是**发现时的配置**，不是对当前空闲显存、排队或任意并发的保证。对同一逻辑模型，只在所有当前可路由目标均有可靠值时发布最小值（例如 8,192 和 32,768 返回 8,192）。任一可路由目标未知即省略字段，不影响模型列表和路由；禁用或不可路由的目标不参与。客户端看不到物理名称、地址、数量或证据来源。路由池或后端限制变更后要重新发现和导入，已保存的客户端配置不会实时同步。
+
+## 已导入过的模型如何更新
+
+1. 升级网关后，在 TokenManager 后端页执行「立即探测」，或等下一次成功的完整模型发现。升级前的数据库值不会直接回填为运行时证据。
+2. 在 DSH 设置 → 模型，选择**自定义**提供方，获取模型列表。对新条目，选中并添加，再保存。使用内置提供方名称时，DSH 可能优先读取其自带目录而不访问自定义端点。
+3. 对已存在的同 ID 条目，DSH 0.2.1-rc.5 的获取/添加操作保留原配置，并不会覆盖旧窗口。可直接编辑已有条目的「上下文窗口」，填入网关公布的精确整数并保存；或先记下自定义选项、从草稿删除该条目，再获取、重新选中并保存。未报告窗口时请核对所有后端实际配置，不要用训练上限填空。
+4. **小窗口还要检查 DSH 的压缩预算。** 该版 `dsh-compaction-basic` 默认 `headroomTokens=65536`。模型窗口减去请求输出预留和压缩余量必须大于零，保留预算也必须低于触发阈值。可在压缩插件的 `modelPolicies` 为该自定义 provider/逻辑模型单独设置余量，并在请求或模型选项设置合理的最大输出；不要把窗口本身当作输出上限。例如窗口 8,192、请求最多输出 1,024、该模型的 `headroomTokens=1024`、`thresholdRatio=0.8` 时，压力阈值为 6,144 Tokens。此数仅是示例，不更改 DSH 的配置或全局默认值。
+
+## 验证范围
+
+`TOKENMANAGER_DSH_MODULES` 指向 DSH 安装目录的 `node_modules` 后，运行 `go test ./internal/server -run '^TestInstalledDSHModelDiscovery$' -count=1 -v`。验收以本机 DSH 0.2.1-rc.5 和 Node 24 实测：回环上游 → 实际后端探测与 SQLite 逻辑模型路由 → 网关 HTTP 响应 → 实际插件的模型发现、采用后的 `resolveModel` → 实际压缩插件计算压力阈值。模拟计数 6,143 不触发、6,144 触发压力处理。测试不读取或修改用户的 DSH 配置，不生成模型摘要；不代表已经验证某台生产服务器或长对话的摘要质量。

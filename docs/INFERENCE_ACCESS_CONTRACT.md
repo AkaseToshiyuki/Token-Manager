@@ -289,6 +289,7 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 - 要求 active、未过期且具有 `openai` scope 的 API Key。
 - 只返回 grant 中 active/enabled 且至少有一个当前可用 RouteTarget 的 LogicalModel。
 - 顶层 `object` 固定为 `list`；每项的 `id` 为 LogicalModel name、`object` 为 `model`、`created` 为 LogicalModel 创建时间的 Unix 秒、`owned_by` 固定为 `tokenmanager`。不暴露逻辑模型内部 id、物理 model id、Backend 名称/地址或健康细节。
+- 可选扩展 `data[].context_length` 是每序列输入和生成合计的 Token 窗口，不是输出预算。只在同一快照中**所有当前可路由目标**均有已采集的运行时证据时返回其最小值；历史数据、证据缺失或无效时省略，不猜默认值。已授权模型仍可正常枚举。发现证据与 DSH 导入步骤见 [运行时上下文窗口](DSH_CONTEXT_WINDOW.md)。
 - 无 grant 或目标不可用返回 200 与空 `data`，防止越权模型枚举。
 - 排序按 LogicalModel name 的 byte 升序，响应 `Cache-Control: no-store`。
 

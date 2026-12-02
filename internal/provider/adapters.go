@@ -126,24 +126,37 @@ func validVLLMVersion(document []byte) bool {
 }
 
 func validLlamaProps(document []byte) bool {
+	return llamaSlotContext(document, "") > 0
+}
+
+func llamaSlotContext(document []byte, modelID string) int64 {
 	object, ok := decodeObject(document)
 	if !ok {
-		return false
+		return 0
 	}
 	totalSlots, ok := positiveBoundedInteger(object["total_slots"], 1_000_000)
 	if !ok || totalSlots < 1 {
-		return false
+		return 0
+	}
+	if alias, exists := object["model_alias"]; exists && modelID != "" {
+		var name string
+		if json.Unmarshal(alias, &name) != nil || name != modelID {
+			return 0
+		}
 	}
 	settings, ok := object["default_generation_settings"]
 	if !ok || firstNonSpace(settings) != '{' {
-		return false
+		return 0
 	}
 	var settingsObject map[string]json.RawMessage
 	if json.Unmarshal(settings, &settingsObject) != nil || settingsObject == nil {
-		return false
+		return 0
 	}
 	nCtx, ok := positiveBoundedInteger(settingsObject["n_ctx"], (1<<31)-1)
-	return ok && nCtx > 0
+	if !ok {
+		return 0
+	}
+	return nCtx // Already slot_n_ctx in llama.cpp; do not divide by total_slots.
 }
 
 func positiveBoundedInteger(document json.RawMessage, maximum int64) (int64, bool) {
@@ -212,18 +225,29 @@ func (genericOpenAIAdapter) CheckHealth(ctx context.Context, client ProbeClient)
 }
 
 func (adapter vllmAdapter) DiscoverModels(ctx context.Context, client ProbeClient) (Discovery, error) {
-	return discoverModels(ctx, client)
+	return discoverModels(ctx, client, adapter.Kind())
 }
 
 func (adapter llamaCPPAdapter) DiscoverModels(ctx context.Context, client ProbeClient) (Discovery, error) {
-	return discoverModels(ctx, client)
+	list, err := discoverModels(ctx, client, adapter.Kind())
+	if err != nil || len(list.Models) != 1 {
+		return list, err // A router's global properties cannot describe multiple models.
+	}
+	props, err := probe(ctx, client, propsPath, MaxFingerprintBodyBytes)
+	if contextErr := probeContextError(ctx); contextErr != nil {
+		return Discovery{}, contextErr
+	}
+	if err == nil && props.StatusCode == 200 {
+		list.Models[0].RuntimeContextWindow = llamaSlotContext(props.Body, list.Models[0].ID)
+	}
+	return list, nil // Optional properties must not hide an otherwise available model.
 }
 
 func (adapter genericOpenAIAdapter) DiscoverModels(ctx context.Context, client ProbeClient) (Discovery, error) {
-	return discoverModels(ctx, client)
+	return discoverModels(ctx, client, adapter.Kind())
 }
 
-func discoverModels(ctx context.Context, client ProbeClient) (Discovery, error) {
+func discoverModels(ctx context.Context, client ProbeClient, kind Kind) (Discovery, error) {
 	response, err := probe(ctx, client, modelsPath, MaxModelsBodyBytes)
 	if err != nil {
 		return Discovery{}, err
@@ -236,7 +260,7 @@ func discoverModels(ctx context.Context, client ProbeClient) (Discovery, error) 
 	case response.StatusCode < 200 || response.StatusCode > 299:
 		return Discovery{}, newError(CodeUnexpectedStatus)
 	}
-	return parseModels(response.Body)
+	return parseModelListing(response.Body, kind)
 }
 
 func probe(ctx context.Context, client ProbeClient, path string, bodyLimit int64) (HTTPResponse, error) {

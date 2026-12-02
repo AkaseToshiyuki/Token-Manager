@@ -388,6 +388,7 @@ llama.cpp 的 503 loading、传输/TLS/timeout、5xx 和无效必需结构为 ha
 - `chat_completions` 与 `streaming`：仅对已识别为 llama.cpp 或 vLLM 的服务按 provider contract 标记为 `supported/medium`，通用 OpenAI-compatible 服务保持 `unknown`；
 - `tool_calling` 与 `vision`：没有受控模型级证据时必须保持 `unknown`，禁止根据模型名称猜测；
 - `context_window_tokens`：只接受 `/v1/models` 中 allowlist 的正整数 `max_model_len`、`context_length` 或 `meta.n_ctx_train`，范围为 1–2,147,483,647；不存在或格式无效时省略。
+- 上述旧字段是管理面的模型卡信息，不能证明运行时限额。独立的 `runtime_context_window` 仅存有来源的有效运行窗口（同一整数范围）：vLLM / SGLang 每个模型的 `max_model_len`，或单模型 llama.cpp 已有许可端点 `/props` 的 `default_generation_settings.n_ctx`（已是每槽值）。不保存配置原文，不为通用兼容后端推测运行时证据。
 
 每项能力保存 `state`、`source` 和 `confidence`。元数据不得复制未知上游字段、响应正文、URL 或凭据；同一份完整发现快照原子更新模型可用性和能力元数据。手工覆盖、合成推理探测以及基于 capability 的路由仍为规划。
 
