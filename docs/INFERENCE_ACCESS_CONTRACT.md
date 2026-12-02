@@ -323,6 +323,15 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 - 与 OpenAI 代理复用实时双重 Catalog 检查、API Key priority 队列、容量租约、精确 Backend revision 凭据借用、SSRF/DNS rebinding 防护以及 10 分钟总 deadline。
 - 错误使用 Claude `type: error` envelope；上游正文、header、物理模型、Backend 拓扑、Prompt 与响应正文不进入错误、普通日志或持久化。
 
+### 8.3 Harness 工具互操作（实现验收契约）
+
+本节扩展上面的首版子集；工具由客户端执行，网关不执行工具、访问工具 URL 或代存会话。每一轮携带完整消息历史并重新走同一个鉴权、配额、模型授权与调度入口。
+
+- OpenAI Chat：接受字符串和纯文本块、developer 消息、`store:false`、函数定义、选择策略和并行选项。assistant 的 `tool_calls` 与 tool 消息中的 `tool_call_id` 保持关联；SSE 原样保留调用索引、ID 和参数分片，只重写逻辑模型及按客户端偏好隐藏 usage。拒绝 `store:true`。
+- Claude Messages：把字符串/文本块、客户端工具定义、`tool_use` 与紧随其后的 `tool_result` 翻译为同一 Chat 上游的原生字段；返回工具名、调用 ID 和对象参数。流式输出按 Messages 顺序发送块，用 `input_json_delta.partial_json` 输出参数，正常完结才发送 `message_stop`。上游并行分片必须按调用索引隔离，翻译时保证下游块依次关闭。
+- 请求仍受 1 MiB、深度和重复键检查限制。多模态、服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
+- 参考：[OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)、[Claude 工具定义](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)、[Claude 流事件](https://platform.claude.com/docs/en/build-with-claude/streaming)。
+
 ## 9. 错误与安全响应
 
 管理 API 使用稳定 envelope：
