@@ -1,6 +1,7 @@
 import {
   Activity,
   Clock3,
+  Download,
   Gauge,
   KeyRound,
   RefreshCw,
@@ -10,7 +11,7 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   type APIKeyResource,
   type BackendResource,
@@ -27,6 +28,7 @@ import {
   listBackends,
   listLogicalModels,
 } from './adminApi';
+import { downloadUsageCSV } from './usageCsv';
 
 const windows = {
   hour: { label: '1 小时', duration: 60 * 60_000, bucket: 'minute' as UsageBucket },
@@ -72,9 +74,11 @@ function coverage(metrics: UsageMetrics): string {
 function mergeFilterOptions(
   resources: Array<{ id: string; name: string }>,
   observed: UsageDimension[] | undefined,
+  selected: string,
 ): Array<{ id: string; name: string }> {
   const options = new Map(resources.map((item) => [item.id, { id: item.id, name: item.name }]));
   for (const item of observed ?? []) options.set(item.id, { id: item.id, name: item.name });
+  if (selected && !options.has(selected)) options.set(selected, { id: selected, name: selected });
   return [...options.values()].sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'));
 }
 
@@ -183,6 +187,31 @@ function UsageChart({ report }: { report: UsageReport }) {
           );
         })}
       </div>
+      <details className="usage-bucket-details">
+        <summary>查看时间桶数据</summary>
+        <div className="usage-table-wrap">
+          <table className="usage-table" aria-label="各时间桶精确用量">
+            <thead>
+              <tr>
+                <th scope="col">桶起点（本地时间）</th>
+                <th scope="col">输入 Token</th>
+                <th scope="col">输出 Token</th>
+                <th scope="col">请求</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.series.map((item) => (
+                <tr key={item.start_at}>
+                  <th scope="row">{new Date(item.start_at).toLocaleString('zh-CN')}</th>
+                  <td>{item.input_tokens}</td>
+                  <td>{item.output_tokens}</td>
+                  <td>{item.requests}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </section>
   );
 }
@@ -212,7 +241,7 @@ function DimensionTable({
         <p className="usage-dimension__empty">当前窗口没有匹配记录。</p>
       ) : (
         <div className="usage-table-wrap">
-          <table className="usage-table">
+          <table className="usage-table" aria-label={title}>
             <thead>
               <tr>
                 <th>名称</th>
@@ -272,6 +301,7 @@ function RuntimePressurePanel({
             <Gauge size={16} />
             实时路由压力
           </h2>
+          <small>全局状态，不受用量筛选影响</small>
         </div>
         <div className="runtime-pressure__queue">
           <strong>{pressure.queue.waiting}</strong>
@@ -352,81 +382,113 @@ export default function UsagePage() {
   const [apiKeys, setAPIKeys] = useState<APIKeyResource[]>([]);
   const [models, setModels] = useState<LogicalModelResource[]>([]);
   const [backends, setBackends] = useState<BackendResource[]>([]);
-  const [report, setReport] = useState<UsageReport | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const selection = useMemo(
+    () => ({ windowID, apiKeyID, logicalModelID, backendID, refresh }),
+    [windowID, apiKeyID, logicalModelID, backendID, refresh],
+  );
+  const [snapshot, setSnapshot] = useState<{
+    selection: typeof selection;
+    report?: UsageReport;
+    error?: string;
+  } | null>(null);
+  const [catalogErrors, setCatalogErrors] = useState<string[]>([]);
   const [pressure, setPressure] = useState<RuntimePressure | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const loadSequence = useRef(0);
+  const [pressureError, setPressureError] = useState('');
+  const [exportError, setExportError] = useState<{
+    selection: typeof selection;
+    message: string;
+  } | null>(null);
+  const current = snapshot?.selection === selection ? snapshot : null;
+  const report = current?.report;
+  const loading = !current;
+  const hasRecords =
+    report && (report.summary.requests > 0 || report.by_backend.some((item) => item.requests > 0));
 
   useEffect(() => {
     let current = true;
-    void Promise.all([listAPIKeys(), listLogicalModels(), listBackends()])
-      .then(([keys, logicalModels, backendItems]) => {
-        if (!current) return;
-        setAPIKeys(keys);
-        setModels(logicalModels);
-        setBackends(backendItems);
-      })
-      .catch((cause) => {
-        if (current) setError(adminErrorMessage(cause));
-      });
+    setCatalogErrors([]);
+    const catalog = <T,>(name: string, request: Promise<T>, save: (value: T) => void) => {
+      void request
+        .then((value) => {
+          if (current) save(value);
+        })
+        .catch(() => {
+          if (current) setCatalogErrors((previous) => [...previous, name]);
+        });
+    };
+    catalog('API Key', listAPIKeys(), setAPIKeys);
+    catalog('逻辑模型', listLogicalModels(), setModels);
+    catalog('后端', listBackends(), setBackends);
     return () => {
       current = false;
     };
-  }, []);
-
-  const load = useCallback(async () => {
-    const sequence = loadSequence.current + 1;
-    loadSequence.current = sequence;
-    setLoading(true);
-    setError('');
-    const selected = windows[windowID];
-    const to = Date.now();
-    try {
-      const [next, nextPressure] = await Promise.all([
-        getUsageReport({
-          from: to - selected.duration,
-          to,
-          bucket: selected.bucket,
-          api_key_id: apiKeyID || undefined,
-          logical_model_id: logicalModelID || undefined,
-          backend_id: backendID || undefined,
-        }),
-        getRuntimePressure(),
-      ]);
-      if (loadSequence.current === sequence) {
-        setReport(next);
-        setPressure(nextPressure);
-      }
-    } catch (cause) {
-      if (loadSequence.current === sequence) setError(adminErrorMessage(cause));
-    } finally {
-      if (loadSequence.current === sequence) setLoading(false);
-    }
-  }, [apiKeyID, backendID, logicalModelID, windowID]);
+  }, [refresh]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let active = true;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 30000);
+    const selected = windows[selection.windowID];
+    const to = Date.now();
+    void getUsageReport(
+      {
+        from: to - selected.duration,
+        to,
+        bucket: selected.bucket,
+        api_key_id: selection.apiKeyID || undefined,
+        logical_model_id: selection.logicalModelID || undefined,
+        backend_id: selection.backendID || undefined,
+      },
+      undefined,
+      controller.signal,
+    )
+      .then((next) => {
+        if (active) setSnapshot({ selection, report: next });
+      })
+      .catch((cause) => {
+        if (active) setSnapshot({ selection, error: adminErrorMessage(cause) });
+      })
+      .finally(() => window.clearTimeout(timer));
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [selection]);
 
-  useEffect(
-    () => () => {
-      loadSequence.current += 1;
-    },
-    [],
-  );
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 15000);
+    setPressure(null);
+    setPressureError('');
+    void getRuntimePressure(undefined, controller.signal)
+      .then((next) => {
+        if (active) setPressure(next);
+      })
+      .catch((cause) => {
+        if (active) setPressureError(adminErrorMessage(cause));
+      })
+      .finally(() => window.clearTimeout(timer));
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [refresh]);
 
   const keyOptions = useMemo(
-    () => mergeFilterOptions(apiKeys, report?.by_api_key),
-    [apiKeys, report?.by_api_key],
+    () => mergeFilterOptions(apiKeys, report?.by_api_key, apiKeyID),
+    [apiKeys, report?.by_api_key, apiKeyID],
   );
   const modelOptions = useMemo(
-    () => mergeFilterOptions(models, report?.by_logical_model),
-    [models, report?.by_logical_model],
+    () => mergeFilterOptions(models, report?.by_logical_model, logicalModelID),
+    [models, report?.by_logical_model, logicalModelID],
   );
   const backendOptions = useMemo(
-    () => mergeFilterOptions(backends, report?.by_backend),
-    [backends, report?.by_backend],
+    () => mergeFilterOptions(backends, report?.by_backend, backendID),
+    [backends, report?.by_backend, backendID],
   );
 
   return (
@@ -434,26 +496,53 @@ export default function UsagePage() {
       <section className="usage-heading">
         <div>
           <h2>用量分析</h2>
+          <p>CSV 包含当前筛选的汇总、时间桶与维度统计，不含实时压力或逐请求明细。</p>
         </div>
-        <button
-          className="button button--secondary"
-          type="button"
-          onClick={() => void load()}
-          disabled={loading}
-        >
-          <RefreshCw size={16} className={loading ? 'spin' : undefined} />
-          刷新
-        </button>
+        <div className="usage-actions">
+          <button
+            type="button"
+            className="button button--secondary"
+            disabled={!hasRecords}
+            onClick={() => {
+              if (!report || !hasRecords) return;
+              try {
+                downloadUsageCSV(report);
+                setExportError(null);
+              } catch (cause) {
+                setExportError({
+                  selection,
+                  message:
+                    cause instanceof RangeError
+                      ? cause.message
+                      : '无法生成用量 CSV，请检查浏览器的下载设置并重试。',
+                });
+              }
+            }}
+          >
+            <Download size={16} aria-hidden="true" />
+            导出用量 CSV
+          </button>
+          <button
+            className="button button--secondary"
+            type="button"
+            onClick={() => setRefresh((value) => value + 1)}
+            disabled={loading}
+          >
+            <RefreshCw size={16} className={loading ? 'spin' : undefined} />
+            刷新
+          </button>
+        </div>
       </section>
 
       <section className="panel usage-controls" aria-label="用量筛选">
-        <div className="usage-window-tabs">
+        <div className="usage-window-tabs" role="group" aria-label="时间窗口">
           {(Object.entries(windows) as Array<[WindowID, (typeof windows)[WindowID]]>).map(
             ([id, option]) => (
               <button
                 key={id}
                 type="button"
                 className={windowID === id ? 'is-active' : ''}
+                aria-pressed={windowID === id}
                 onClick={() => setWindowID(id)}
               >
                 {option.label}
@@ -510,22 +599,44 @@ export default function UsagePage() {
         </div>
       </section>
 
-      {error && (
+      {catalogErrors.length > 0 && (
         <div className="form-alert usage-alert" role="alert">
-          <Activity size={18} />
-          <span>{error}</span>
+          {catalogErrors.join('、')}筛选目录加载失败，可使用已有选项或刷新重试。
         </div>
       )}
-      {loading && !report ? (
+      {pressure ? (
+        <RuntimePressurePanel pressure={pressure} backends={backends} models={models} />
+      ) : pressureError ? (
+        <div className="form-alert usage-alert" role="alert">
+          实时路由压力不可用：{pressureError}
+        </div>
+      ) : (
+        <p className="usage-dimension__empty" role="status">
+          正在读取全局实时路由压力…
+        </p>
+      )}
+      {current?.error && (
+        <div className="form-alert usage-alert" role="alert">
+          <Activity size={18} />
+          <span>用量查询失败：{current.error} 可点击刷新重试。</span>
+        </div>
+      )}
+      {exportError && exportError.selection === selection && (
+        <div className="form-alert usage-alert" role="alert">
+          {exportError.message}
+        </div>
+      )}
+      {loading ? (
         <div className="backend-loading usage-loading" role="status">
           <RefreshCw size={20} className="spin" />
           <span>正在聚合用量记录…</span>
         </div>
+      ) : report && !hasRecords ? (
+        <section className="panel usage-controls" role="status">
+          当前窗口和筛选没有匹配的用量记录。可扩大时间窗口或调整筛选条件。
+        </section>
       ) : report ? (
         <>
-          {pressure && (
-            <RuntimePressurePanel pressure={pressure} backends={backends} models={models} />
-          )}
           <UsageSummary metrics={report.summary} />
           <section className="usage-secondary" aria-label="计量质量与延迟">
             <span>
