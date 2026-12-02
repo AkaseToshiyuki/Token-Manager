@@ -551,6 +551,8 @@ function RotationDialog({
 export default function APIKeysPage() {
   const [items, setItems] = useState<APIKeyResource[]>([]);
   const [logicalModels, setLogicalModels] = useState<LogicalModelResource[]>([]);
+  const [keysReady, setKeysReady] = useState(false);
+  const [modelsReady, setModelsReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -581,16 +583,21 @@ export default function APIKeysPage() {
     const attempt = ++loadAttempt.current;
     setLoading(true);
     setError('');
-    try {
-      const [keys, models] = await Promise.all([listAPIKeys(), listLogicalModels()]);
-      if (!active.current || attempt !== loadAttempt.current) return;
-      setItems(keys);
-      setLogicalModels(models);
-    } catch (cause) {
-      if (active.current && attempt === loadAttempt.current) setError(adminErrorMessage(cause));
-    } finally {
-      if (active.current && attempt === loadAttempt.current) setLoading(false);
-    }
+    const [keys, models] = await Promise.allSettled([listAPIKeys(), listLogicalModels()]);
+    if (!active.current || attempt !== loadAttempt.current) return;
+    setKeysReady(keys.status === 'fulfilled');
+    setModelsReady(models.status === 'fulfilled');
+    setItems(keys.status === 'fulfilled' ? keys.value : []);
+    setLogicalModels(models.status === 'fulfilled' ? models.value : []);
+    setError(
+      [
+        keys.status === 'rejected' && `API Key 列表：${adminErrorMessage(keys.reason)}`,
+        models.status === 'rejected' && `逻辑模型列表：${adminErrorMessage(models.reason)}`,
+      ]
+        .filter(Boolean)
+        .join('；'),
+    );
+    setLoading(false);
   }, []);
 
   useEffect(() => void load(), [load]);
@@ -703,7 +710,7 @@ export default function APIKeysPage() {
         <button
           className="button button--primary"
           type="button"
-          disabled={rotationPending}
+          disabled={loading || !keysReady || !modelsReady || rotationPending}
           onClick={() => {
             setEditing(null);
             setEditorOpen(true);
@@ -738,37 +745,39 @@ export default function APIKeysPage() {
         <article>
           <KeyRound size={18} />
           <span>
-            活动 Key<strong>{items.length}</strong>
+            活动 Key<strong>{keysReady ? items.length : '—'}</strong>
             <small>撤销后立即移出</small>
           </span>
         </article>
         <article>
           <ShieldCheck size={18} />
           <span>
-            高优先级<strong>{highPriority}</strong>
+            高优先级<strong>{keysReady ? highPriority : '—'}</strong>
             <small>优先级 0–3</small>
           </span>
         </article>
         <article>
           <RefreshCw size={18} />
           <span>
-            已配置协议<strong>{scopes}</strong>
+            已配置协议<strong>{keysReady ? scopes : '—'}</strong>
             <small>OpenAI / Claude</small>
           </span>
         </article>
       </section>
 
-      <APIKeyGroups
-        keys={items}
-        onChanged={async () => {
-          setEditorOpen(false);
-          setEditing(null);
-          setRotationTarget(null);
-          await load();
-        }}
-      />
+      {keysReady && (
+        <APIKeyGroups
+          keys={items}
+          onChanged={async () => {
+            setEditorOpen(false);
+            setEditing(null);
+            setRotationTarget(null);
+            await load();
+          }}
+        />
+      )}
 
-      {editorOpen && (
+      {editorOpen && keysReady && modelsReady && (
         <KeyEditor
           key={editing?.id ?? 'new'}
           editing={editing}
@@ -803,6 +812,8 @@ export default function APIKeysPage() {
             <RefreshCw size={20} className="spin" />
             <span>正在读取 API Keys…</span>
           </div>
+        ) : !keysReady ? (
+          <p>未能读取 API Key 列表，请刷新重试。</p>
         ) : items.length === 0 ? (
           <div className="backend-empty">
             <span>
@@ -867,7 +878,7 @@ export default function APIKeysPage() {
                       setEditing(resource);
                       setEditorOpen(true);
                     }}
-                    disabled={busyID !== '' || rotationPending}
+                    disabled={!modelsReady || busyID !== '' || rotationPending}
                     aria-label={`编辑 ${resource.name}`}
                   >
                     <Pencil size={16} />

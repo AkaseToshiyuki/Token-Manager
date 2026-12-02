@@ -836,7 +836,8 @@ function parseAPIKey(body: unknown): APIKeyResource {
       BigInt(value) > BigInt(Number.MAX_SAFE_INTEGER) &&
       BigInt(value) <= 9_223_372_036_854_775_807n);
   const scopes = body.scopes;
-  const grants = body.model_grants;
+  // Older servers encoded an empty grant set as null. Never infer access.
+  const grants = body.model_grants === null ? [] : body.model_grants;
   if (
     typeof body.id !== 'string' ||
     typeof body.name !== 'string' ||
@@ -862,7 +863,7 @@ function parseAPIKey(body: unknown): APIKeyResource {
   ) {
     return invalidAPIKeyResponse();
   }
-  return body as unknown as APIKeyResource;
+  return { ...body, model_grants: grants } as unknown as APIKeyResource;
 }
 
 function parseIssuedAPIKey(body: unknown): IssuedAPIKey {

@@ -68,6 +68,58 @@ function requestURL(input: RequestInfo | URL): string {
 }
 
 describe('API Key management page', () => {
+  it('loads an older null-grant key and edits it without implicitly granting a model', async () => {
+    let saved: unknown;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestURL(input);
+      if (url.endsWith('/api-keys')) return response({ items: [resource({ model_grants: null })] });
+      if (url.endsWith('/logical-models')) return response({ items: [logicalModel()] });
+      if (url.endsWith('/key-1') && init?.method === 'PATCH') {
+        saved = JSON.parse(String(init.body)).model_grants;
+        return response(resource({ revision: 2, model_grants: saved }));
+      }
+      return response({ items: [] });
+    });
+    const user = userEvent.setup();
+    render(<APIKeysPage />);
+    await user.click(await screen.findByRole('button', { name: '编辑 Team Agent' }));
+    const model = screen.getByRole('checkbox', { name: /chat\/default/ }) as HTMLInputElement;
+    expect(model.checked).toBe(false);
+    await user.click(model);
+    await user.click(screen.getByRole('button', { name: '保存策略' }));
+    await waitFor(() => expect(saved).toEqual(['logical-1']));
+    expect(await screen.findByText('r2')).toBeTruthy();
+  });
+
+  it('does not hide a loaded key or enable grant editing when the model list fails', async () => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = requestURL(input);
+      if (url.endsWith('/logical-models')) return response({ items: null });
+      return response({ items: url.endsWith('/api-keys') ? [resource()] : [] });
+    });
+    render(<APIKeysPage />);
+    const edit = await screen.findByRole('button', { name: '编辑 Team Agent' });
+    expect((edit as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/逻辑模型列表：/)).toBeTruthy();
+    expect(screen.queryByText('尚未创建 API Key')).toBeNull();
+  });
+
+  it.each([{ grants: undefined }, { grants: 'invalid' }, { grants: [42] }])(
+    'rejects malformed grants without showing an empty list',
+    async ({ grants }) => {
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL) =>
+        response({
+          items: requestURL(input).endsWith('/api-keys')
+            ? [resource({ model_grants: grants })]
+            : [],
+        }),
+      );
+      render(<APIKeysPage />);
+      expect(await screen.findByText(/未能读取 API Key 列表/)).toBeTruthy();
+      expect(screen.queryByText('尚未创建 API Key')).toBeNull();
+    },
+  );
+
   beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();

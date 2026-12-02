@@ -119,6 +119,7 @@ API Key 资源包含：
 - `priority`：整数 0–10，0 最高；客户端请求不能覆盖。
 - `scopes`：闭合集合 `openai`、`claude`；至少一个。
 - `model_grants`：LogicalModel id 集合；空集合表示无模型权限，不表示全部权限。
+- 管理接口输出的 Key 资源始终以 JSON 数组返回 `model_grants`，零授权为 `[]`。管理页面读取旧版本的显式 `null` 时仅视作零授权；缺失或其他错误类型不得作为有效授权。模型目录的加载错误不应隐藏已成功取得的 Key。
 - 可空 `expires_at`（UTC Unix 毫秒）。到期条件为 `now >= expires_at`。
 - 可空基础限额：`max_concurrency`、`requests_per_minute`、`tokens_per_minute`、`daily_token_limit`、`monthly_token_limit`；非空值必须为正整数。
 - `status`：`active` 或 `revoked`；revoke 是终态。

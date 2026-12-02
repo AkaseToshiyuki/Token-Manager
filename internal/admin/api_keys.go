@@ -417,7 +417,7 @@ func apiKeyResponse(resource apikey.Resource) apiKeyResourceResponse {
 		ID: resource.ID, Name: resource.Name, Prefix: resource.Prefix,
 		Priority: resource.Priority, Status: resource.Status,
 		Scopes:      append([]apikey.Scope(nil), resource.Scopes...),
-		ModelGrants: append([]string(nil), resource.ModelGrants...),
+		ModelGrants: append([]string{}, resource.ModelGrants...),
 		ExpiresAt:   managementInteger(resource.ExpiresAt),
 		Limits: apiKeyLimitsResponse{
 			MaxConcurrency:    managementInteger(resource.Limits.MaxConcurrency),

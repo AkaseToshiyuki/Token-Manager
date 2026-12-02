@@ -32,6 +32,32 @@ type issuedAPIKeyResponse struct {
 	APIKey   string                 `json:"api_key"`
 }
 
+func TestEmptyModelGrantsAreArraysOnCreateAndList(t *testing.T) {
+	f := newAPIKeyHTTPFixture(t)
+	defer f.store.Close()
+	const path = "/api/admin/v1/api-keys"
+	headers := map[string]string{"Content-Type": "application/json", CSRFHeaderName: f.csrf.Value}
+	created := serve(t, f.handler, http.MethodPost, path,
+		`{"name":"no-grants","priority":5,"scopes":["openai"],"model_grants":[],"limits":{}}`,
+		headers, f.session, f.csrf)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status: %d", created.Code)
+	}
+	type wireKey struct {
+		Grants json.RawMessage `json:"model_grants"`
+	}
+	var issued struct{ Resource wireKey }
+	if err := json.Unmarshal(created.Body.Bytes(), &issued); err != nil || string(issued.Resource.Grants) != "[]" {
+		t.Fatal("issued resource must encode zero model grants as []")
+	}
+	listed := serve(t, f.handler, http.MethodGet, path, "", nil, f.session)
+	var list struct{ Items []wireKey }
+	if listed.Code != http.StatusOK || json.Unmarshal(listed.Body.Bytes(), &list) != nil ||
+		len(list.Items) != 1 || string(list.Items[0].Grants) != "[]" {
+		t.Fatal("listed resource must encode zero model grants as []")
+	}
+}
+
 func TestAPIKeyManagementAPIAllowsExplicitOwnerReveal(t *testing.T) {
 	fixture := newAPIKeyHTTPFixture(t)
 	defer fixture.store.Close()
