@@ -25,6 +25,7 @@ func TestRuntimeWindowRequiresServingEvidence(t *testing.T) {
 		{"llama ambiguous alias", KindLlamaCPP, llamaCard, `{"total_slots":2,"model_alias":"other","default_generation_settings":{"n_ctx":4096}}`, 0},
 		{"llama duplicate field", KindLlamaCPP, llamaCard, `{"total_slots":2,"default_generation_settings":{"n_ctx":4096,"n_ctx":32768}}`, 0},
 		{"llama router", KindLlamaCPP, `{"data":[{"id":"model"},{"id":"other"}]}`, props, 0},
+		{"llama router with one listed model never uses global settings", KindLlamaCPP, llamaCard, `{"role":"router","total_slots":2,"model_alias":"model","default_generation_settings":{"n_ctx":32768}}`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := fakeWith(modelsPath, 200, []byte(tc.card))
@@ -42,5 +43,25 @@ func TestRuntimeWindowRequiresServingEvidence(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLlamaRouterFingerprintIsNotSlotEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		props string
+		want  bool
+	}{
+		{`{"role":"router","max_instances":4,"models_autoload":false,"default_generation_settings":{"n_ctx":0}}`, true},
+		{`{"role":"router","max_instances":0,"models_autoload":true,"default_generation_settings":{"n_ctx":0}}`, true},
+		{`{"role":"router"}`, false},
+		{`{"role":"router","max_instances":null,"models_autoload":true,"default_generation_settings":{"n_ctx":0}}`, false},
+		{`{"role":"router","max_instances":4,"models_autoload":"false","default_generation_settings":{"n_ctx":0}}`, false},
+		{`{"role":"router","max_instances":4,"models_autoload":false,"default_generation_settings":{}}`, false},
+		{`{"role":"router","max_instances":4,"models_autoload":false,"default_generation_settings":{"n_ctx":32768}}`, false},
+	} {
+		obs, err := NewLlamaCPPAdapter().Fingerprint(context.Background(), fakeWith(propsPath, 200, []byte(tc.props)))
+		if err != nil || obs.Matched != tc.want || llamaSlotContext([]byte(tc.props), "model") != 0 {
+			t.Fatalf("router evidence = %+v, error %v, want match %v and no slot capacity", obs, err, tc.want)
+		}
 	}
 }

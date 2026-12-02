@@ -126,14 +126,34 @@ func validVLLMVersion(document []byte) bool {
 }
 
 func validLlamaProps(document []byte) bool {
-	return llamaSlotContext(document, "") > 0
+	object, ok := decodeObject(document)
+	if !ok {
+		return false
+	}
+	if string(object["role"]) == `"router"` {
+		// Router /props contains dummy generation settings, not an active slot.
+		// Match the native router contract without storing its model paths or UI config.
+		var settings map[string]json.RawMessage
+		var maxInstances *int64 // zero means unlimited; null is not a number
+		autoload := string(object["models_autoload"])
+		return json.Unmarshal(object["max_instances"], &maxInstances) == nil &&
+			maxInstances != nil && *maxInstances >= 0 && *maxInstances <= (1<<31)-1 &&
+			(autoload == "true" || autoload == "false") &&
+			json.Unmarshal(object["default_generation_settings"], &settings) == nil &&
+			string(settings["n_ctx"]) == "0"
+	}
+	return llamaModelSlotContext(object, "") > 0
 }
 
 func llamaSlotContext(document []byte, modelID string) int64 {
 	object, ok := decodeObject(document)
-	if !ok {
+	if !ok || string(object["role"]) == `"router"` {
 		return 0
 	}
+	return llamaModelSlotContext(object, modelID)
+}
+
+func llamaModelSlotContext(object map[string]json.RawMessage, modelID string) int64 {
 	totalSlots, ok := positiveBoundedInteger(object["total_slots"], 1_000_000)
 	if !ok || totalSlots < 1 {
 		return 0

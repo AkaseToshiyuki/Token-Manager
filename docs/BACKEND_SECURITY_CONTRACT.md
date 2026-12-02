@@ -361,7 +361,7 @@ ProbeClient 固定 origin、认证、安全 dial、TLS、redirect、timeout 和 
 
 1. SGLang：`GET /model_info`（404/405 回退 `/get_model_info`）符合上述字段契约，记录 high confidence。
 2. vLLM：`GET /version` 返回已验证的 vLLM version JSON，记录 high confidence。
-3. llama.cpp：`GET /props` 返回 contract fixture 验证过的 llama.cpp 属性结构，记录 high confidence。
+3. llama.cpp：`GET /props` 返回 contract fixture 验证过的单模型 slot 属性，或 router 特有的 `role=router`、布尔 `models_autoload`、非负 `max_instances` 与零上下文模板形状，记录 high confidence。router 全局属性绝不产生模型运行窗证据；探测不调用加载接口。见[后端互操作验收](BACKEND_INTEROP.md)。
 4. generic：`GET /v1/models` 满足 7.4 节最小结构，记录 low confidence。
 5. 均不满足时返回 `provider_detection_inconclusive`，不凭模型名称猜测。
 
@@ -385,7 +385,7 @@ llama.cpp 的 503 loading、传输/TLS/timeout、5xx 和无效必需结构为 ha
 每次完整 `/v1/models` 发现都会为物理模型生成一份有界、allowlist 的 `metadata`，普通管理响应可以读取，推理响应不会暴露。当前自动识别范围为：
 
 - `openai_models`：完整解析 OpenAI-compatible 模型列表后标记为 `supported`；
-- `chat_completions` 与 `streaming`：仅对已识别为 llama.cpp 或 vLLM 的服务按 provider contract 标记为 `supported/medium`，通用 OpenAI-compatible 服务保持 `unknown`；
+- `chat_completions` 与 `streaming`：仅对已识别为 llama.cpp、vLLM 或 SGLang 的服务按 provider contract 标记为 `supported/medium`，通用 OpenAI-compatible（含以此模式接入的 Ollama、LM Studio）保持 `unknown`；
 - `tool_calling` 与 `vision`：没有受控模型级证据时必须保持 `unknown`，禁止根据模型名称猜测；
 - `context_window_tokens`：只接受 `/v1/models` 中 allowlist 的正整数 `max_model_len`、`context_length` 或 `meta.n_ctx_train`，范围为 1–2,147,483,647；不存在或格式无效时省略。
 - 上述旧字段是管理面的模型卡信息，不能证明运行时限额。独立的 `runtime_context_window` 仅存有来源的有效运行窗口（同一整数范围）：vLLM / SGLang 每个模型的 `max_model_len`，或单模型 llama.cpp 已有许可端点 `/props` 的 `default_generation_settings.n_ctx`（已是每槽值）。不保存配置原文，不为通用兼容后端推测运行时证据。

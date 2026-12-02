@@ -298,7 +298,7 @@ function BackendForm({
               <option value="vllm">vLLM</option>
               <option value="sglang">SGLang</option>
               <option value="llama_cpp">llama.cpp</option>
-              <option value="generic_openai">通用 OpenAI-compatible</option>
+              <option value="generic_openai">通用 OpenAI-compatible（含 Ollama、LM Studio）</option>
             </select>
           </div>
         </div>
@@ -313,7 +313,10 @@ function BackendForm({
             placeholder="http://localhost:8000"
             required
           />
-          <small>填写本机或内网 HTTP(S) 地址，可带 /v1。</small>
+          <small>
+            填写网关可达的 HTTP(S) 地址，可带 /v1。Ollama 和 LM Studio 选通用模式； 常见端口分别为
+            11434 和 1234，不要填写 /api/chat 或 /chat/completions。
+          </small>
         </div>
         <div className="form-row">
           <div className="form-field">
@@ -634,7 +637,9 @@ export default function BackendsPage() {
               <Server size={25} />
             </span>
             <h3>尚未登记推理后端</h3>
-            <p>添加 llama.cpp、vLLM、SGLang 或 OpenAI-compatible 服务地址。</p>
+            <p>
+              添加 llama.cpp、vLLM、SGLang，或通过 OpenAI 兼容模式接入 Ollama、LM Studio 等服务。
+            </p>
             <button
               className="button button--primary"
               type="button"
