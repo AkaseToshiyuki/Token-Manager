@@ -16,10 +16,18 @@
 
 ## 迁移后的局域网管理入口
 
-访问 **https://192.168.50.54/**，使用原管理员账号，无需 SSH 隧道。新设备应先通过可信渠道取得并信任专用 CA 公共证书。服务器上公共证书为 `/etc/haproxy/tokenmanager-lan/admin-lan-ca.crt`，SHA-256 指纹为 `BA:EF:B7:84:90:9D:FA:6D:80:07:BE:A0:4D:02:FE:E3:6A:4F:55:5E:11:1D:1A:56:5F:A9:DF:A7:7F:4D:35:ED`。不要分发服务器的 PEM 私钥文件。服务端证书有效期至 2027-12-02 13:43:48（北京时间）；专用 CA 签名私钥签发后已移除，到期前需换发并分发新的信任证书，或改用已有组织 CA。
+S331 上的管理页面使用 **https://192.168.50.54:9394/**。TokenManager 不占用 80/443，不接受裸 IP 入口，也不为其他服务提供跳转。应用保持回环监听，证书、局域网来源白名单和推理接口保持不变。此端口是 S331 的部署配置，不更改其他主机的安装默认值。
 
-HAProxy 仅在指定 IPv4 的 80/443 监听，按 TCP 对端接受整个 `192.168.50.0/24`，不设例外；NAT 后按转换后的源地址判断，设备准入由上游负责。代理不信任客户端提供的转发头，唯一上游为回环管理监听器。参见[代理配置](../configs/deploy/s331-admin.haproxy.cfg)和 [Secure Cookie 服务覆盖](../configs/deploy/s331-admin-cookie.conf)。推理监听器及其鉴权未更改。
+新设备应先通过可信渠道取得并信任专用 CA 公共证书。服务器上公共证书为 `/etc/haproxy/tokenmanager-lan/admin-lan-ca.crt`，SHA-256 指纹为 `BA:EF:B7:84:90:9D:FA:6D:80:07:BE:A0:4D:02:FE:E3:6A:4F:55:5E:11:1D:1A:56:5F:A9:DF:A7:7F:4D:35:ED`。不要分发服务器的 PEM 私钥文件。服务端证书有效期至 2027-12-02 13:43:48（北京时间）；专用 CA 签名私钥签发后已移除，到期前需换发并分发新的信任证书，或改用已有组织 CA。
 
-实测：使用专用 CA 校验 IP 的 HTTPS 请求取得管理首页，健康及就绪端点返回 200；未登录会话接口返回 401。HTTP GET 跳转 HTTPS，明文 POST 返回 403。HTTPS 同源登录探针进入 JSON 校验，HTTP Origin 被拒绝（403）；未使用真实管理员密码。使用不在白名单内的 TCP 来源（回环地址）连接两个 LAN 端口时均被重置，伪造 X-Forwarded-For 不能放行。两个推理接口仍拒绝无 Key 请求（401）。HAProxy 与 TokenManager 均为 active/enabled。
+HAProxy 仅在指定 IPv4 的 9394 监听 HTTPS，要求 Host 为 `192.168.50.54:9394`。按 TCP 对端接受整个 `192.168.50.0/24`，不设例外；NAT 后按转换后的源地址判断，设备准入由上游负责。代理不信任客户端提供的转发头，唯一上游为回环管理监听器。参见[代理配置](../configs/deploy/s331-admin.haproxy.cfg)和 [Secure Cookie 服务覆盖](../configs/deploy/s331-admin-cookie.conf)。独立端口可避免监听冲突，但浏览器 Cookie 不按端口隔离，应避免将不受信任的 HTTPS 服务放在同一个 IP 主机名下。
+
+实测：专用 CA 校验通过，管理首页正常，就绪接口 200，未登录会话接口 401；80/443 无监听，客户端不能经裸 IP 连接或跳转。9394 上的不带端口 Host 返回 403；同源登录探针进入 JSON 校验，旧 443 Origin 返回 403。网段外来源的连接被拒绝，伪造转发头不能放行。两个推理接口仍拒绝无 Key 请求（401）。HAProxy 与 TokenManager 均为 active/enabled。
+
+原 Owner 已更名为 `xulab`，保留 ID、权限和密码，并在同一事务中撤销 3 条尚未撤销的会话、记录维护审计。未设置不符合至少 12 个字符要求的密码，也未用真实凭据做登录测试。如需改密，在服务器本机交互运行：
+
+```bash
+sudo -u tokenmanager /opt/tokenmanager/bin/tokenmanager admin reset-owner-password --config /opt/tokenmanager/config/tokenmanager.yaml --username xulab
+```
 
 仅回退此入口：`sudo systemctl disable --now haproxy.service` 关闭本次专用代理；若要恢复旧的 HTTP 隧道登录，停用本次的 `/etc/systemd/system/tokenmanager.service.d/90-lan-admin.conf` 覆盖，再执行 `sudo systemctl daemon-reload && sudo systemctl restart tokenmanager.service`。不需要更改数据库。
