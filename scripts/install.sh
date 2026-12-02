@@ -21,8 +21,8 @@ usage() {
 选项:
   --install-dir PATH    安装目录（默认 /opt/tokenmanager）
   --admin-port PORT     Web 管理端口（默认 9090，仅监听 127.0.0.1）
-  --openai-port PORT    OpenAI 兼容端口（默认 9091）
-  --claude-port PORT    Claude 兼容端口（默认 9092）
+  --openai-port PORT    OpenAI 兼容端口（默认 9091，默认监听 127.0.0.1）
+  --claude-port PORT    Claude 兼容端口（默认 9092，默认监听 127.0.0.1）
   --systemd yes|no      是否安装并立即启用 systemd 服务
   --non-interactive     不询问；未指定 --systemd 时默认为 no
   --skip-build          跳过构建，使用仓库 bin/tokenmanager
@@ -205,10 +205,10 @@ listeners:
     address: 127.0.0.1:$admin_port
   openai:
     enabled: true
-    address: 0.0.0.0:$openai_port
+    address: 127.0.0.1:$openai_port
   anthropic:
     enabled: true
-    address: 0.0.0.0:$claude_port
+    address: 127.0.0.1:$claude_port
 security:
   setup_token_path: $data_dir/setup-token
   master_key_path: $data_dir/master-key
@@ -294,7 +294,8 @@ if [[ "$config_preserved" == true ]]; then
   echo "监听地址沿用已有配置，请查看: $config_path"
 else
   echo "管理面板: http://127.0.0.1:$admin_port"
-  echo "OpenAI API: http://0.0.0.0:$openai_port/v1"
-  echo "Claude API: http://0.0.0.0:$claude_port/v1/messages"
+  echo "OpenAI API（网关本机）: http://127.0.0.1:$openai_port/v1"
+  echo "Claude API（网关本机）: http://127.0.0.1:$claude_port/v1/messages"
+  echo "远程接入建议使用同机 HTTPS 反向代理；原生推理端口不加密传输。"
 fi
 echo "首次启动后，setup token 仅写入 $data_dir/setup-token"

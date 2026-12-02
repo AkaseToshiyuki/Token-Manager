@@ -92,8 +92,8 @@ func Default() Config {
 		Database: DatabaseConfig{Path: "./data/tokenmanager.db"},
 		Listeners: ListenersConfig{
 			Admin:     ListenerConfig{Enabled: true, Address: "127.0.0.1:9090"},
-			OpenAI:    ListenerConfig{Enabled: true, Address: "0.0.0.0:9091"},
-			Anthropic: ListenerConfig{Enabled: true, Address: "0.0.0.0:9092"},
+			OpenAI:    ListenerConfig{Enabled: true, Address: "127.0.0.1:9091"},
+			Anthropic: ListenerConfig{Enabled: true, Address: "127.0.0.1:9092"},
 		},
 		Server: ServerConfig{
 			ReadHeaderTimeout: 5 * time.Second,

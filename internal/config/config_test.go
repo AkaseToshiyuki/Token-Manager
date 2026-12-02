@@ -22,6 +22,9 @@ func TestLoadDefaults(t *testing.T) {
 	if !cfg.Listeners.OpenAI.Enabled || !cfg.Listeners.Anthropic.Enabled {
 		t.Fatal("inference listeners must be enabled by default")
 	}
+	if cfg.Listeners.OpenAI.Address != "127.0.0.1:9091" || cfg.Listeners.Anthropic.Address != "127.0.0.1:9092" {
+		t.Fatalf("inference listeners must default to loopback: %+v", cfg.Listeners)
+	}
 	if got, want := cfg.Server.ShutdownTimeout, 15*time.Second; got != want {
 		t.Fatalf("shutdown timeout = %v, want %v", got, want)
 	}
@@ -39,6 +42,29 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.Security.MasterKeyPath != "" {
 		t.Fatalf("default master key path = %q, want database-relative path", cfg.Security.MasterKeyPath)
+	}
+}
+
+func TestInferenceListenerExampleAndExplicitOverrides(t *testing.T) {
+	example, err := load(filepath.Join("..", "..", "configs", "tokenmanager.example.yaml"), noEnvironment)
+	if err != nil || example.Listeners.OpenAI.Address != "127.0.0.1:9091" || example.Listeners.Anthropic.Address != "127.0.0.1:9092" {
+		t.Fatalf("unsafe example: %+v, %v", example.Listeners, err)
+	}
+	path := filepath.Join(t.TempDir(), "existing.yaml")
+	if err := os.WriteFile(path, []byte("listeners:\n  openai:\n    address: 0.0.0.0:19091\n  anthropic:\n    address: 192.168.1.20:19092\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	existing, err := load(path, noEnvironment)
+	if err != nil || existing.Listeners.OpenAI.Address != "0.0.0.0:19091" || existing.Listeners.Anthropic.Address != "192.168.1.20:19092" {
+		t.Fatalf("explicit inference bindings changed: %+v, %v", existing.Listeners, err)
+	}
+	env, err := load(path, func(key string) (string, bool) {
+		overrides := map[string]string{"TOKENMANAGER_OPENAI_ADDRESS": "[::]:29091", "TOKENMANAGER_ANTHROPIC_ADDRESS": "192.168.1.30:29092"}
+		value, ok := overrides[key]
+		return value, ok
+	})
+	if err != nil || env.Listeners.OpenAI.Address != "[::]:29091" || env.Listeners.Anthropic.Address != "192.168.1.30:29092" {
+		t.Fatalf("explicit inference environment overrides changed: %+v, %v", env.Listeners, err)
 	}
 }
 
