@@ -185,10 +185,8 @@ func rewriteResponseDocument(
 	if err := uniqueWireJSON(raw); err != nil {
 		return nil, 0, 0, false, false, errInvalidUpstreamResponse
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
 	var document map[string]json.RawMessage
-	if err := decoder.Decode(&document); err != nil || len(document) == 0 {
+	if err := json.Unmarshal(raw, &document); err != nil || len(document) == 0 {
 		return nil, 0, 0, false, false, errInvalidUpstreamResponse
 	}
 	if _, exists := document["error"]; exists {
@@ -200,11 +198,17 @@ func rewriteResponseDocument(
 	}
 	choicesEmpty := false
 	if choicesExist {
-		var values []json.RawMessage
-		if err := json.Unmarshal(choices, &values); err != nil {
+		// RawMessage is a complete, syntax-checked value with no outer
+		// whitespace. We only need the array's emptiness, not copies of its
+		// elements. Preserve the slice decoder's acceptance of JSON null.
+		switch choices[0] {
+		case '[':
+			choicesEmpty = len(bytes.TrimSpace(choices[1:len(choices)-1])) == 0
+		case 'n':
+			choicesEmpty = true
+		default:
 			return nil, 0, 0, false, false, errInvalidUpstreamResponse
 		}
-		choicesEmpty = len(values) == 0
 	}
 	model, _ := json.Marshal(logicalModel)
 	document["model"] = model
