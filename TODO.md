@@ -93,7 +93,7 @@
 - [x] install.sh 端口/目录选择
 - [x] systemd 自动启动和手工 start/stop/status
 - [x] 专用用户、权限、主密钥和 setup token 生命周期
-- [ ] 备份、恢复和升级演练
+- [x] SQLite 与配套主密钥的离线备份、恢复及启动迁移演练（隔离合成库；在线备份与自动回滚仍为规划，见[演练说明](docs/RECOVERY_DRILL.md)）
 - [ ] llama.cpp/vLLM 兼容、负载、故障和安全验收
 - [x] V1 交付说明与需求覆盖/规划边界
 
