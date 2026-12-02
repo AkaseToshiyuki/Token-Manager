@@ -24,7 +24,7 @@ HAProxy 仅在指定 IPv4 的 9394 监听 HTTPS，要求 Host 为 `192.168.50.54
 
 实测：专用 CA 校验通过，管理首页正常，就绪接口 200，未登录会话接口 401；80/443 无监听，客户端不能经裸 IP 连接或跳转。9394 上的不带端口 Host 返回 403；同源登录探针进入 JSON 校验，旧 443 Origin 返回 403。网段外来源的连接被拒绝，伪造转发头不能放行。两个推理接口仍拒绝无 Key 请求（401）。HAProxy 与 TokenManager 均为 active/enabled。
 
-原 Owner 已更名为 `xulab`，保留 ID、权限和密码，并在同一事务中撤销 3 条尚未撤销的会话、记录维护审计。未设置不符合至少 12 个字符要求的密码，也未用真实凭据做登录测试。如需改密，在服务器本机交互运行：
+原 Owner 已更名为 `xulab`，保留 ID 和权限，改名事务撤销了 3 条尚未撤销的会话。随后通过官方恢复命令设置了新密码并撤销旧会话。已在 9394 的 HTTPS 管理入口实测：登录 200，会话身份为 `xulab / owner`，注销 204，注销后查询会话 401。后续改密可在服务器本机交互运行：
 
 ```bash
 sudo -u tokenmanager /opt/tokenmanager/bin/tokenmanager admin reset-owner-password --config /opt/tokenmanager/config/tokenmanager.yaml --username xulab
