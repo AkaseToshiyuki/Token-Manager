@@ -71,7 +71,7 @@
 - [~] queue、TTFT、TPS 和错误原始指标已持久化；聚合与管理视图规划
 - [ ] 1m/1h/1d 聚合与保留策略
 - [x] Owner 时间窗口/Key/LogicalModel/Backend 筛选统计 API 与 Web 仪表盘
-- [ ] CSV 导出
+- [x] 导出已完成加载且与当前筛选一致的用量聚合快照（不含请求明细或聊天正文）
 
 ## 阶段 6：Claude Messages
 

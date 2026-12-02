@@ -2,6 +2,8 @@
 
 在客户端选择与监听器一致的协议；使用管理页选中 API Key 时显示的调用地址，以及该 Key 获授权的**逻辑模型名**。如果设置项是 OpenAI **Base URL**，填到 `/v1` 为止，不要再拼一次完整的 `/v1/chat/completions`。Anthropic SDK 的 **baseURL** 是 Claude 监听器的根地址，SDK 会拼 `/v1/messages`。管理端口不是推理端口。
 
+新安装的回环地址仅供网关本机或通过隧道使用。显式通配监听时，页面根据当前主机名和监听端口推导的地址不是连通性或 TLS 验证；远程客户端应使用部署者确认的安全推理入口，不能把管理页的 HTTPS 地址当作推理入口。
+
 | 客户端模式 | 已验证范围 | 边界 |
 |---|---|---|
 | DSH / OpenAI Chat Completions | 文本块、`store:false`、函数声明、流式工具参数、结果回传后继续生成 | 使用普通 Chat Completions 适配器；物理后端必须支持 tool calling |

@@ -1,6 +1,6 @@
 # TokenManager
 
-当前发行版：**0.0.7**。使用 `tokenmanager --version` 检查已安装版本；发行变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前发行版：**0.1.0**。使用 `tokenmanager --version` 检查已安装版本；发行变更见 [CHANGELOG.md](CHANGELOG.md)。已导入过本地模型的 DSH 用户请参阅[窗口更新步骤](docs/DSH_CONTEXT_WINDOW.md)。
 
 TokenManager 是一个面向 llama.cpp、vLLM、SGLang 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
 
@@ -22,8 +22,8 @@ TokenManager 是一个面向 llama.cpp、vLLM、SGLang 和通用 OpenAI-compatib
 | 用途 | 默认监听 | 说明 |
 |---|---|---|
 | Web 管理面板与管理 API | 127.0.0.1:9090 | 安装时可修改；远程暴露时要求 TLS 或受信反向代理 |
-| OpenAI-compatible API | 0.0.0.0:9091 | 可修改、禁用或与其他协议共用监听器 |
-| Claude-compatible API | 0.0.0.0:9092 | 可修改、禁用或与其他协议共用监听器 |
+| OpenAI-compatible API | 127.0.0.1:9091 | 新安装仅监听回环；已有显式监听地址不变 |
+| Claude-compatible API | 127.0.0.1:9092 | 远程客户端优先使用部署者配置的 TLS 入口 |
 
 管理监听器和管理员鉴权已实现；OpenAI listener 的 `GET /v1/models` 与`POST /v1/chat/completions` 已可用并要求 API Key Bearer 鉴权。Claude listener 的 `POST /v1/messages` JSON/SSE 已可用，要求 `x-api-key`、`claude` scope 与 `anthropic-version: 2023-06-01`。两个协议复用实时模型 ACL、路由世代复核、健康目标解析、物理/逻辑模型名重写、API Key 并发/RPM/TPM/UTC 日月 Token 限额、硬并发容量租约、priority 0–10（数字越小优先级越高、同级 FIFO）的有界等待队列，以及 LogicalRequest/BackendAttempt/UsageRecord 实时计量与账本结算；两个接口均支持文本与客户端工具的流式多轮调用（见[范围与验证](docs/HARNESS_INTEROP.md)）。服务端工具、多模态、等待老化和同级 per-Key DRR 仍明确标为规划。
 
