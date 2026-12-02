@@ -1,0 +1,144 @@
+package inference
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
+	"github.com/AkaseToshiyuki/TokenManager/internal/server"
+)
+
+// Opt-in: a real Claude Code installation, isolated from personal profiles
+// and internet access. The only advertised tool is Read; the fixed upstream
+// can request only the one synthetic local text file created in this test.
+func TestClaudeCodeCLI(t *testing.T) {
+	binary := os.Getenv("TOKENMANAGER_CLAUDE_CLI")
+	if binary == "" {
+		t.Skip("set TOKENMANAGER_CLAUDE_CLI to an absolute Linux Claude Code binary")
+	}
+	for _, mode := range []string{"tools", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			work := t.TempDir()
+			fixture := filepath.Join(work, "fixture.txt")
+			const marker = "LOCAL_FIXTURE_ONLY_7358"
+			if err := os.WriteFile(fixture, []byte(marker), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var turns atomic.Int32
+			started, canceled := make(chan struct{}, 1), make(chan struct{}, 1)
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Model    string
+					Stream   bool
+					Tools    []struct{ Function struct{ Name string } }
+					Messages []chatMessage
+				}
+				if json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "physical/model" || !req.Stream || len(req.Tools) != 1 || req.Tools[0].Function.Name != "Read" {
+					t.Error("unexpected request, tool, or upstream model")
+					w.WriteHeader(400)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				n := turns.Add(1)
+				if mode == "cancel" {
+					_, _ = io.WriteString(w, ": fixture\n\n")
+					w.(http.Flusher).Flush()
+					started <- struct{}{}
+					<-r.Context().Done()
+					canceled <- struct{}{}
+					return
+				}
+				if n == 1 {
+					args, _ := json.Marshal(map[string]string{"file_path": fixture})
+					argString, _ := json.Marshal(string(args))
+					frame := fmt.Sprintf(`{"id":"stream","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_fixture","type":"function","function":{"name":"Read","arguments":%s}}]},"finish_reason":"tool_calls"}]}`, argString)
+					_, _ = io.WriteString(w, wire(frame, toolUsage, "[DONE]"))
+					return
+				}
+				var tool, user, prior bool
+				for _, m := range req.Messages {
+					user = user || m.Role == "user" && strings.Contains(string(m.Content), "Read the supplied local synthetic fixture")
+					tool = tool || m.Role == "tool" && m.ToolCallID == "call_fixture" && strings.Contains(string(m.Content), marker)
+					prior = prior || m.Role == "assistant" && len(m.ToolCalls) == 1 && m.ToolCalls[0].ID == "call_fixture" && m.ToolCalls[0].Function.Name == "Read"
+				}
+				if n != 2 || !user || !tool || !prior {
+					t.Errorf("unexpected followup: turns=%d user=%t result=%t prior=%t", n, user, tool, prior)
+					w.WriteHeader(400)
+					return
+				}
+				_, _ = io.WriteString(w, wire(`{"id":"stream","choices":[{"index":0,"delta":{"role":"assistant","content":"finished"}}]}`, `{"id":"stream","choices":[{"index":0,"delta":{"content":" fixture"},"finish_reason":"stop"}]}`, toolUsage, "[DONE]"))
+			}))
+			defer up.Close()
+			svc, err := NewService(inferenceCatalogForURL(up.URL), scheduler.NewBroker(), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ln, err := net.Listen("unix", filepath.Join(work, "g.sock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			gw := &http.Server{Handler: server.NewAnthropicHandler(fixtureAuth{}, svc)}
+			go gw.Serve(ln)
+			defer gw.Close()
+			ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+			defer stop()
+			cmd := exec.CommandContext(ctx, "python3", "-I", "../../scripts/claude_code_fixture.py", binary, work, ln.Addr().String(), mode)
+			var output bytes.Buffer
+			cmd.Stdout = &output
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			if mode == "cancel" {
+				select {
+				case <-started:
+				case err := <-done:
+					t.Fatalf("CLI ended before streaming: %v", err)
+				case <-ctx.Done():
+					t.Fatal("upstream never received streaming request")
+				}
+				if err := cmd.Process.Signal(os.Interrupt); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-canceled:
+				case <-time.After(5 * time.Second):
+					t.Fatal("client interrupt did not cancel upstream")
+				}
+				<-done
+				return
+			}
+			err = <-done
+			var result bool
+			scan := bufio.NewScanner(&output)
+			scan.Buffer(make([]byte, 4096), 1<<20)
+			for scan.Scan() {
+				var evt struct {
+					Type, Result string
+					Failed       bool `json:"is_error"`
+				}
+				if json.Unmarshal(scan.Bytes(), &evt) == nil && evt.Type == "result" && !evt.Failed && evt.Result == "finished fixture" {
+					result = true
+				}
+			}
+			if err != nil || turns.Load() != 2 || !result || scan.Err() != nil {
+				t.Fatalf("CLI turn/result mismatch: turns=%d result=%t err=%v scan=%v", turns.Load(), result, err, scan.Err())
+			}
+		})
+	}
+}
