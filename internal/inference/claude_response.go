@@ -35,6 +35,7 @@ type openAIClaudeUsage struct {
 }
 
 type openAIClaudeDocument struct {
+	Error   json.RawMessage      `json:"error"`
 	ID      string               `json:"id"`
 	Choices []openAIClaudeChoice `json:"choices"`
 	Usage   *openAIClaudeUsage   `json:"usage"`
@@ -85,11 +86,14 @@ func forwardClaudeJSON(
 	}
 	defer clear(raw)
 	var document openAIClaudeDocument
-	if err := json.Unmarshal(raw, &document); err != nil || document.ID == "" || len(document.Choices) != 1 ||
-		document.Choices[0].Message.Content == nil || unsupportedClaudeField(document.Choices[0].Message.ToolCalls) {
+	if err := json.Unmarshal(raw, &document); err != nil || len(document.Error) != 0 || document.ID == "" || len(document.Choices) != 1 {
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
 	stopReason, err := claudeStopReason(document.Choices[0].FinishReason)
+	if err != nil {
+		return responseObservation{}, err
+	}
+	content, err := claudeOutputBlocks(document.Choices[0], stopReason)
 	if err != nil {
 		return responseObservation{}, err
 	}
@@ -99,7 +103,7 @@ func forwardClaudeJSON(
 	}
 	encoded, err := json.Marshal(map[string]any{
 		"id": claudeMessageID(document.ID), "type": "message", "role": "assistant",
-		"content": []map[string]string{{"type": "text", "text": *document.Choices[0].Message.Content}},
+		"content": content,
 		"model":   logicalModel, "stop_reason": stopReason, "stop_sequence": nil,
 		"usage": map[string]int64{"input_tokens": inputTokens, "output_tokens": outputTokens},
 	})
@@ -134,6 +138,10 @@ type claudeStreamState struct {
 	outputTokens   int64
 	inputObserved  bool
 	outputObserved bool
+	textOpened     bool
+	blockIndex     int
+	calls          []*streamTool
+	argumentBytes  int
 }
 
 func forwardClaudeSSE(
@@ -175,7 +183,7 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		return errInvalidUpstreamResponse
 	}
 	var chunk openAIClaudeDocument
-	if err := json.Unmarshal(raw, &chunk); err != nil || len(chunk.Choices) > 1 {
+	if err := json.Unmarshal(raw, &chunk); err != nil || len(chunk.Error) != 0 || len(chunk.Choices) > 1 {
 		return errInvalidUpstreamResponse
 	}
 	if !state.opened {
@@ -203,12 +211,6 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		}); err != nil {
 			return err
 		}
-		if err := state.write("content_block_start", map[string]any{
-			"type": "content_block_start", "index": 0,
-			"content_block": map[string]string{"type": "text", "text": ""},
-		}); err != nil {
-			return err
-		}
 		state.opened = true
 	}
 	if chunk.ID != "" && chunk.ID != state.id {
@@ -233,15 +235,26 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		return nil
 	}
 	choice := chunk.Choices[0]
-	if unsupportedClaudeField(choice.Delta.ToolCalls) || unsupportedClaudeField(choice.Delta.FunctionCall) ||
+	if state.finishReason != nil || unsupportedClaudeField(choice.Delta.FunctionCall) ||
 		choice.Delta.Role != "" && choice.Delta.Role != "assistant" {
 		return errInvalidUpstreamResponse
 	}
 	if choice.Delta.Content != nil && *choice.Delta.Content != "" {
+		if len(state.calls) > 0 {
+			return errInvalidUpstreamResponse
+		}
+		if err := state.ensureTextBlock(); err != nil {
+			return err
+		}
 		if err := state.write("content_block_delta", map[string]any{
 			"type": "content_block_delta", "index": 0,
 			"delta": map[string]string{"type": "text_delta", "text": *choice.Delta.Content},
 		}); err != nil {
+			return err
+		}
+	}
+	if unsupportedClaudeField(choice.Delta.ToolCalls) {
+		if err := state.consumeTools(choice.Delta.ToolCalls); err != nil {
 			return err
 		}
 	}
@@ -278,8 +291,20 @@ func (state *claudeStreamState) finish() error {
 	if err != nil {
 		return err
 	}
-	if err := state.write("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0}); err != nil {
-		return err
+	if (stopReason == "tool_use") != (len(state.calls) > 0) {
+		return errInvalidUpstreamResponse
+	}
+	if len(state.calls) > 0 {
+		if err := state.finishTools(); err != nil {
+			return err
+		}
+	} else {
+		if err := state.ensureTextBlock(); err != nil {
+			return err
+		}
+		if err := state.closeBlock(); err != nil {
+			return err
+		}
 	}
 	if err := state.write("message_delta", map[string]any{
 		"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
@@ -288,6 +313,15 @@ func (state *claudeStreamState) finish() error {
 		return err
 	}
 	return state.write("message_stop", map[string]string{"type": "message_stop"})
+}
+
+func (s *claudeStreamState) ensureTextBlock() error {
+	if s.textOpened {
+		return nil
+	}
+	err := s.write("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]string{"type": "text", "text": ""}})
+	s.textOpened = err == nil
+	return err
 }
 
 func (state *claudeStreamState) write(event string, value any) error {
@@ -349,6 +383,8 @@ func claudeStopReason(reason *string) (string, error) {
 	switch *reason {
 	case "stop":
 		return "end_turn", nil
+	case "tool_calls":
+		return "tool_use", nil
 	case "length":
 		return "max_tokens", nil
 	case "content_filter":

@@ -35,15 +35,15 @@ func TestReadClaudeRequestTranslatesSupportedTextSubset(t *testing.T) {
 
 func TestReadClaudeRequestRejectsUnsupportedShapes(t *testing.T) {
 	tests := map[string]string{
-		"missing max tokens": `{"model":"a","messages":[{"role":"user","content":"x"}]}`,
-		"system blocks":      `{"model":"a","max_tokens":1,"system":[{"type":"text","text":"x"}],"messages":[{"role":"user","content":"x"}]}`,
-		"content blocks":     `{"model":"a","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"x"}]}]}`,
-		"system role":        `{"model":"a","max_tokens":1,"messages":[{"role":"system","content":"x"}]}`,
-		"tools":              `{"model":"a","max_tokens":1,"messages":[{"role":"user","content":"x"}],"tools":[]}`,
-		"top k":              `{"model":"a","max_tokens":1,"messages":[{"role":"user","content":"x"}],"top_k":1}`,
-		"unknown metadata":   `{"model":"a","max_tokens":1,"messages":[{"role":"user","content":"x"}],"metadata":{"other":"x"}}`,
-		"empty stop":         `{"model":"a","max_tokens":1,"messages":[{"role":"user","content":"x"}],"stop_sequences":[""]}`,
-		"temperature":        `{"model":"a","max_tokens":1,"messages":[{"role":"user","content":"x"}],"temperature":2}`,
+		"missing max tokens":   `{"model":"a","messages":[{"role":"user","content":"x"}]}`,
+		"invalid system block": `{"model":"a","max_tokens":1,"system":[{"type":"image","text":"x"}],"messages":[{"role":"user","content":"x"}]}`,
+		"wrong-role tool use":  `{"model":"a","max_tokens":1,"messages":[{"role":"user","content":[{"type":"tool_use","id":"a","name":"f","input":{}}]}]}`,
+		"system role":          `{"model":"a","max_tokens":1,"messages":[{"role":"system","content":"x"}]}`,
+		"server tools":         `{"model":"a","max_tokens":1,"messages":[{"role":"user","content":"x"}],"tools":[{"type":"web_search"}]}`,
+		"top k":                `{"model":"a","max_tokens":1,"messages":[{"role":"user","content":"x"}],"top_k":1}`,
+		"unknown metadata":     `{"model":"a","max_tokens":1,"messages":[{"role":"user","content":"x"}],"metadata":{"other":"x"}}`,
+		"empty stop":           `{"model":"a","max_tokens":1,"messages":[{"role":"user","content":"x"}],"stop_sequences":[""]}`,
+		"temperature":          `{"model":"a","max_tokens":1,"messages":[{"role":"user","content":"x"}],"temperature":2}`,
 	}
 	for name, body := range tests {
 		t.Run(name, func(t *testing.T) {

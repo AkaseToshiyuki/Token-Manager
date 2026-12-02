@@ -29,7 +29,7 @@ func TestReadChatRequestAcceptsSupportedShapeAndRewritesOnlyModel(t *testing.T) 
 }
 
 func TestRewriteChatUpstreamRequestForcesStreamingUsage(t *testing.T) {
-	request := chatRequest{Model: "logical/chat", Stream: true, Messages: []chatMessage{{Role: "user", Content: stringPointer("hello")}}}
+	request := chatRequest{Model: "logical/chat", Stream: true, Messages: []chatMessage{{Role: "user", Content: []byte(`"hello"`)}}}
 	rewritten, err := rewriteChatUpstreamRequest(request, "physical/model")
 	if err != nil {
 		t.Fatal(err)
@@ -57,9 +57,9 @@ func TestReadChatRequestRejectsUnsupportedOrAmbiguousShapes(t *testing.T) {
 		"query":                  {body: valid, contentType: "application/json", query: "?secret=x"},
 		"content encoding":       {body: valid, contentType: "application/json", encoding: "gzip"},
 		"duplicate key":          {body: `{"model":"a","model":"b","messages":[{"role":"user","content":"x"}]}`, contentType: "application/json"},
-		"unknown tools":          {body: `{"model":"a","messages":[{"role":"user","content":"x"}],"tools":[]}`, contentType: "application/json"},
+		"unknown tool type":      {body: `{"model":"a","messages":[{"role":"user","content":"x"}],"tools":[{"type":"server_tool"}]}`, contentType: "application/json"},
 		"tool role":              {body: `{"model":"a","messages":[{"role":"tool","content":"x"}]}`, contentType: "application/json"},
-		"object content":         {body: `{"model":"a","messages":[{"role":"user","content":[{"type":"text","text":"x"}]}]}`, contentType: "application/json"},
+		"image content":          {body: `{"model":"a","messages":[{"role":"user","content":[{"type":"image","text":"x"}]}]}`, contentType: "application/json"},
 		"missing content":        {body: `{"model":"a","messages":[{"role":"user"}]}`, contentType: "application/json"},
 		"two token limits":       {body: `{"model":"a","messages":[{"role":"user","content":"x"}],"max_tokens":1,"max_completion_tokens":1}`, contentType: "application/json"},
 		"multiple choices":       {body: `{"model":"a","messages":[{"role":"user","content":"x"}],"n":2}`, contentType: "application/json"},

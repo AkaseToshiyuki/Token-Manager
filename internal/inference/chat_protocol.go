@@ -41,12 +41,19 @@ type chatRequest struct {
 	Seed                *int64          `json:"seed,omitempty"`
 	User                string          `json:"user,omitempty"`
 	StreamOptions       *streamOptions  `json:"stream_options,omitempty"`
+	Tools               []chatTool      `json:"tools,omitempty"`
+	ToolChoice          json.RawMessage `json:"tool_choice,omitempty"`
+	ParallelToolCalls   *bool           `json:"parallel_tool_calls,omitempty"`
+	Store               *bool           `json:"store,omitempty"`
 }
 
 type chatMessage struct {
-	Role    string  `json:"role"`
-	Content *string `json:"content"`
-	Name    *string `json:"name,omitempty"`
+	Role             string          `json:"role"`
+	Content          json.RawMessage `json:"content"`
+	Name             *string         `json:"name,omitempty"`
+	ToolCalls        []chatToolCall  `json:"tool_calls,omitempty"`
+	ToolCallID       string          `json:"tool_call_id,omitempty"`
+	ReasoningContent *string         `json:"reasoning_content,omitempty"`
 }
 
 type streamOptions struct {
@@ -92,16 +99,8 @@ func validateChatRequest(request chatRequest) error {
 	if request.Model == "" || len(request.Model) > 128 || len(request.Messages) == 0 || len(request.Messages) > maximumMessages {
 		return errInvalidChatRequest
 	}
-	for _, message := range request.Messages {
-		if message.Role != "system" && message.Role != "user" && message.Role != "assistant" {
-			return errInvalidChatRequest
-		}
-		if message.Content == nil {
-			return errInvalidChatRequest
-		}
-		if message.Name != nil && !validMessageName(*message.Name) {
-			return errInvalidChatRequest
-		}
+	if request.Store != nil && *request.Store || !validChatTools(request.Tools, request.ToolChoice) || !validChatHistory(request.Messages) {
+		return errInvalidChatRequest
 	}
 	if request.Temperature != nil && (!finiteRange(*request.Temperature, 0, 2)) ||
 		request.TopP != nil && (!finiteRange(*request.TopP, 0, 1)) ||

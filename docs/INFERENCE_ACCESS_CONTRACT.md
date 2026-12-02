@@ -6,7 +6,7 @@
 
 本文冻结逻辑模型目录、推理 API Key 生命周期以及推理面鉴权边界。后续数据库迁移、管理 API、Web 页面和 OpenAI/Claude 适配必须遵守本契约；改变凭据格式、权限语义、响应秘密或安全边界前必须先更新本文。
 
-当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL/限额的 Web 管理页、OpenAI `GET /v1/models`、文本子集 `POST /v1/chat/completions` JSON/SSE、Claude 纯文本 `POST /v1/messages` JSON/SSE、进程内严格优先队列、API Key 并发/RPM/TPM/日月 Token 限额、可信上游 usage/时间/错误计量、计费账单，以及 Owner 用量统计 API/Web 已实现；结构化内容块/工具、队列公平扩展与预计算聚合仍为规划。
+当前实现状态：LogicalModel 的 SQLite schema、事务仓库、安全投影、管理 API 与 Web 管理页，以及 API Key schema、严格格式/HMAC 摘要、可查看密文封存、事务生命周期仓库、推理 principal 鉴权、Owner 管理 API、包含 LogicalModel ACL/限额的 Web 管理页、OpenAI `GET /v1/models`、文本和函数子集 `POST /v1/chat/completions` JSON/SSE、Claude 文本和客户端工具 `POST /v1/messages` JSON/SSE、进程内严格优先队列、API Key 并发/RPM/TPM/日月 Token 限额、可信上游 usage/时间/错误计量、计费账单，以及 Owner 用量统计 API/Web 已实现；多模态/服务端工具、队列公平扩展与预计算聚合仍为规划。
 
 ## 1. 本切片范围
 
@@ -22,7 +22,7 @@ Claude 文本 SSE：上游只在末尾提供输入 usage 时，终态 `message_d
 
 以下能力仍为规划，不能因为本切片保存了配置就宣称已经执行：
 
-- Claude/OpenAI 的工具、结构化内容块、多模态、thinking/reasoning 等扩展能力。
+- Claude/OpenAI 的服务端工具、多模态块、推理模式控制等扩展能力；已实现的客户端工具子集见 §8.3。
 - 等待老化、同级 per-Key DRR、上游引擎压力端点采集与透明重试；Key 基础限额执行已实现。
 - Token 预计算聚合/用量 CSV、金额额度和 adjustment；价格、实时账本、内部账单 API/Web/CSV 与邮件告警已实现。
 - 基于 capability 条件的路由；证据化能力元数据发现已实现。
@@ -294,7 +294,7 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 
 同名无权限与不存在模型在后续生成端点统一返回 404。模型在鉴权后、调度前被禁用时，运行时必须再次读取可路由快照并返回可重试的 503，而不是使用过期目标。
 
-## 8.1 `POST /v1/chat/completions` 首个兼容范围
+## 8.1 `POST /v1/chat/completions` 首版兼容范围（工具扩展见 §8.3）
 
 首个生成切片支持 llama.cpp、vLLM 和通用 OpenAI-compatible 上游共同具备的文本 Chat Completions 子集：
 
@@ -310,7 +310,7 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 - 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；首个 SSE 事件之后发生错误只终止流，不拼接 JSON 错误，也不透明重试。
 - 当前切片不保存 Prompt 或响应正文。可信上游精确 usage 和请求/attempt 时间已经落库；per-Key 基础限额已在入队前执行，tokenizer/估算来源、透明故障改投、等待老化和同级 per-Key DRR 仍为规划。
 
-## 8.2 `POST /v1/messages` 首个兼容范围
+## 8.2 `POST /v1/messages` 首版兼容范围（工具扩展见 §8.3）
 
 Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`，并把纯文本 Messages 语义翻译到后端 OpenAI-compatible Chat Completions：
 
@@ -330,6 +330,7 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 - OpenAI Chat：接受字符串和纯文本块、developer 消息、`store:false`、函数定义、选择策略和并行选项。assistant 的 `tool_calls` 与 tool 消息中的 `tool_call_id` 保持关联；SSE 原样保留调用索引、ID 和参数分片，只重写逻辑模型及按客户端偏好隐藏 usage。拒绝 `store:true`。
 - Claude Messages：把字符串/文本块、客户端工具定义、`tool_use` 与紧随其后的 `tool_result` 翻译为同一 Chat 上游的原生字段；返回工具名、调用 ID 和对象参数。流式输出按 Messages 顺序发送块，用 `input_json_delta.partial_json` 输出参数，正常完结才发送 `message_stop`。上游并行分片必须按调用索引隔离，翻译时保证下游块依次关闭。
 - 请求仍受 1 MiB、深度和重复键检查限制。多模态、服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
+- Chat 允许在 assistant 历史中回送兼容后端已有的字符串 `reasoning_content`（如 Qwen 工具轮）；它与消息同样只在请求内存中使用，不开启推理模式。Claude 客户端工具/块的有效 ephemeral cache hint 仅作为提示接受，不承诺缓存或缓存计费；错误工具结果映射为带 `Tool error: ` 前缀的文本。单轮最多 128 个函数/并行调用，Claude 工具流累计参数不超过 1 MiB；第一路分片即时发出，其余交错调用在第一路闭合后依次发出。
 - 参考：[OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)、[Claude 工具定义](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)、[Claude 流事件](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
 ## 9. 错误与安全响应
