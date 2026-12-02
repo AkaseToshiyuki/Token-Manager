@@ -210,7 +210,7 @@ key id 为主密钥 SHA-256 的前 16 bytes 十六进制编码，不是秘密。
 
 PATCH 行为：
 
-- 省略 `credential`：保留原凭据。
+- 省略 `credential`：仅当目的端不变或没有已保存凭据时，保留当前配置。已有 Bearer 时，更改规范化后的协议、主机或端口必须显式替换或清除凭据；否则返回 HTTP 400 `validation_failed`，不探测、不保存，也不推进 revision。此规则包括禁用草稿。仅变更名称、provider 或将等价的 `/v1` 地址规范化不要求重新输入凭据。
 - `{"credential":{"type":"none"}}`：删除凭据。
 - 提交新的 Bearer：使用新 nonce 重新加密并替换。
 

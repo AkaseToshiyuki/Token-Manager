@@ -36,6 +36,9 @@ func (repository *Repository) UpdateToDisabled(
 		return Backend{}, err
 	}
 	defer tx.Rollback()
+	if err := current.CheckCredentialDestination(input.BaseURL, credentialMode); err != nil {
+		return Backend{}, err
+	}
 	changed := changedBackendFields(current, input)
 	if current.Enabled {
 		changed = append(changed, "enabled")

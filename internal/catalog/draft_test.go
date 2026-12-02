@@ -185,6 +185,43 @@ func TestUpdateToDisabledAtomicallyChangesEnabledBackend(t *testing.T) {
 	}
 }
 
+func TestStoredCredentialCannotMoveThroughCatalogUpdatePaths(t *testing.T) {
+	repo, _, clock, _ := newTestRepository(t)
+	ctx := context.Background()
+	draft, err := repo.Create(ctx, CreateBackendInput{
+		Name: "destination", BaseURL: "http://first.example.test", ConfiguredProvider: ProviderAuto,
+		Credential: BearerCredential([]byte("fixture")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, destination := range []string{"https://first.example.test", "http://second.example.test", "http://first.example.test:8080"} {
+		fields := UpdateBackendInput{Name: draft.Name, BaseURL: destination, ConfiguredProvider: ProviderAuto}
+		if _, err := repo.Update(ctx, draft.ID, draft.Revision, fields); !errors.Is(err, ErrCredentialDestinationChanged) {
+			t.Fatalf("preserving update: %v", err)
+		}
+		if _, err := repo.UpdateToDisabled(ctx, draft.ID, draft.Revision, fields, CredentialUpdate{}); !errors.Is(err, ErrCredentialDestinationChanged) {
+			t.Fatalf("disabled draft: %v", err)
+		}
+		_, err := repo.UpdateFromVerifiedProbe(ctx, draft.ID, draft.Revision, UpdateVerifiedBackendInput{
+			Name: fields.Name, BaseURL: fields.BaseURL, ConfiguredProvider: fields.ConfiguredProvider,
+			Probe: verifiedSnapshot(clock.Now(), nil), Credential: PreserveCredential(),
+		})
+		if !errors.Is(err, ErrCredentialDestinationChanged) {
+			t.Fatalf("verified update: %v", err)
+		}
+	}
+	fields := UpdateBackendInput{Name: draft.Name, BaseURL: "https://second.example.test", ConfiguredProvider: ProviderAuto}
+	cleared, err := repo.UpdateToDisabled(ctx, draft.ID, draft.Revision, fields, RemoveCredential())
+	if err != nil || cleared.Credential.Configured || cleared.Revision != draft.Revision+1 {
+		t.Fatalf("explicit clear: revision=%d err=%v", cleared.Revision, err)
+	}
+	fields.BaseURL = "https://third.example.test"
+	if _, err := repo.Update(ctx, cleared.ID, cleared.Revision, fields); err != nil {
+		t.Fatalf("moving a destination without a stored credential: %v", err)
+	}
+}
+
 func containsAll(values []string, expected ...string) bool {
 	set := make(map[string]struct{}, len(values))
 	for _, value := range values {

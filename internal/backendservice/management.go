@@ -121,6 +121,9 @@ func (service *ManagementService) UpdateBackend(
 	if err != nil {
 		return catalog.Backend{}, err
 	}
+	if err := current.CheckCredentialDestination(input.BaseURL, mode); err != nil {
+		return catalog.Backend{}, err
+	}
 	credentialChanged := mode == catalog.CredentialReplace ||
 		(mode == catalog.CredentialClear && current.Credential.Configured)
 	connectionChanged := current.BaseURL != input.BaseURL ||

@@ -677,6 +677,8 @@ func (handler *handler) writeBackendError(response http.ResponseWriter, err erro
 		return
 	}
 	switch {
+	case errors.Is(err, catalog.ErrCredentialDestinationChanged):
+		writeError(response, http.StatusBadRequest, "validation_failed", "后端地址已改变，请为新地址重新输入 Bearer Token，或选择无鉴权以清除旧凭据。")
 	case errors.Is(err, catalog.ErrInvalidInput), errors.Is(err, catalog.ErrIncompleteModelSnapshot),
 		errors.Is(err, catalog.ErrVerifiedProbeRequired), errors.Is(err, catalog.ErrBackendNotEnabled),
 		errors.Is(err, catalog.ErrProbeNotPermitted), errors.Is(err, catalog.ErrProbeLeaseExpired):

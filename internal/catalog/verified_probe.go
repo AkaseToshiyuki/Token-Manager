@@ -145,6 +145,9 @@ func (repository *Repository) UpdateFromVerifiedProbe(
 	}
 	defer tx.Rollback()
 
+	if err := current.CheckCredentialDestination(input.BaseURL, credentialMode); err != nil {
+		return Backend{}, err
+	}
 	fields := UpdateBackendInput{
 		Name:               input.Name,
 		BaseURL:            input.BaseURL,

@@ -342,7 +342,7 @@ function BackendForm({
             />
             <small>
               {editing?.credential.configured
-                ? '已保存加密凭据；留在“保留”即可继续使用。'
+                ? '已保存加密凭据。更改协议、主机或端口时，请为新地址重新输入 Bearer Token 或选择无鉴权。'
                 : '提交或测试后立即从表单清除。'}
             </small>
           </div>
