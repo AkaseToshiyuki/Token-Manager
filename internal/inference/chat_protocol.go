@@ -303,7 +303,7 @@ func walkJSON(raw []byte, root jsonShape) error {
 					return errInvalidChatRequest
 				}
 				seen[key] = struct{}{}
-				if err := walk(depth + 1, shape.field(key)); err != nil {
+				if err := walk(depth+1, shape.field(key)); err != nil {
 					return err
 				}
 			}
@@ -317,7 +317,7 @@ func walkJSON(raw []byte, root jsonShape) error {
 				if limit != 0 && count >= limit {
 					return errInvalidChatRequest
 				}
-				if err := walk(depth + 1, child); err != nil {
+				if err := walk(depth+1, child); err != nil {
 					return err
 				}
 			}
