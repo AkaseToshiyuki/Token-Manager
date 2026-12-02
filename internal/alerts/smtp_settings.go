@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 )
 
+var ErrPasswordDestinationChanged = errors.New("SMTP account or destination changed without replacing or clearing the password")
+
 type smtpConfiguration struct {
 	VersionID string
 	Settings  SMTPSettings
@@ -75,6 +77,9 @@ func (repository *Repository) UpdateSMTPSettings(ctx context.Context, input Upda
 	switch input.PasswordAction {
 	case PasswordRetain:
 		if current.Envelope != nil {
+			if !sameSMTPAccount(current.Settings, input) {
+				return SMTPSettings{}, ErrPasswordDestinationChanged
+			}
 			plaintext, openErr := repository.cipher.open(current.VersionID, *current.Envelope)
 			if openErr != nil {
 				return SMTPSettings{}, openErr
@@ -290,6 +295,16 @@ func validEmailAddress(value string) bool {
 	}
 	parsed, err := mail.ParseAddress(value)
 	return err == nil && parsed.Name == "" && parsed.Address == value
+}
+
+func sameSMTPAccount(current SMTPSettings, input UpdateSMTPInput) bool {
+	sameHost := strings.EqualFold(current.Host, input.Host)
+	if !sameHost {
+		if ip := net.ParseIP(current.Host); ip != nil {
+			sameHost = ip.Equal(net.ParseIP(input.Host))
+		}
+	}
+	return sameHost && current.Port == input.Port && current.Username == input.Username && current.TLSMode == input.TLSMode
 }
 
 func smtpSettingsEqual(current SMTPSettings, input UpdateSMTPInput) bool {

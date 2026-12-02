@@ -33,7 +33,7 @@ GET  /api/admin/v1/notification-deliveries
 ```
 
 - SMTP 配置包含 enabled、host、port、`starttls|tls`、可选 username/password、from address 和 1–20 个收件人。只允许强制 STARTTLS 或隐式 TLS，不提供明文降级。
-- password 在普通响应、日志、审计和邮件中永不返回。请求省略 password 表示保留，`null` 表示清除，字符串表示替换；username 与 password 必须同时存在或同时为空。
+- password 在普通响应、日志、审计和邮件中永不返回。请求省略 password 表示保留，`null` 表示清除，字符串表示替换；username 与 password 必须同时存在或同时为空。已有密码时，主机、端口、TLS 模式或用户名发生变化，必须显式替换密码，或清空用户名并显式清除密码；否则返回 HTTP 400 `validation_failed`，不保存新版本。等价的主机拼写及仅修改收件人、发件人或启用状态可保留密码。
 - 密码使用数据库外 master key 的 AES-256-GCM 加密，AAD 绑定 channel/version；数据库只保存 ciphertext、nonce、算法和 key id。
 - 每次有效修改都创建不可变 channel version。已经进入 outbox 的邮件绑定当时版本，后续修改主机、收件人或凭据不会改变历史待投递消息。
 

@@ -113,6 +113,15 @@ INSERT INTO backend_health_events(
 		t.Fatalf("configured SMTP=%d body=%s", configured.Code, configured.Body.String())
 	}
 	var ciphertext []byte
+	moved := serve(t, handler, http.MethodPut, "/api/admin/v1/notification-settings/smtp", `{
+        "revision":1,"enabled":false,"host":"other.example.test","port":587,
+        "tls_mode":"starttls","username":"mailer@example.test",
+        "from_address":"mailer@example.test","recipients":["owner@example.test"]
+    }`, headers, session, csrf)
+	assertErrorCode(t, moved, http.StatusBadRequest, "validation_failed")
+	if !strings.Contains(moved.Body.String(), "重新输入密码") {
+		t.Fatal("SMTP destination rejection should explain how to update the password")
+	}
 	if err := database.DB().QueryRow(`SELECT password_ciphertext FROM notification_channel_versions WHERE version = 1`).Scan(&ciphertext); err != nil ||
 		strings.Contains(string(ciphertext), "smtp-secret-value") {
 		t.Fatalf("SMTP ciphertext err=%v value=%q", err, ciphertext)

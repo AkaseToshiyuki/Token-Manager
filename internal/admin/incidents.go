@@ -75,6 +75,8 @@ func alertAuditContext(request *http.Request, user auth.User) context.Context {
 
 func (handler *handler) writeIncidentError(response http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, alerts.ErrPasswordDestinationChanged):
+		writeError(response, http.StatusBadRequest, "validation_failed", "SMTP 主机、端口、TLS 模式或用户名已改变，请重新输入密码，或同时清除用户名和已保存密码。")
 	case errors.Is(err, alerts.ErrInvalidInput):
 		writeError(response, http.StatusBadRequest, "validation_failed", "告警请求参数无效")
 	case errors.Is(err, alerts.ErrNotFound):
