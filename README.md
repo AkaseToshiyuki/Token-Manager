@@ -1,5 +1,7 @@
 # TokenManager
 
+当前发行版：**0.0.5**。使用 `tokenmanager --version` 检查已安装版本；发行变更见 [CHANGELOG.md](CHANGELOG.md)。
+
 TokenManager 是一个面向 llama.cpp、vLLM、SGLang 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
 
 > 当前状态：工程可构建和本地安装运行，已提供安全的首次 Owner、多个加密后端、provider/模型发现、证据化能力元数据、主动健康监测与熔断、逻辑路由池管理、可按需查看的 API Key、OpenAI/Claude 文本 JSON/SSE、0–10 严格优先队列、API Key 并发/RPM/TPM/日月 Token 限额、预测完成时间负载选择与实时压力快照 Web、可信 usage/性能统计 Web、版本化定价与 Key 绑定 Web、实时账本、幂等内部账单/CSV，以及可持久恢复的后端 incident、加密 SMTP 配置、异步重试邮件与告警 Web。工具/多模态、能力手工覆盖、上游引擎指标、队列公平扩展和预计算聚合仍是规划。

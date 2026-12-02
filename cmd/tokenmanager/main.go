@@ -21,6 +21,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println("TokenManager 0.0.5")
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(runWithInput(ctx, os.Args[1:], os.Getenv, os.Stdin, os.Stderr))

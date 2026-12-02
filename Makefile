@@ -47,7 +47,7 @@ lint: ## 运行 Go vet 和前端 lint
 test: test-go test-web ## 运行后端和前端单元测试
 
 test-go: ## 运行 Go 单元测试
-	$(GO) test $(GO_PACKAGES)
+	umask 077; $(GO) test $(GO_PACKAGES)
 
 test-web: ## 运行前端单元测试
 	$(NPM) --prefix $(WEB_DIR) test
@@ -57,7 +57,7 @@ test-install: ## 运行安装与服务脚本回归测试
 	./scripts/dev_test.sh
 
 test-race: ## 使用 Go race detector 运行测试
-	$(GO) test -race $(GO_PACKAGES)
+	umask 077; $(GO) test -race $(GO_PACKAGES)
 
 go-check: ## 运行全部 Go 质量门禁
 	@unformatted="$$(find . -type f -name '*.go' ! -path './.git/*' ! -path './vendor/*' ! -path './web/node_modules/*' -exec $(GOFMT) -l {} +)"; \
@@ -69,7 +69,7 @@ go-check: ## 运行全部 Go 质量门禁
 	$(GO) mod tidy -diff
 	$(GO) mod verify
 	$(GO) vet $(GO_PACKAGES)
-	$(GO) test $(GO_PACKAGES)
+	umask 077; $(GO) test $(GO_PACKAGES)
 
 web-install: ## 按 package-lock.json 安装前端依赖
 	$(NPM) --prefix $(WEB_DIR) ci
