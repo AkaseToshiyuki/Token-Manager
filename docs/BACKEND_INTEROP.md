@@ -4,7 +4,7 @@
 
 | 后端与官方契约 | 在管理页选择／探测 | 可对客户端声明的运行上下文 | 本轮真实证据（2026-12-02） |
 |---|---|---|---|
-| [vLLM](https://docs.vllm.ai/en/latest/serving/online_serving/) | vLLM 或自动；`/version`、`/health`、`/v1/models` | 每个模型的有效 `max_model_len` | S331 四个已配置可路由上游的模型目录均实测为 262144；该项是**元数据**证据，生成验收另列 |
+| [vLLM](https://docs.vllm.ai/en/latest/serving/online_serving/) | vLLM 或自动；`/version`、`/health`、`/v1/models` | 每个模型的有效 `max_model_len` | S331 四个已配置可路由上游的模型目录均为 262144；其中一个空闲目标另已实测[流式工具、结果回传、断连](MAINSTREAM_INTEROP.md)，不是生产压测 |
 | [SGLang](https://docs.sglang.io/docs/basic_usage/openai_api) | SGLang 或自动；`/model_info`（旧版回退 `/get_model_info`）、`/ready`（旧版回退 `/health`）、`/v1/models` | 模型卡明确提供 `max_model_len` 才采用 | 冻结字段的模拟契约；未连接运行中的 SGLang |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/58728bdbf042/tools/server/server-models.cpp) | llama.cpp 或自动；`/props` 区分单模型和 router，`/health`、`/v1/models` | 仅无歧义单模型的 `default_generation_settings.n_ctx`（单 slot），绝不采用训练窗、router 模板或总 slot 数 | 真实 b9675、commit 58728bdbf042：离线空 router（健康 200、目录 200/0 项）及单模型 CPU 网关工作流，见下 |
 | [Ollama](https://docs.ollama.com/api/openai-compatibility) | 选「通用 OpenAI-compatible」，例如 `http://127.0.0.1:11434/v1`；使用 `/v1/models`，不使用 `/api/chat` | 通用目录不证明本次运行的窗口，未知则省略 | 合成 HTTP 目录及真实数据库/路由逻辑测试；未连接实际 Ollama |

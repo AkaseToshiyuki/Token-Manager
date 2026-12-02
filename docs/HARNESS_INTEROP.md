@@ -8,7 +8,9 @@
 |---|---|---|
 | DSH / OpenAI Chat Completions | 文本块、`store:false`、函数声明、流式工具参数、结果回传后继续生成 | 使用普通 Chat Completions 适配器；物理后端必须支持 tool calling |
 | Anthropic Messages | 文本、客户端 `tool_use` / `tool_result`、具名 SSE、末尾用量及并行工具索引隔离 | 接口版本 `2023-06-01`；不是对 Claude Code 的 beta、服务端工具或订阅登录的承诺 |
-| OpenAI Responses / Codex、Gemini 原生、MCP 服务端 | 未实现，属规划 | 它们不是 Chat Completions 的别名。客户端自行运行 MCP 工具，再通过支持的函数协议回传结果，不要求网关充当 MCP 服务器 |
+| Codex CLI / 无状态 OpenAI Responses | 0.1.1 候选见[协议与启动配置](CODEX_RESPONSES.md) | 不代理托管工具或持久会话 |
+| Gemini CLI | 0.1.1 候选的[客户端回环桥](GEMINI_LOCAL.md) | 不在管理/推理监听器上暴露 Google 原生端口 |
+| MCP 服务端 | 未实现，属规划 | 客户端自行运行 MCP 工具并通过函数协议回传结果 |
 
 网关不执行工具，不将提示词、参数、工具结果或响应写入账本。有新一轮结果时仍要携带完整历史并通过原有 ACL、配额和优先级调度。支持的字段、大小限制和并行流行为见[推理契约 §8.3](INFERENCE_ACCESS_CONTRACT.md#83-harness-工具互操作实现验收契约)。能列出模型并不能证明物理后端能生成工具调用。
 
