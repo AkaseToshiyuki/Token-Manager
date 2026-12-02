@@ -17,6 +17,7 @@ type Endpoint string
 const (
 	EndpointChatCompletions Endpoint = "chat_completions"
 	EndpointMessages        Endpoint = "messages"
+	EndpointResponses       Endpoint = "responses"
 )
 
 type FinalStatus string

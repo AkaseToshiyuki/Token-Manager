@@ -470,7 +470,7 @@ func finalDigest(value normalizedFinal) ([32]byte, error) {
 }
 
 func validProtocolEndpoint(protocol Protocol, endpoint Endpoint) bool {
-	return protocol == ProtocolOpenAI && endpoint == EndpointChatCompletions ||
+	return protocol == ProtocolOpenAI && (endpoint == EndpointChatCompletions || endpoint == EndpointResponses) ||
 		protocol == ProtocolClaude && endpoint == EndpointMessages
 }
 

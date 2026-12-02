@@ -24,6 +24,10 @@ type OpenAIChatHandler interface {
 	ServeChat(http.ResponseWriter, *http.Request, apikey.Principal)
 }
 
+type openAIResponsesHandler interface {
+	ServeResponses(http.ResponseWriter, *http.Request, apikey.Principal)
+}
+
 type inferencePrincipalKey struct{}
 
 // NewOpenAIHandler exposes the OpenAI-compatible inference security domain.
@@ -75,6 +79,15 @@ func NewOpenAIHandler(
 			chats.ServeChat(response, request, principal)
 		},
 	)))
+	mux.Handle("POST /v1/responses", requireOpenAIPrincipal(authenticator, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, ok := r.Context().Value(inferencePrincipalKey{}).(apikey.Principal)
+		handler, implemented := chats.(openAIResponsesHandler)
+		if !ok || !implemented {
+			writeOpenAIError(w, http.StatusNotImplemented, "not_implemented", "Responses is not available.")
+			return
+		}
+		handler.ServeResponses(w, r, p)
+	})))
 	return mux
 }
 
