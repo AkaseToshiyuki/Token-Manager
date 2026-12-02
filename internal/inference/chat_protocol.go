@@ -32,6 +32,7 @@ type chatRequest struct {
 	Stream              bool            `json:"stream,omitempty"`
 	Temperature         *float64        `json:"temperature,omitempty"`
 	TopP                *float64        `json:"top_p,omitempty"`
+	TopK                *int            `json:"top_k,omitempty"`
 	MaxTokens           *int            `json:"max_tokens,omitempty"`
 	MaxCompletionTokens *int            `json:"max_completion_tokens,omitempty"`
 	Stop                json.RawMessage `json:"stop,omitempty"`
@@ -107,6 +108,7 @@ func validateChatRequest(request chatRequest) error {
 	}
 	if request.Temperature != nil && (!finiteRange(*request.Temperature, 0, 2)) ||
 		request.TopP != nil && (!finiteRange(*request.TopP, 0, 1)) ||
+		request.TopK != nil && (*request.TopK < 1 || *request.TopK > 65536) ||
 		request.PresencePenalty != nil && (!finiteRange(*request.PresencePenalty, -2, 2)) ||
 		request.FrequencyPenalty != nil && (!finiteRange(*request.FrequencyPenalty, -2, 2)) {
 		return errInvalidChatRequest
