@@ -58,6 +58,21 @@ func TestEmptyModelGrantsAreArraysOnCreateAndList(t *testing.T) {
 	}
 }
 
+func TestOwnerInferenceListeners(t *testing.T) {
+	f := newAPIKeyHTTPFixture(t)
+	defer f.store.Close()
+	const path = "/api/admin/v1/inference-listeners"
+	if serve(t, f.handler, http.MethodGet, path, "", nil).Code != http.StatusUnauthorized {
+		t.Fatal("anonymous listener metadata should be denied")
+	}
+	got := serve(t, f.handler, http.MethodGet, path, "", nil, f.session)
+	var v map[string]*inferenceListener
+	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &v) != nil || len(v) != 2 ||
+		v["openai"] == nil || *v["openai"] != (inferenceListener{Port: 19091}) || v["claude"] != nil {
+		t.Fatal("expected configured OpenAI port, wildcard host and disabled Claude listener")
+	}
+}
+
 func TestAPIKeyManagementAPIAllowsExplicitOwnerReveal(t *testing.T) {
 	fixture := newAPIKeyHTTPFixture(t)
 	defer fixture.store.Close()
@@ -292,8 +307,10 @@ INSERT INTO logical_models (
 		t.Fatal(err)
 	}
 	return apiKeyHTTPFixture{
-		handler: NewHandler(authService, Options{MaxJSONBodyBytes: 64 << 10, APIKeys: repository}),
-		store:   database, repository: repository, ownerID: setup.User.ID,
+		handler: NewHandler(authService, Options{MaxJSONBodyBytes: 64 << 10, APIKeys: repository, InferenceAddresses: func() map[string]string {
+			return map[string]string{"openai": "[::]:19091", "admin": "127.0.0.1:9394"}
+		}}),
+		store: database, repository: repository, ownerID: setup.User.ID,
 		session: &http.Cookie{Name: SessionCookieName, Value: setup.Session.Token},
 		csrf:    &http.Cookie{Name: CSRFCookieName, Value: setup.Session.CSRFToken},
 	}

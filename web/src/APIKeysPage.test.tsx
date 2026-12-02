@@ -263,6 +263,11 @@ describe('API Key management page', () => {
       if (url === '/api/admin/v1/api-keys/key-1/reveal') {
         return response({ resource: resource(), api_key: initialRaw });
       }
+      if (url === '/api/admin/v1/inference-listeners')
+        return response({
+          openai: { host: '', port: 19091 },
+          claude: { host: '::1', port: 19092 },
+        });
       throw new Error(`unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -273,6 +278,13 @@ describe('API Key management page', () => {
     expect(document.body.textContent).not.toContain(initialRaw);
 
     await user.click(screen.getByRole('button', { name: '查看 Key' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain(
+      'http://' + window.location.hostname + ':19091/v1/chat/completions',
+    );
+    expect(dialog.textContent).toContain('http://[::1]:19092/v1/messages');
+    expect(dialog.textContent).toContain('此 Key 已开通');
+    expect(dialog.textContent).toContain('此 Key 未开通');
     expect(await screen.findByText(initialRaw)).toBeTruthy();
     const revealRequest = requests[requests.length - 1];
     expect(revealRequest?.url).toBe('/api/admin/v1/api-keys/key-1/reveal');

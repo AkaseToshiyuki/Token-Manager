@@ -33,15 +33,16 @@ const (
 
 // Options controls HTTP-only security policy; identity policy lives in auth.
 type Options struct {
-	CookieSecure     bool
-	MaxJSONBodyBytes int64
-	Backends         *backendservice.ManagementService
-	APIKeys          *apikey.Repository
-	Catalog          *catalog.Repository
-	Metering         *metering.Repository
-	Billing          *billing.Repository
-	Alerts           *alerts.Repository
-	RuntimePressure  *scheduler.Broker
+	InferenceAddresses func() map[string]string
+	CookieSecure       bool
+	MaxJSONBodyBytes   int64
+	Backends           *backendservice.ManagementService
+	APIKeys            *apikey.Repository
+	Catalog            *catalog.Repository
+	Metering           *metering.Repository
+	Billing            *billing.Repository
+	Alerts             *alerts.Repository
+	RuntimePressure    *scheduler.Broker
 }
 
 // NewHandler returns the stage-one management API.
@@ -57,6 +58,7 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	mux.HandleFunc("POST /api/admin/v1/auth/login", handler.login)
 	mux.HandleFunc("POST /api/admin/v1/auth/logout", handler.logout)
 	mux.HandleFunc("GET /api/admin/v1/auth/session", handler.session)
+	mux.HandleFunc("GET /api/admin/v1/inference-listeners", handler.inferenceListeners)
 	if options.Backends != nil {
 		handler.registerBackendRoutes(mux)
 	}

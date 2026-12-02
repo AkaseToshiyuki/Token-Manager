@@ -4054,6 +4054,8 @@ select:focus-visible {
 }
 
 .secret-dialog__card {
+  max-height: 90dvh;
+  overflow-y: auto;
   position: relative;
   width: min(590px, 100%);
   padding: 28px;
@@ -4577,4 +4579,16 @@ select:focus-visible {
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 12px;
   margin: 16px 0;
+}
+.inference-addresses {
+  display: grid;
+  gap: 0.6rem;
+  padding: 1rem;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.inference-addresses h3,
+.inference-addresses p {
+  margin: 0;
 }

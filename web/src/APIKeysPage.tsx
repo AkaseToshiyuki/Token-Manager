@@ -12,7 +12,16 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import InferenceAddresses from './InferenceAddresses';
 import APIKeyGroups from './APIKeyGroups';
 import {
   AdminApiError,
@@ -20,9 +29,11 @@ import {
   type APIKeyLimits,
   type APIKeyResource,
   type APIKeyScope,
+  type InferenceListeners,
   type LogicalModelResource,
   adminErrorMessage,
   createAPIKey,
+  getInferenceListeners,
   listAPIKeys,
   listLogicalModels,
   patchAPIKey,
@@ -162,7 +173,7 @@ function KeyEditor({
   logicalModels: LogicalModelResource[];
   onCancel: () => void;
   onSaved: (resource: APIKeyResource) => void;
-  onIssued: (title: string, value: string) => void;
+  onIssued: (title: string, value: string, scopes: APIKeyScope[]) => void;
   onConflict: (message: string) => Promise<void>;
 }) {
   const [form, setForm] = useState<KeyFormState>(() => formFor(editing));
@@ -214,7 +225,7 @@ function KeyEditor({
       } else {
         const issued = await createAPIKey(parsed.input);
         onSaved(issued.resource);
-        onIssued('新 API Key', issued.api_key);
+        onIssued('新 API Key', issued.api_key, issued.resource.scopes);
       }
     } catch (cause) {
       if (cause instanceof AdminApiError && cause.code === 'revision_conflict') {
@@ -389,6 +400,7 @@ function KeyEditor({
 }
 
 export function SecretDialog({
+  children,
   title,
   value,
   expiresAt,
@@ -397,6 +409,7 @@ export function SecretDialog({
   title: string;
   value: string;
   expiresAt: number;
+  children?: ReactNode;
   onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -443,6 +456,7 @@ export function SecretDialog({
         <h2 id="secret-title">{title}</h2>
         <p>请勿将完整 Key 分享给无关人员。</p>
         <code className="secret-value">{value}</code>
+        {children}
         <div className="secret-dialog__actions">
           <button className="button button--primary" type="button" onClick={() => void copy()}>
             {copied ? <Check size={16} /> : <Clipboard size={16} />}
@@ -559,13 +573,18 @@ export default function APIKeysPage() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<APIKeyResource | null>(null);
   const [busyID, setBusyID] = useState('');
-  const [secret, setSecret] = useState<{ title: string; value: string; expiresAt: number } | null>(
-    null,
-  );
+  const [listeners, setListeners] = useState<InferenceListeners | null>();
+  const [secret, setSecret] = useState<{
+    title: string;
+    value: string;
+    expiresAt: number;
+    scopes: APIKeyScope[];
+  } | null>(null);
   const [rotationTarget, setRotationTarget] = useState<APIKeyResource | null>(null);
   const [rotationPending, setRotationPending] = useState(false);
   const active = useRef(true);
   const loadAttempt = useRef(0);
+  const listenerAttempt = useRef(0);
   const rotationAttempt = useRef(0);
   const rotationInFlight = useRef(false);
   const closeSecret = useCallback(() => setSecret(null), []);
@@ -581,6 +600,15 @@ export default function APIKeysPage() {
 
   const load = useCallback(async () => {
     const attempt = ++loadAttempt.current;
+    const listenerRequest = ++listenerAttempt.current;
+    void getInferenceListeners().then(
+      (result) => {
+        if (active.current && listenerRequest === listenerAttempt.current) setListeners(result);
+      },
+      () => {
+        if (active.current && listenerRequest === listenerAttempt.current) setListeners(null);
+      },
+    );
     setLoading(true);
     setError('');
     const [keys, models] = await Promise.allSettled([listAPIKeys(), listLogicalModels()]);
@@ -640,6 +668,7 @@ export default function APIKeysPage() {
       setNotice('');
       setSecret({
         title: `${resource.name} 的 API Key`,
+        scopes: issued.resource.scopes,
         value: issued.api_key,
         expiresAt: Date.now() + 60_000,
       });
@@ -664,6 +693,7 @@ export default function APIKeysPage() {
       setRotationTarget(null);
       setSecret({
         title: `${target.name} 的新 API Key`,
+        scopes: issued.resource.scopes,
         value: issued.api_key,
         expiresAt: Date.now() + 60_000,
       });
@@ -741,6 +771,7 @@ export default function APIKeysPage() {
         </div>
       )}
 
+      <InferenceAddresses listeners={listeners} />
       <section className="key-summary" aria-label="API Key 概况">
         <article>
           <KeyRound size={18} />
@@ -787,7 +818,9 @@ export default function APIKeysPage() {
             setEditing(null);
           }}
           onSaved={replace}
-          onIssued={(title, value) => setSecret({ title, value, expiresAt: Date.now() + 60_000 })}
+          onIssued={(title, value, scopes) =>
+            setSecret({ title, value, scopes, expiresAt: Date.now() + 60_000 })
+          }
           onConflict={conflict}
         />
       )}
@@ -923,7 +956,9 @@ export default function APIKeysPage() {
           value={secret.value}
           expiresAt={secret.expiresAt}
           onClose={closeSecret}
-        />
+        >
+          <InferenceAddresses listeners={listeners} scopes={secret.scopes} />
+        </SecretDialog>
       )}
     </div>
   );

@@ -246,15 +246,16 @@ func (a *App) buildListeners() error {
 	}
 
 	adminAPI := admin.NewHandler(a.auth, admin.Options{
-		CookieSecure:     a.config.Security.SessionCookieSecure,
-		MaxJSONBodyBytes: a.config.Security.MaxJSONBodyBytes,
-		Backends:         a.backendManagement,
-		APIKeys:          a.apiKeys,
-		Catalog:          a.catalog,
-		Metering:         a.metering,
-		Billing:          a.billing,
-		Alerts:           a.alerts,
-		RuntimePressure:  a.schedulerBroker,
+		InferenceAddresses: a.Addresses,
+		CookieSecure:       a.config.Security.SessionCookieSecure,
+		MaxJSONBodyBytes:   a.config.Security.MaxJSONBodyBytes,
+		Backends:           a.backendManagement,
+		APIKeys:            a.apiKeys,
+		Catalog:            a.catalog,
+		Metering:           a.metering,
+		Billing:            a.billing,
+		Alerts:             a.alerts,
+		RuntimePressure:    a.schedulerBroker,
 	})
 	definitions := []struct {
 		name    string

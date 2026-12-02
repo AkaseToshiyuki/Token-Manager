@@ -175,6 +175,30 @@ export interface LogicalModelPatch extends Partial<LogicalModelInput> {
 
 export type APIKeyScope = 'openai' | 'claude';
 
+export type InferenceListeners = Record<APIKeyScope, { host: string; port: number } | null>;
+
+export async function getInferenceListeners(fetcher?: Fetcher): Promise<InferenceListeners> {
+  const body = await request(
+    '/api/admin/v1/inference-listeners',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body)) throw new Error('无法读取调用地址');
+  for (const k of ['openai', 'claude']) {
+    const x = body[k];
+    if (
+      x !== null &&
+      (!isRecord(x) ||
+        typeof x.host !== 'string' ||
+        !Number.isInteger(x.port) ||
+        Number(x.port) < 1 ||
+        Number(x.port) > 65535)
+    )
+      throw new Error('无法读取调用地址');
+  }
+  return body as InferenceListeners;
+}
+
 export interface APIKeyLimits {
   max_concurrency: number | null;
   requests_per_minute: number | null;

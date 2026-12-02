@@ -206,6 +206,8 @@ PATCH 额外要求 `revision`；其他字段可以省略，但 `targets` 一旦�
 
 ### 6.2 API Key 创建与按需查看
 
+Owner 在 API Keys 页及创建、查看、轮换后的凭据弹窗中可查看两个协议的 SDK Base URL 和完整 POST 地址。只读接口 `GET /api/admin/v1/inference-listeners` 只返回推理监听的主机与端口，停用协议为 null。通配监听在界面中使用管理页面的主机名，不沿用管理端口或 HTTPS 协议；这些是网关原生 HTTP 直连地址，不是反向代理的外部 URL，也不是上游模型地址。显示地址不代表授予权限，页面不得向推理端发送管理凭据或自动发起推理。
+
 ```json
 {
   "name": "team-agent",
