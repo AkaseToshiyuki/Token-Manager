@@ -46,7 +46,7 @@ func readClaudeRequest(request *http.Request) (claudeRequest, []byte, float64, e
 		clear(raw)
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
-	if err := rejectDuplicateJSONKeys(raw); err != nil {
+	if err := walkJSON(raw, shapeRequest); err != nil {
 		clear(raw)
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
