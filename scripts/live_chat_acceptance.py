@@ -82,6 +82,8 @@ class Endpoint:
                 require(not event.get("error"), "in-stream error")
                 if event.get("usage"):
                     usage = event["usage"].get("total_tokens")
+                    require(usage is None or type(usage) is int and 0 <= usage <= 2**53 - 1,
+                            "invalid usage counter")
                 for choice in event.get("choices", []):
                     require(choice.get("index") == 0, "unexpected choice index")
                     delta = choice.get("delta") or {}
@@ -115,6 +117,7 @@ def main():
     args = parser.parse_args()
     def stop(_signum, _frame):
         raise AcceptanceFailure("20-second total wall-clock budget exhausted; no retry")
+    require(hasattr(signal, "SIGALRM"), "this bounded smoke requires a POSIX alarm")
     signal.signal(signal.SIGALRM, stop)
     signal.alarm(20)
     api = Endpoint(args.base, args.model)
