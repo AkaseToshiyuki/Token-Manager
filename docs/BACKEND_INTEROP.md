@@ -16,6 +16,8 @@ Ollama 本地原生服务通常不要求上游 Key；网关给客户端签发的
 
 ## 重现与发布判断
 
+尚未实现的运行窗补全：当前通用后端不会携带其凭据主动试探厂商管理路径。[Ollama 正在运行模型 API](https://docs.ollama.com/api/ps)有每个运行模型的 `context_length`；[LM Studio 目录](https://lmstudio.ai/docs/developer/rest/list)有 `loaded_instances[].config.context_length`。这与已下载模型的最大窗口不同。后续专用探测需显式绑定后端类型/目标与授权，对当前请求的模型或已加载实例无歧义匹配；未加载、无法鉴权或含混时不报值。不能仅因厂商文档存在这些字段，就把当前通用适配器标为自动支持。
+
 1. 后端层：`go test ./internal/provider ./internal/backendservice ./internal/catalog`。包含原生指纹、拒绝歧义运行窗、受限凭据、实际 TCP/临时 SQLite 上的通用模型目录（含仅有 ID）→ 健康 → 建路由 → 授权列出和分发；此处上游是合成服务而非五套引擎实机。
 2. 协议层：`go test ./internal/inference` 使用合成 OpenAI 上游验证文本 JSON、SSE 完结、工具增量与回传、计量及错误路径。这是网关共同协议的回归，不是证明某个模型会正确选用工具。Ollama 的工具能力取决于具体模型；LM Studio 在[工具文档](https://lmstudio.ai/docs/developer/openai-compat/tools)中区分具体模型与解析方式。
 3. 实际编码工作流：在**获准的实验实例**上用已安装、已加载的聊天/编码模型建立独立测试路由和受限测试 Key；检查非流文本、多轮 SSE、单/并行工具参数分段及工具结果回传、逻辑模型名和实际用量（缺失保持未知）。记录引擎版本与模型/模板/参数、客户端版本及逐项结果。当前矩阵不把未执行的五引擎编码验收标为通过。
