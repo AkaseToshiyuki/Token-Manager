@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -46,12 +47,13 @@ func (repository *Repository) GetDispatchModel(
 	defer tx.Rollback()
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(logicalModelGrants)), ",")
 	var model DispatchModel
+	var rules string
 	err = tx.QueryRowContext(ctx, `
-SELECT id, name, revision
+SELECT id, name, revision, routing_rules
 FROM logical_models
 WHERE name = ? AND id IN (`+placeholders+`)
   AND archived_at IS NULL AND enabled = 1`, arguments...).Scan(
-		&model.ID, &model.Name, &model.Revision,
+		&model.ID, &model.Name, &model.Revision, &rules,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DispatchModel{}, ErrLogicalModelNotFound
@@ -60,6 +62,11 @@ WHERE name = ? AND id IN (`+placeholders+`)
 		return DispatchModel{}, fmt.Errorf("resolve dispatch LogicalModel: %w", err)
 	}
 
+	if rules != "[]" {
+		if err := json.Unmarshal([]byte(rules), &model.Rules); err != nil {
+			return DispatchModel{}, err
+		}
+	}
 	rows, err := tx.QueryContext(ctx, `
 SELECT
     p.id, b.id, b.revision, b.base_url, p.upstream_model_id,

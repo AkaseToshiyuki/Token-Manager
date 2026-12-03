@@ -154,7 +154,15 @@ func (service *Service) proxyInference(
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
 		protocolError(w, r, status, code, message)
 	}
-	dispatch, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
+	resolve := func() (catalog.DispatchModel, error) {
+		model, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
+		if err != nil {
+			return model, err
+		}
+		model, _, err = model.ResolveRules(catalog.RouteRequest{KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimatedTokens})
+		return model, err
+	}
+	dispatch, err := resolve()
 	if err != nil {
 		service.writeCatalogError(response, request, err, writeError)
 		return
@@ -216,7 +224,7 @@ func (service *Service) proxyInference(
 				service.writeDispatchError(response, request, err, writeError)
 				return
 			}
-			refreshed, refreshErr := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
+			refreshed, refreshErr := resolve()
 			if refreshErr != nil {
 				lease.Release()
 				service.writeCatalogError(response, request, refreshErr, writeError)

@@ -19,6 +19,7 @@ type routeTargetRequest struct {
 }
 
 type createLogicalModelRequest struct {
+	Rules       []catalog.RouteRule  `json:"rules,omitempty"`
 	Name        string               `json:"name"`
 	Description string               `json:"description"`
 	Enabled     bool                 `json:"enabled"`
@@ -26,6 +27,7 @@ type createLogicalModelRequest struct {
 }
 
 type patchLogicalModelRequest struct {
+	Rules       *[]catalog.RouteRule `json:"rules,omitempty"`
 	Revision    int64
 	Name        *string
 	Description *string
@@ -35,6 +37,7 @@ type patchLogicalModelRequest struct {
 
 func (request *patchLogicalModelRequest) UnmarshalJSON(document []byte) error {
 	type wirePatch struct {
+		Rules       *[]catalog.RouteRule  `json:"rules,omitempty"`
 		Revision    int64                 `json:"revision"`
 		Name        *string               `json:"name,omitempty"`
 		Description *string               `json:"description,omitempty"`
@@ -54,12 +57,13 @@ func (request *patchLogicalModelRequest) UnmarshalJSON(document []byte) error {
 	if err := json.Unmarshal(document, &fields); err != nil {
 		return err
 	}
-	for _, name := range []string{"name", "description", "enabled", "targets"} {
+	for _, name := range []string{"name", "description", "enabled", "targets", "rules"} {
 		if value, exists := fields[name]; exists && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return errors.New("patch field cannot be null")
 		}
 	}
 	request.Revision = wire.Revision
+	request.Rules = wire.Rules
 	request.Name = wire.Name
 	request.Description = wire.Description
 	request.Enabled = wire.Enabled
@@ -68,7 +72,7 @@ func (request *patchLogicalModelRequest) UnmarshalJSON(document []byte) error {
 }
 
 func (request patchLogicalModelRequest) hasMutation() bool {
-	return request.Name != nil || request.Description != nil || request.Enabled != nil || request.Targets != nil
+	return request.Rules != nil || request.Name != nil || request.Description != nil || request.Enabled != nil || request.Targets != nil
 }
 
 type routeTargetResponse struct {
@@ -86,6 +90,7 @@ type routeTargetResponse struct {
 }
 
 type logicalModelResponse struct {
+	Rules       []catalog.RouteRule   `json:"rules,omitempty"`
 	ID          string                `json:"id"`
 	Name        string                `json:"name"`
 	Description string                `json:"description"`
@@ -165,7 +170,7 @@ func (handler *handler) createLogicalModel(response http.ResponseWriter, request
 	}
 	model, err := handler.catalog.CreateLogicalModel(ctx, catalog.CreateLogicalModelInput{
 		Name: body.Name, Description: body.Description,
-		Enabled: body.Enabled, Targets: logicalModelTargetInputs(body.Targets),
+		Rules: body.Rules, Enabled: body.Enabled, Targets: logicalModelTargetInputs(body.Targets),
 	})
 	if err != nil {
 		handler.writeLogicalModelError(response, err)
@@ -199,7 +204,7 @@ func (handler *handler) patchLogicalModel(response http.ResponseWriter, request 
 	}
 	input := catalog.UpdateLogicalModelInput{
 		Name: current.Name, Description: current.Description,
-		Enabled: current.Enabled, Targets: make([]catalog.RouteTargetInput, len(current.Targets)),
+		Rules: current.Rules, Enabled: current.Enabled, Targets: make([]catalog.RouteTargetInput, len(current.Targets)),
 	}
 	for index, target := range current.Targets {
 		input.Targets[index] = catalog.RouteTargetInput{
@@ -215,6 +220,9 @@ func (handler *handler) patchLogicalModel(response http.ResponseWriter, request 
 	}
 	if body.Enabled != nil {
 		input.Enabled = *body.Enabled
+	}
+	if body.Rules != nil {
+		input.Rules = *body.Rules
 	}
 	if body.Targets != nil {
 		input.Targets = logicalModelTargetInputs(*body.Targets)
@@ -283,7 +291,7 @@ func logicalModelResource(model catalog.LogicalModel) logicalModelResponse {
 	}
 	return logicalModelResponse{
 		ID: model.ID, Name: model.Name, Description: model.Description,
-		Enabled: model.Enabled, Revision: model.Revision, Targets: targets,
+		Enabled: model.Enabled, Revision: model.Revision, Targets: targets, Rules: model.Rules,
 		CreatedAt: model.CreatedAt, UpdatedAt: model.UpdatedAt,
 	}
 }

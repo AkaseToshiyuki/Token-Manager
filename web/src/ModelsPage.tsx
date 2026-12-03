@@ -1,3 +1,4 @@
+import RouteRulesEditor from './RouteRulesEditor';
 import {
   AlertTriangle,
   Check,
@@ -15,6 +16,7 @@ import {
   AdminApiError,
   type BackendResource,
   type LogicalModelInput,
+  type RouteRule,
   type LogicalModelResource,
   type PhysicalModelResource,
   adminErrorMessage,
@@ -85,6 +87,8 @@ function ModelEditor({
   const [description, setDescription] = useState(editing?.description ?? '');
   const [enabled, setEnabled] = useState(editing?.enabled ?? true);
   const [targets, setTargets] = useState<TargetDrafts>(() => targetDrafts(options, editing));
+  const [rules, setRules] = useState<RouteRule[]>(editing?.rules ?? []);
+  const [showRules, setShowRules] = useState(false);
   const [filter, setFilter] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -94,6 +98,7 @@ function ModelEditor({
     setDescription(editing?.description ?? '');
     setEnabled(editing?.enabled ?? true);
     setTargets(targetDrafts(options, editing));
+    setRules(editing?.rules ?? []);
     setError('');
   }, [editing, options]);
 
@@ -136,6 +141,16 @@ function ModelEditor({
     ) {
       return { error: '权重必须为 1–1000，并发上限必须为 1–1024。' };
     }
+    if (
+      rules.some(
+        (rule) =>
+          !rule.target_ids.length ||
+          rule.target_ids.some(
+            (id) => !normalized.some((target) => target.physical_model_id === id),
+          ),
+      )
+    )
+      return { error: '每条规则至少需要一个已选目标。' };
     if (enabled && !normalized.some((target) => target.enabled)) {
       return { error: '启用逻辑模型时至少需要一个已启用目标。' };
     }
@@ -145,6 +160,7 @@ function ModelEditor({
         description: description.trim(),
         enabled,
         targets: normalized,
+        ...(rules.length || editing?.rules?.length ? { rules } : {}),
       },
     };
   };
@@ -328,6 +344,26 @@ function ModelEditor({
             </div>
           )}
         </div>
+        <details
+          className="route-rules"
+          onToggle={(event) => setShowRules(event.currentTarget.open)}
+        >
+          <summary>路由规则{rules.length ? ` · ${rules.length}` : ''}</summary>
+          {showRules && (
+            <RouteRulesEditor
+              rules={rules}
+              change={setRules}
+              savedID={editing?.id}
+              disabled={saving}
+              targets={options
+                .filter(({ model }) => targets[model.id]?.selected)
+                .map(({ model, backend }) => ({
+                  id: model.id,
+                  name: backend.name + ' / ' + model.upstream_model_id,
+                }))}
+            />
+          )}
+        </details>
         <div className="key-form__actions">
           <button
             className="button button--primary"

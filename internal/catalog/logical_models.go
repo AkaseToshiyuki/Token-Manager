@@ -23,6 +23,10 @@ func (repository *Repository) CreateLogicalModel(ctx context.Context, input Crea
 	if err != nil {
 		return LogicalModel{}, err
 	}
+	rulesJSON, err := encodeRules(input.Rules, targets)
+	if err != nil {
+		return LogicalModel{}, err
+	}
 	if err := validateLogicalModelFields(input.Name, input.Description, input.Enabled, targets); err != nil {
 		return LogicalModel{}, err
 	}
@@ -54,8 +58,8 @@ func (repository *Repository) CreateLogicalModel(ctx context.Context, input Crea
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO logical_models (
-    id, name, description, enabled, revision, created_at, updated_at
-) VALUES (?, ?, ?, ?, 1, ?, ?)`, logicalModelID, input.Name, input.Description, boolInteger(input.Enabled), now, now); err != nil {
+    id, name, description, enabled, revision, created_at, updated_at, routing_rules
+) VALUES (?, ?, ?, ?, 1, ?, ?, ?)`, logicalModelID, input.Name, input.Description, boolInteger(input.Enabled), now, now, rulesJSON); err != nil {
 		return LogicalModel{}, mapLogicalModelWriteError("create LogicalModel", err)
 	}
 	if err := upsertRouteTargets(ctx, tx, logicalModelID, nil, targets, now); err != nil {
@@ -150,6 +154,10 @@ func (repository *Repository) UpdateLogicalModel(
 	if err != nil {
 		return LogicalModel{}, err
 	}
+	rulesJSON, err := encodeRules(input.Rules, targets)
+	if err != nil {
+		return LogicalModel{}, err
+	}
 	if err := validateLogicalModelFields(input.Name, input.Description, input.Enabled, targets); err != nil {
 		return LogicalModel{}, err
 	}
@@ -169,6 +177,10 @@ func (repository *Repository) UpdateLogicalModel(
 		return LogicalModel{}, err
 	}
 	changed := changedLogicalModelFields(current, input, targets)
+	previousRules, _ := json.Marshal(current.Rules)
+	if (len(current.Rules) > 0 || len(input.Rules) > 0) && string(previousRules) != rulesJSON {
+		changed = append(changed, "rules")
+	}
 	if len(changed) == 0 {
 		return LogicalModel{}, ErrNoChanges
 	}
@@ -179,9 +191,9 @@ func (repository *Repository) UpdateLogicalModel(
 	newRevision := expectedRevision + 1
 	result, err := tx.ExecContext(ctx, `
 UPDATE logical_models SET
-    name = ?, description = ?, enabled = ?, revision = ?, updated_at = ?
+    name = ?, description = ?, enabled = ?, revision = ?, updated_at = ?, routing_rules=?
 WHERE id = ? AND revision = ? AND archived_at IS NULL`,
-		input.Name, input.Description, boolInteger(input.Enabled), newRevision, now,
+		input.Name, input.Description, boolInteger(input.Enabled), newRevision, now, rulesJSON,
 		logicalModelID, expectedRevision)
 	if err != nil {
 		return LogicalModel{}, mapLogicalModelWriteError("update LogicalModel", err)
@@ -439,7 +451,7 @@ func containsString(values []string, expected string) bool {
 }
 
 const logicalModelSelect = `
-SELECT id, name, description, enabled, revision, created_at, updated_at, archived_at
+SELECT id, name, description, enabled, revision, created_at, updated_at, archived_at, routing_rules
 FROM logical_models `
 
 func logicalModelByID(ctx context.Context, query queryRower, logicalModelID string, includeArchived bool) (LogicalModel, error) {
@@ -466,11 +478,17 @@ func scanLogicalModel(scanner rowScanner) (LogicalModel, error) {
 	var model LogicalModel
 	var enabled int
 	var archived sql.NullInt64
+	var rules string
 	if err := scanner.Scan(
 		&model.ID, &model.Name, &model.Description, &enabled, &model.Revision,
-		&model.CreatedAt, &model.UpdatedAt, &archived,
+		&model.CreatedAt, &model.UpdatedAt, &archived, &rules,
 	); err != nil {
 		return LogicalModel{}, err
+	}
+	if rules != "[]" {
+		if err := json.Unmarshal([]byte(rules), &model.Rules); err != nil {
+			return LogicalModel{}, err
+		}
 	}
 	model.Enabled = enabled == 1
 	if archived.Valid {
@@ -552,7 +570,7 @@ func (repository *Repository) appendLogicalModelAudit(
 		return fmt.Errorf("%w: invalid LogicalModel audit", ErrInvalidInput)
 	}
 	for _, field := range changed {
-		if field != "name" && field != "description" && field != "enabled" && field != "targets" && field != "archived_at" {
+		if field != "name" && field != "description" && field != "enabled" && field != "targets" && field != "archived_at" && field != "rules" {
 			return fmt.Errorf("%w: invalid LogicalModel audit field", ErrInvalidInput)
 		}
 	}

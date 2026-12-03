@@ -153,7 +153,17 @@ export interface LogicalModelTarget {
   updated_at: number;
 }
 
+export interface RouteRule {
+  key_id?: string;
+  protocol?: string;
+  endpoint?: string;
+  min_tokens?: number;
+  max_tokens?: number;
+  target_ids: string[];
+}
+
 export interface LogicalModelResource {
+  rules?: RouteRule[];
   id: string;
   name: string;
   description: string;
@@ -173,6 +183,7 @@ export interface LogicalModelTargetInput {
 }
 
 export interface LogicalModelInput {
+  rules?: RouteRule[];
   name: string;
   description: string;
   enabled: boolean;
@@ -1431,6 +1442,34 @@ export async function listBackendModels(
   return result;
 }
 
+export async function explainRouting(id: string, key: string, endpoint: string, tokens: number) {
+  const body = await request(`/api/admin/v1/logical-models/${encodeURIComponent(id)}/explain`, {
+    method: 'POST',
+    headers: mutationHeaders(),
+    body: JSON.stringify({
+      key_id: key,
+      protocol: endpoint === 'messages' ? 'claude' : 'openai',
+      endpoint,
+      estimated_tokens: tokens,
+    }),
+  });
+  if (
+    !isRecord(body) ||
+    !Array.isArray(body.targets) ||
+    typeof body.reason !== 'string' ||
+    !Number.isSafeInteger(body.rule)
+  )
+    throw new Error('试算结果无效');
+  return {
+    reason: body.reason,
+    rule: Number(body.rule),
+    targets: body.targets.map((t: unknown) => {
+      if (!isRecord(t) || typeof t.id !== 'string' || !Number.isSafeInteger(t.max_concurrency))
+        throw new Error('试算目标无效');
+      return { id: t.id, limit: Number(t.max_concurrency) };
+    }),
+  };
+}
 export async function listLogicalModels(fetcher?: Fetcher): Promise<LogicalModelResource[]> {
   const body = await request(
     '/api/admin/v1/logical-models',

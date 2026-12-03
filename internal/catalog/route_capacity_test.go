@@ -68,3 +68,37 @@ func TestSchedulerSettingsCASAndDurableRead(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestDeclarativeRouteSelectsOnlyMatchingAuthorizedTargets(t *testing.T) {
+	r, _, _, _ := newTestRepository(t)
+	ctx := context.Background()
+	_, p := createBackendModels(t, r, "rules", "http://localhost:8991", "a", "b")
+	targets := []RouteTargetInput{{PhysicalModelID: p[0].ID, Enabled: true}, {PhysicalModelID: p[1].ID, Enabled: true}}
+	rules := []RouteRule{{Protocol: "openai", Endpoint: "responses", KeyID: "key", MinTokens: 20, MaxTokens: 100, TargetIDs: []string{p[1].ID}}, {TargetIDs: []string{p[0].ID}}}
+	m, err := r.CreateLogicalModel(ctx, CreateLogicalModelInput{Name: "rules", Enabled: true, Targets: targets, Rules: rules})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := r.GetDispatchModel(ctx, m.Name, []string{m.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := RouteRequest{KeyID: "key", Protocol: "openai", Endpoint: "responses", EstimatedTokens: 20}
+	pool, match, err := model.ResolveRules(req)
+	if err != nil || match != 1 || len(pool.Targets) != 1 || pool.Targets[0].PhysicalModelID != p[1].ID {
+		t.Fatal(pool, match, err)
+	}
+	for _, q := range []RouteRequest{{KeyID: "other", Protocol: "openai", Endpoint: "responses", EstimatedTokens: 20}, {KeyID: "key", Protocol: "claude", Endpoint: "messages", EstimatedTokens: 20}, {KeyID: "key", Protocol: "openai", Endpoint: "responses", EstimatedTokens: 101}} {
+		got, i, e := model.ResolveRules(q)
+		if e != nil || i != 2 || len(got.Targets) != 1 || got.Targets[0].PhysicalModelID != p[0].ID {
+			t.Fatal(got, i, e)
+		}
+	}
+	model.Targets = pool.Targets[:0]
+	if _, i, e := model.ResolveRules(req); e != ErrLogicalModelUnavailable || i != 1 {
+		t.Fatal(i, e)
+	}
+	if _, err = r.UpdateLogicalModel(ctx, m.ID, m.Revision, UpdateLogicalModelInput{Name: m.Name, Enabled: true, Targets: targets[:1], Rules: rules}); err == nil {
+		t.Fatal("accepted absent target")
+	}
+}

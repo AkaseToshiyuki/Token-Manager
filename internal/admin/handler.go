@@ -66,6 +66,9 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	if options.APIKeys != nil {
 		handler.registerAPIKeyRoutes(mux)
 	}
+	if options.Catalog != nil && options.APIKeys != nil {
+		mux.HandleFunc("POST /api/admin/v1/logical-models/{id}/explain", handler.explainRouting)
+	}
 	if options.Catalog != nil {
 		handler.registerLogicalModelRoutes(mux)
 	}
