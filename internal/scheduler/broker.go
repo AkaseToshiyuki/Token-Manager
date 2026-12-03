@@ -70,21 +70,33 @@ type Broker struct {
 	maxQueued    int
 	queuedWork   float64
 	maxQueueWork float64
+	now          func() time.Time
+	sequence     uint64
+	rounds       map[queueClass]uint64
 }
 
 func NewBroker() *Broker {
 	return &Broker{
-		states: make(map[generationKey]*targetState), maxQueued: defaultMaximumQueued,
+		now: time.Now, rounds: make(map[queueClass]uint64), states: make(map[generationKey]*targetState), maxQueued: defaultMaximumQueued,
 		maxQueueWork: defaultMaximumQueueWork,
 	}
 }
 
+type queueClass struct {
+	model    string
+	priority int
+}
+
 type waiter struct {
-	priority   int
-	candidates []Candidate
-	keys       []generationKey
-	work       float64
-	result     chan acquireResult
+	key             string
+	class           queueClass
+	round, sequence uint64
+	enqueued        time.Time
+	priority        int
+	candidates      []Candidate
+	keys            []generationKey
+	work            float64
+	result          chan acquireResult
 }
 
 type acquireResult struct {
@@ -153,6 +165,10 @@ func (broker *Broker) Acquire(
 	estimatedWork float64,
 	priority int,
 ) (*Lease, error) {
+	return broker.AcquireForKey(ctx, candidates, estimatedWork, priority, "")
+}
+
+func (broker *Broker) AcquireForKey(ctx context.Context, candidates []Candidate, estimatedWork float64, priority int, key string) (*Lease, error) {
 	if broker == nil || broker.states == nil || broker.maxQueued < 1 || !finitePositive(broker.maxQueueWork) || ctx == nil ||
 		!finitePositive(estimatedWork) || priority < 0 || priority > maximumPriority {
 		return nil, ErrInvalidInput
@@ -184,11 +200,18 @@ func (broker *Broker) Acquire(
 		keys: keys, work: estimatedWork,
 		result: make(chan acquireResult, 1),
 	}
-	// Insert after existing requests of this priority to preserve FIFO.
-	index := sort.Search(len(broker.waiters), func(i int) bool { return broker.waiters[i].priority > priority })
-	broker.waiters = append(broker.waiters, nil)
-	copy(broker.waiters[index+1:], broker.waiters[index:])
-	broker.waiters[index] = waiting
+	waiting.class = queueClass{candidates[0].LogicalModelID, priority}
+	waiting.key = key
+	waiting.round = broker.rounds[waiting.class] + 1
+	for _, w := range broker.waiters {
+		if w.class == waiting.class && w.key == key {
+			waiting.round = max(waiting.round, w.round+1)
+		}
+	}
+	waiting.enqueued = broker.now()
+	broker.sequence++
+	waiting.sequence = broker.sequence
+	broker.waiters = append(broker.waiters, waiting)
 	broker.queuedWork += waiting.work
 	if hadWaiters {
 		broker.dispatchWaitersLocked()
@@ -282,13 +305,39 @@ func (broker *Broker) tryAcquireLocked(
 	}, nil
 }
 
+const agingStep = 3 * time.Second
+
+func (w *waiter) effectivePriority(now time.Time) int {
+	steps := int(now.Sub(w.enqueued) / agingStep)
+	if steps >= maximumPriority {
+		return -1
+	}
+	return max(0, w.priority-steps)
+}
 func (broker *Broker) dispatchWaitersLocked() {
+	if len(broker.waiters) > 1 {
+		now := broker.now()
+		sort.Slice(broker.waiters, func(i, j int) bool {
+			a, b := broker.waiters[i], broker.waiters[j]
+			pa, pb := a.effectivePriority(now), b.effectivePriority(now)
+			if pa != pb {
+				return pa < pb
+			}
+			if pa >= 0 && a.round != b.round {
+				return a.round < b.round
+			}
+			return a.sequence < b.sequence
+		})
+	}
 	for index := 0; index < len(broker.waiters); {
 		waiting := broker.waiters[index]
 		lease, err := broker.tryAcquireLocked(waiting.candidates, waiting.keys, waiting.work)
 		if errors.Is(err, ErrNoCapacity) {
 			index++
 			continue
+		}
+		if lease != nil {
+			broker.rounds[waiting.class] = max(broker.rounds[waiting.class], waiting.round)
 		}
 		broker.removeWaiterAtLocked(index)
 		waiting.result <- acquireResult{lease: lease, err: err}
@@ -307,10 +356,17 @@ func (broker *Broker) removeWaiterLocked(target *waiter) bool {
 
 func (broker *Broker) removeWaiterAtLocked(index int) {
 	broker.queuedWork = math.Max(0, broker.queuedWork-broker.waiters[index].work)
+	class := broker.waiters[index].class
 	copy(broker.waiters[index:], broker.waiters[index+1:])
 	last := len(broker.waiters) - 1
 	broker.waiters[last] = nil
 	broker.waiters = broker.waiters[:last]
+	for _, w := range broker.waiters {
+		if w.class == class {
+			return
+		}
+	}
+	delete(broker.rounds, class)
 }
 
 func (broker *Broker) containsWaiterLocked(target *waiter) bool {

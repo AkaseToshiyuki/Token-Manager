@@ -487,3 +487,54 @@ func BenchmarkAvailableAcquireRelease(b *testing.B) {
 		lease.Release()
 	}
 }
+
+func TestKeyFairnessAndAging(t *testing.T) {
+	b := NewBroker()
+	now := time.Unix(100, 0)
+	b.now = func() time.Time { return now }
+	pool := []Candidate{candidate("fair", 100, 1)}
+	block, err := b.TryAcquire(pool, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		name  string
+		lease *Lease
+	}
+	out := make(chan result, 6)
+	enqueue := func(name, key string, priority, count int) {
+		go func() {
+			l, e := b.AcquireForKey(context.Background(), pool, 1, priority, key)
+			if e != nil {
+				t.Error(e)
+				return
+			}
+			out <- result{name, l}
+		}()
+		waitForQueued(t, b, count)
+	}
+	enqueue("aged", "slow", 10, 1)
+	b.mu.Lock()
+	now = now.Add(30 * time.Second)
+	b.mu.Unlock()
+	enqueue("a1", "a", 0, 2)
+	enqueue("a2", "a", 0, 3)
+	enqueue("a3", "a", 0, 4)
+	enqueue("b1", "b", 0, 5)
+	enqueue("b2", "b", 0, 6)
+	block.Release()
+	for _, want := range []string{"aged", "a1", "b1", "a2", "b2", "a3"} {
+		select {
+		case got := <-out:
+			if got.name != want {
+				t.Fatalf("got %s, want %s", got.name, want)
+			}
+			got.lease.Release()
+		case <-time.After(time.Second):
+			t.Fatal("queue stalled")
+		}
+	}
+	if len(b.rounds) != 0 {
+		t.Fatal("idle queue retained a class")
+	}
+}

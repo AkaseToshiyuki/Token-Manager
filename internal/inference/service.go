@@ -187,7 +187,7 @@ func (service *Service) proxyInference(
 	var lease *scheduler.Lease
 	var target catalog.DispatchTarget
 	for {
-		lease, err = service.broker.Acquire(ctx, candidates, estimatedWork, principal.Priority)
+		lease, err = service.broker.AcquireForKey(ctx, candidates, estimatedWork, principal.Priority, principal.APIKeyID)
 		if err != nil {
 			if errors.Is(err, scheduler.ErrQueueFull) {
 				response.Header().Set("Retry-After", "1")
