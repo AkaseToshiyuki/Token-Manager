@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { adjustInvoice, invoiceDetail, adminErrorMessage, type Invoice } from './adminApi';
-import { parseMicros, decimalMicros } from './MoneyBudgetEditor';
+import { parseMicros, decimalMicros } from './money';
 
 export default function InvoiceAdjustmentEditor({
   id,
