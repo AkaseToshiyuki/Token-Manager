@@ -58,6 +58,7 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	mux.HandleFunc("POST /api/admin/v1/auth/login", handler.login)
 	mux.HandleFunc("POST /api/admin/v1/auth/logout", handler.logout)
 	mux.HandleFunc("GET /api/admin/v1/auth/session", handler.session)
+	mux.HandleFunc("GET /api/admin/v1/audit-logs", handler.auditLogs)
 	mux.HandleFunc("GET /api/admin/v1/inference-listeners", handler.inferenceListeners)
 	if options.Backends != nil {
 		handler.registerBackendRoutes(mux)

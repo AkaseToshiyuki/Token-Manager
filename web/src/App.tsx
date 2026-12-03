@@ -1,3 +1,4 @@
+import AuditPage from './AuditPage';
 import {
   AlertTriangle,
   ArrowRight,
@@ -180,7 +181,6 @@ function NavigationGroup({
           >
             <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
             <span>{label}</span>
-            {id === 'audit' && <span className="nav-link__phase">规划</span>}
           </a>
         ))}
       </nav>
@@ -681,6 +681,7 @@ function PageContent({ page }: { page: 'overview' | DashboardPage }) {
   if (page === 'overview') return <OverviewPage />;
   if (page === 'backends') return <BackendsPage />;
   if (page === 'models') return <ModelsPage />;
+  if (page === 'audit') return <AuditPage />;
   if (page === 'keys') return <APIKeysPage />;
   if (page === 'usage') return <UsagePage />;
   if (page === 'billing') return <BillingPage />;

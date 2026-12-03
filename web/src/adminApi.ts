@@ -1892,3 +1892,46 @@ export function finishedSuccessRate(metrics: UsageMetrics): number | null {
   const finished = metrics.succeeded + metrics.failed + metrics.canceled;
   return finished ? (metrics.succeeded * 100) / finished : null;
 }
+
+export type AuditOutcome = 'success' | 'failure' | 'denied';
+export interface AuditEntry {
+  id: number;
+  event: string;
+  actor: string;
+  outcome: AuditOutcome;
+  resource_type: string;
+  resource_id: string;
+  created_at: number;
+}
+
+export async function listAudit(before: number, outcome: AuditOutcome | '', signal: AbortSignal) {
+  const params = new URLSearchParams();
+  if (before) params.set('before', String(before));
+  if (outcome) params.set('outcome', outcome);
+  const page = await request('/api/admin/v1/audit-logs' + (params.size ? '?' + params : ''), {
+    method: 'GET',
+    cache: 'no-store',
+    signal,
+  });
+  if (
+    !isRecord(page) ||
+    !Array.isArray(page.items) ||
+    page.items.length > 50 ||
+    (page.next_before !== undefined && !Number.isSafeInteger(page.next_before))
+  )
+    throw new Error('审计日志格式无效');
+  const items = page.items.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      !Number.isSafeInteger(item.id) ||
+      !Number.isSafeInteger(item.created_at) ||
+      !['success', 'failure', 'denied'].includes(String(item.outcome)) ||
+      [item.event, item.actor, item.resource_type, item.resource_id].some(
+        (value) => typeof value !== 'string',
+      )
+    )
+      throw new Error('审计记录格式无效');
+    return item as unknown as AuditEntry;
+  });
+  return { items, next: Number(page.next_before ?? 0) };
+}

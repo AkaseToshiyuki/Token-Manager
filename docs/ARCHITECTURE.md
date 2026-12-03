@@ -452,3 +452,7 @@ SQLite 版本只支持单 TokenManager 进程。满足以下任一条件时进�
 
 新目标默认自动并发，模型发现定期刷新容量，推理请求使用目录快照。vLLM 读取同一服务 /metrics 的 cache_config_info 标签 kv_cache_max_concurrency（每个 DP 引擎的满长 KV 估算），采用最小引擎值向下取整。llama.cpp 使用单模型 /props 的 total_slots。SGLang 读取单模型服务的运行容量。显式选择 LM Studio 时读取 /api/v1/models 已加载实例的 config.parallel 和 context_length；显式选择 Ollama 时读取 /api/ps 已加载模型的 context_length。通用 OpenAI 目录仍只需 /v1/models。
 容量缺失、过期或模型身份含混时，自动路由取 1；单目标上限 1024。旧路由保留原并发值，管理员可清空并发输入切到自动。手动目标保持原限制。别名共享同一物理模型时，自动调度计入该物理模型已经在途的请求。API Key 自身的并发配额独立执行。
+
+### 审计查询
+
+Owner 可在审计日志按结果筛选，按递增记录 ID 倒序翻页，每页 50 条。读取只返回时间、操作、结果、操作人和资源标识。筛选及翻页不改写原始日志。
