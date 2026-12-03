@@ -163,17 +163,9 @@ export default function RouteRulesEditor({
           </label>
           <label className="form-field">
             目标标签
-            <input
-              defaultValue={r.target_tags?.join(', ')}
-              placeholder="gpu, long-context"
-              onChange={(e) =>
-                update(i, {
-                  target_tags: e.target.value
-                    .split(/[,，]/)
-                    .map((v) => v.trim())
-                    .filter(Boolean),
-                })
-              }
+            <TagInput
+              values={r.target_tags ?? []}
+              change={(tags) => update(i, { target_tags: tags })}
             />
           </label>
           <Caps
@@ -348,5 +340,27 @@ function Caps({
         </label>
       ))}
     </fieldset>
+  );
+}
+
+function TagInput({ values, change }: { values: string[]; change: (v: string[]) => void }) {
+  const [text, setText] = useState(values.join(', '));
+  const split = (raw: string) =>
+    raw
+      .split(/[,，]/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+  useEffect(() => {
+    if (split(text).join(',') !== values.join(',')) setText(values.join(', '));
+  }, [text, values]);
+  return (
+    <input
+      value={text}
+      placeholder="gpu, long-context"
+      onChange={(e) => {
+        setText(e.target.value);
+        change(split(e.target.value));
+      }}
+    />
   );
 }

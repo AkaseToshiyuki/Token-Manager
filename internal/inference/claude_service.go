@@ -28,7 +28,7 @@ func (service *Service) ServeMessage(
 	defer clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedClaudeTokens(parsed, len(raw)), acceptedAt,
-		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream, len(parsed.Tools) > 0,
+		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream, parsed.translated.usesTools(),
 		func(upstreamModel string) ([]byte, error) { return rewriteClaudeRequest(parsed, upstreamModel) },
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
 			return forwardClaudeResponse(response, upstream, parsed.Stream, logicalModel, now)

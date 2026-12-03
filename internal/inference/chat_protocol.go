@@ -60,6 +60,18 @@ type chatMessage struct {
 	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
 }
 
+func (r chatRequest) usesTools() bool {
+	if len(r.Tools) > 0 {
+		return true
+	}
+	for _, m := range r.Messages {
+		if m.Role == "tool" || len(m.ToolCalls) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 type streamOptions struct {
 	IncludeUsage bool `json:"include_usage,omitempty"`
 }

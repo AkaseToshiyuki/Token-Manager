@@ -29,6 +29,8 @@ type RouteRequest struct {
 	EstimatedTokens int64    `json:"estimated_tokens"`
 }
 
+func (r RouteRequest) ValidCapabilities() bool { return validCapabilities(r.Capabilities) }
+
 func ValidRouteProtocol(protocol, endpoint string) bool {
 	switch endpoint {
 	case "chat_completions", "responses":
