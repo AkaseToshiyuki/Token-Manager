@@ -266,6 +266,13 @@ func (a *App) buildListeners() error {
 		{"openai", a.config.Listeners.OpenAI, server.NewOpenAIHandler(a.apiKeys, a.catalog, a.chat)},
 		{"anthropic", a.config.Listeners.Anthropic, server.NewAnthropicHandler(a.apiKeys, a.chat)},
 	}
+	if a.config.SharedInferenceAddress() {
+		mux := http.NewServeMux()
+		mux.Handle("/v1/messages", definitions[2].handler)
+		mux.Handle("/", definitions[1].handler)
+		definitions[1].handler = mux
+		definitions = definitions[:2]
+	}
 	for _, definition := range definitions {
 		if !definition.config.Enabled {
 			continue
@@ -597,6 +604,9 @@ func (a *App) Addresses() map[string]string {
 	addresses := make(map[string]string, len(a.listeners))
 	for _, listener := range a.listeners {
 		addresses[listener.Name()] = listener.Address()
+	}
+	if a.config.SharedInferenceAddress() {
+		addresses["anthropic"] = addresses["openai"]
 	}
 	return addresses
 }

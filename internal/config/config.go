@@ -356,7 +356,7 @@ func (c Config) Validate() error {
 			return fmt.Errorf("listeners.%s.address: %w", listener.name, err)
 		}
 		_, port, _ := net.SplitHostPort(listener.cfg.Address)
-		if previous, ok := addresses[listener.cfg.Address]; ok && port != "0" {
+		if previous, ok := addresses[listener.cfg.Address]; ok && port != "0" && (previous == "admin" || listener.name == "admin") {
 			return fmt.Errorf("listeners.%s.address duplicates enabled listener %s", listener.name, previous)
 		}
 		addresses[listener.cfg.Address] = listener.name
@@ -466,4 +466,10 @@ func validateAddress(address string) error {
 		return fmt.Errorf("port %q must be between 0 and 65535", port)
 	}
 	return nil
+}
+
+func (c Config) SharedInferenceAddress() bool {
+	a, b := c.Listeners.OpenAI, c.Listeners.Anthropic
+	_, port, err := net.SplitHostPort(a.Address)
+	return err == nil && port != "0" && a.Enabled && b.Enabled && a.Address == b.Address
 }

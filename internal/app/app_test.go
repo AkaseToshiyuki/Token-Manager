@@ -399,3 +399,39 @@ func assertHTTPStatus(t *testing.T, url string, expected int) *http.Response {
 	}
 	return response
 }
+
+func TestSharedInferencePort(t *testing.T) {
+	cfg := testConfig(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	cfg.Listeners.OpenAI.Address = addr
+	cfg.Listeners.Anthropic.Address = addr
+	a, err := New(context.Background(), cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err = a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer a.Shutdown(context.Background())
+	if a.Addresses()["openai"] != addr || a.Addresses()["anthropic"] != addr || len(a.listeners) != 2 {
+		t.Fatal("shared socket not reported")
+	}
+	assertHTTPStatus(t, "http://"+addr+"/v1/models", 401)
+	assertHTTPStatus(t, "http://"+addr+"/api/admin/v1/auth/session", 404)
+	req, _ := http.NewRequest("POST", "http://"+addr+"/v1/messages", nil)
+	req.Header.Set("anthropic-version", "2023-06-01")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Fatalf("Claude auth returned %d", resp.StatusCode)
+	}
+}
