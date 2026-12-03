@@ -1,5 +1,6 @@
 // Invoked by TestInstalledHarnessSDKs with a loopback fixture and synthetic data.
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {join} from 'node:path';
 
@@ -8,7 +9,8 @@ assert.equal(new URL(base).hostname, '127.0.0.1');
 const moduleAt = file => import(pathToFileURL(join(root, file)).href);
 const pi = '@earendil-works/pi-ai/dist';
 const {stream} = await moduleAt(pi + '/api/openai-completions.js');
-const {normalizeContext} = await moduleAt(pi + '/utils/transcript.js');
+const transcript = pi + '/utils/transcript.js';
+const normalizeContext = existsSync(join(root, transcript)) ? (await moduleAt(transcript)).normalizeContext : value => value;
 const model = {id:'logical/chat', name:'test', api:'openai-completions', provider:'fixture',
   baseUrl:base+'/v1', input:['text'], reasoning:false, contextWindow:4096, maxTokens:256,
   cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};

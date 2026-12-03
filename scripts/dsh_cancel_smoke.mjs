@@ -24,7 +24,7 @@ const directory = {[provider]: {
   baseURL: base + '/v1', api: 'openai-completions', apiKeyEnv: 'TM_FIXTURE_KEY',
   models: [{id: model, contextWindow: 8192}],
 }};
-apply(ctx, {providers: {get: () => directory}});
+apply(ctx, {providers:Object.defineProperty({...directory},'get',{value:()=>directory})});
 
 const controller = new AbortController();
 let partial = '', terminal;
