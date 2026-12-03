@@ -65,7 +65,10 @@ try {
       bucket_ms: 3600000,
       filters: key ? { api_key_id: key } : {},
       summary: metrics,
-      series: [{ ...metrics, start_at: 0 }],
+      series: Array.from({ length: mode === 'dense' ? 168 : 1 }, (_, i) => ({
+        ...metrics,
+        start_at: i * 3600000,
+      })),
       by_api_key: total
         ? [{ ...metrics, id: 'key-1', name: ' \t＝2+2', arbitrary: 'never-export-this-field' }]
         : [],
@@ -102,6 +105,15 @@ try {
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     'mobile page must not overflow',
   );
+  const plot = page.getByRole('region', { name: '用量趋势' });
+  assert.ok(await plot.evaluate((e) => e.scrollWidth <= e.clientWidth), 'one bucket fits');
+  mode = 'dense';
+  await page.getByRole('button', { name: '刷新' }).click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('.usage-chart__column').length === 168,
+  );
+  assert.ok(await plot.evaluate((e) => e.scrollWidth > e.clientWidth), 'dense plot scrolls');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   mode = 'error';
   await page.getByRole('button', { name: '刷新' }).click();
   await page.getByText(/用量查询失败/).waitFor();

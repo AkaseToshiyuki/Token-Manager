@@ -149,7 +149,7 @@ function UsageChart({ report }: { report: UsageReport }) {
       }),
     [report.bucket],
   );
-  const labelEvery = Math.max(1, Math.ceil(report.series.length / 8));
+  const labelEvery = Math.max(1, Math.ceil(report.series.length / 5));
   return (
     <section className="panel usage-chart-panel" aria-labelledby="usage-chart-title">
       <div className="panel__heading">
@@ -167,25 +167,32 @@ function UsageChart({ report }: { report: UsageReport }) {
           </span>
         </div>
       </div>
-      <div className="usage-chart" role="img" aria-label="所选时间窗口的 Token 用量柱状图">
-        {report.series.map((item, index) => {
-          const inputHeight = (item.input_tokens / maximum) * 100;
-          const outputHeight = (item.output_tokens / maximum) * 100;
-          return (
-            <div className="usage-chart__column" key={item.start_at}>
-              <div
-                className="usage-chart__bar"
-                title={`${dateFormatter.format(new Date(item.start_at))}：${item.input_tokens} 输入，${item.output_tokens} 输出，${item.requests} 请求`}
-              >
-                <span className="usage-chart__input" style={{ height: `${inputHeight}%` }} />
-                <span className="usage-chart__output" style={{ height: `${outputHeight}%` }} />
+      <div className="usage-chart-scroll" tabIndex={0} role="region" aria-label="用量趋势">
+        <div
+          className="usage-chart"
+          style={{ minWidth: report.series.length * 8 }}
+          role="img"
+          aria-label="所选时间窗口的 Token 用量柱状图"
+        >
+          {report.series.map((item, index) => {
+            const inputHeight = (item.input_tokens / maximum) * 100;
+            const outputHeight = (item.output_tokens / maximum) * 100;
+            return (
+              <div className="usage-chart__column" key={item.start_at}>
+                <div
+                  className="usage-chart__bar"
+                  title={`${dateFormatter.format(new Date(item.start_at))}：${item.input_tokens} 输入，${item.output_tokens} 输出，${item.requests} 请求`}
+                >
+                  <span className="usage-chart__input" style={{ height: `${inputHeight}%` }} />
+                  <span className="usage-chart__output" style={{ height: `${outputHeight}%` }} />
+                </div>
+                <small>
+                  {index % labelEvery === 0 ? dateFormatter.format(new Date(item.start_at)) : ''}
+                </small>
               </div>
-              <small>
-                {index % labelEvery === 0 ? dateFormatter.format(new Date(item.start_at)) : ''}
-              </small>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
       <details className="usage-bucket-details">
         <summary>查看时间桶数据</summary>

@@ -2390,7 +2390,7 @@ select:focus-visible {
 
 @media (max-width: 520px) {
   .backend-summary {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .backend-form__actions,
@@ -3458,6 +3458,14 @@ select:focus-visible {
   background: #8ebea0;
 }
 
+.usage-chart-panel {
+  min-width: 0;
+}
+
+.usage-chart-scroll {
+  overflow-x: auto;
+}
+
 .usage-chart {
   display: flex;
   min-height: 210px;
@@ -3503,7 +3511,7 @@ select:focus-visible {
 .usage-chart__column small {
   overflow: visible;
   color: var(--muted-2);
-  font-size: 7px;
+  font-size: 10px;
   white-space: nowrap;
 }
 
@@ -3632,14 +3640,6 @@ select:focus-visible {
   .usage-dimension,
   .runtime-pressure {
     padding: 18px;
-  }
-
-  .usage-chart {
-    min-width: 560px;
-  }
-
-  .usage-chart-panel {
-    overflow-x: auto;
   }
 }
 
@@ -4147,7 +4147,6 @@ select:focus-visible {
     flex-direction: column;
   }
 
-  .key-summary,
   .key-scope-field,
   .key-model-options,
   .key-limit-grid {
@@ -4415,21 +4414,17 @@ select:focus-visible {
 }
 
 .model-card h3 {
-  overflow: hidden;
+  overflow-wrap: anywhere;
   margin: 0 0 4px;
   color: var(--ink);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 13px;
 }
 
 .model-card h3 + p {
-  overflow: hidden;
+  overflow-wrap: anywhere;
   margin: 0;
   color: var(--muted-2);
   font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .model-status {
@@ -4475,12 +4470,13 @@ select:focus-visible {
   background: #eff7f1;
 }
 
+.model-targets > span {
+  overflow-wrap: anywhere;
+}
+
 .model-targets strong {
-  overflow: hidden;
   color: #354138;
   font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .model-targets small {
@@ -4528,8 +4524,23 @@ select:focus-visible {
     flex-direction: column;
   }
 
-  .model-summary {
-    grid-template-columns: 1fr;
+  .model-summary,
+  .key-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .model-summary article,
+  .key-summary article {
+    min-width: 0;
+    min-height: 0;
+    padding: 10px;
+    align-items: flex-start;
+  }
+
+  .model-summary article > svg,
+  .key-summary article > svg {
+    display: none;
   }
 
   .model-editor,
