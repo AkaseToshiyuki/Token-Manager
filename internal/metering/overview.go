@@ -39,8 +39,8 @@ func (repository *Repository) QueryOverview(ctx context.Context) (Overview, erro
 	if err != nil {
 		return Overview{}, fmt.Errorf("query overview counts: %w", err)
 	}
-	result.Usage, err = queryLogicalUsageMetrics(ctx, repository.db,
-		" FROM logical_requests lr WHERE lr.accepted_at >= ? AND lr.accepted_at < ?", result.From, result.To)
+	report, err := repository.readUsageRollups(ctx, UsageQuery{}, UsageReport{From: result.From, To: result.To, BucketMS: 3600000}, false)
+	result.Usage = report.Summary
 	if err != nil {
 		return Overview{}, err
 	}

@@ -1,6 +1,6 @@
 # TokenManager 定价与账单契约
 
-状态：阶段 7 数据、实时结算、内部账单/CSV 与 Owner 管理 API/Web 已实现；额度和调整仍为规划
+状态：阶段 7 数据、实时结算、内部账单/CSV 与 Owner 管理 API/Web 已实现，支持月度金额预算与追加调整
 
 日期：2026-08-21
 
@@ -52,7 +52,7 @@ amount_microunits = floor((tokens * rate_microunits_per_million + 500,000) / 1,0
 
 - 相同 Key/币种/账期重复生成必须返回同一账单，不重复吸收 ledger。
 - V1 只允许为已经结束且不超过 366 天的账期生成账单，并在单个事务中建立 draft、吸收尚未归属任何账单且 `priced_at` 位于账期内的 ledger、核对汇总，然后立即 finalized；API 不暴露可编辑 draft。
-- finalized 的金额和明细不可更新或删除。退款、补差、人工 adjustment 和作废仍为规划，不能直接改写账单。
+- finalized 的金额和明细不可更新或删除。退款、补差和作废通过独立的追加记录入账。
 - 空账期允许生成金额为 0 的幂等账单，用于明确证明该 Key/币种/账期没有已定价用量。
 - 已撤销 Key 仍可结算和查看历史账单。Web 的账单选择器使用独立只读计费主体目录（包含 active/revoked）；策略绑定仍只允许 active Key。目录不暴露 scopes、grants、限额或凭据，也不恢复推理或 reveal 权限。
 - Web 与 CSV 都显示币种、microunits 换算后的十进制定点金额、费率版本、输入/输出 Token 和金额。

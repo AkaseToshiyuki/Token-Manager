@@ -6,10 +6,13 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 )
 
 func (handler *handler) registerUsageRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/admin/v1/settings/statistics-retention", handler.statisticsRetention)
+	mux.HandleFunc("PUT /api/admin/v1/settings/statistics-retention", handler.statisticsRetention)
 	mux.HandleFunc("GET /api/admin/v1/overview", handler.getOverview)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/overview", http.MethodGet, http.MethodGet)
 	mux.HandleFunc("GET /api/admin/v1/usage", handler.getUsage)
@@ -29,6 +32,8 @@ func (handler *handler) getUsage(response http.ResponseWriter, request *http.Req
 	report, err := handler.metering.QueryUsage(request.Context(), query)
 	if err != nil {
 		switch {
+		case errors.Is(err, metering.ErrArchivedGranularity):
+			writeError(response, 400, "archived_granularity", "已归档时段请按整分钟查询")
 		case errors.Is(err, metering.ErrInvalidInput):
 			writeError(response, http.StatusBadRequest, "validation_failed", "用量查询参数无效")
 		case errors.Is(err, metering.ErrNotFound):
@@ -71,4 +76,48 @@ func parseUsageQuery(request *http.Request) (metering.UsageQuery, error) {
 		APIKeyID: values.Get("api_key_id"), LogicalModelID: values.Get("logical_model_id"),
 		BackendID: values.Get("backend_id"),
 	}, nil
+}
+
+func (h *handler) statisticsRetention(w http.ResponseWriter, r *http.Request) {
+	if h.catalog == nil {
+		writeError(w, 503, "unavailable", "设置暂不可用")
+		return
+	}
+	var v catalog.StatisticsRetention
+	var err error
+	if r.Method == http.MethodGet {
+		if _, e := h.authorizeOwnerRead(r); e != nil {
+			h.writeAPIKeyAuthError(w, e)
+			return
+		}
+		v, err = h.catalog.StatisticsRetention(r.Context())
+	} else {
+		user, e := h.authorizeOwnerMutation(r)
+		if e != nil {
+			h.writeAPIKeyAuthError(w, e)
+			return
+		}
+		ctx, e := catalogAuditContext(r, user)
+		if e != nil {
+			h.writeLogicalModelError(w, e)
+			return
+		}
+		var input struct {
+			Revision int64 `json:"revision"`
+			Days     *int  `json:"days"`
+		}
+		if !h.decodeJSON(w, r, &input) {
+			return
+		}
+		if input.Days == nil {
+			h.writeLogicalModelError(w, catalog.ErrInvalidInput)
+			return
+		}
+		v, err = h.catalog.SaveStatisticsRetention(ctx, catalog.StatisticsRetention{Revision: input.Revision, Days: *input.Days})
+	}
+	if err != nil {
+		h.writeLogicalModelError(w, err)
+		return
+	}
+	writeJSON(w, 200, v)
 }

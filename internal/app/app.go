@@ -40,6 +40,7 @@ var ErrServingInstanceActive = errors.New("another TokenManager service owns thi
 
 // App owns the database and all enabled HTTP listeners.
 type App struct {
+	stopRetention     func()
 	config            config.Config
 	logger            *slog.Logger
 	store             *store.Store
@@ -471,6 +472,7 @@ func (a *App) Start(ctx context.Context) error {
 		}
 		started = append(started, listener)
 	}
+	a.startRetention()
 	a.started = true
 	a.ready.Store(true)
 
@@ -527,6 +529,9 @@ func (a *App) Shutdown(ctx context.Context) error {
 	a.discoveryMonitor.Stop()
 	a.healthMonitor.Stop()
 	a.alertWorker.Stop()
+	if a.stopRetention != nil {
+		a.stopRetention()
+	}
 	if started {
 		results := make(chan error, len(a.listeners))
 		for _, listener := range a.listeners {
@@ -561,6 +566,9 @@ func (a *App) Close() error {
 	a.discoveryMonitor.Stop()
 	a.healthMonitor.Stop()
 	a.alertWorker.Stop()
+	if a.stopRetention != nil {
+		a.stopRetention()
+	}
 	var closeErrors []error
 	for _, listener := range a.listeners {
 		closeErrors = append(closeErrors, listener.Close())
@@ -633,4 +641,31 @@ func NewLogger(output io.Writer, configuredLevel string) (*slog.Logger, error) {
 		return nil, fmt.Errorf("unsupported log level %q", configuredLevel)
 	}
 	return slog.New(slog.NewJSONHandler(output, &slog.HandlerOptions{Level: level})), nil
+}
+
+func (a *App) startRetention() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	a.stopRetention = func() { cancel(); <-done }
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(0)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				n, err := a.metering.PruneTiming(ctx, 256)
+				if err != nil && ctx.Err() == nil {
+					a.logger.Error("statistics retention", "error", err)
+				}
+				delay := time.Minute
+				if n == 256 {
+					delay = time.Second
+				}
+				timer.Reset(delay)
+			}
+		}
+	}()
 }

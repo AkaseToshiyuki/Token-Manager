@@ -440,7 +440,7 @@ export default function UsagePage() {
     const to = Date.now();
     void getUsageReport(
       {
-        from: to - selected.duration,
+        from: Math.floor((to - selected.duration) / 60000) * 60000,
         to,
         bucket: selected.bucket,
         api_key_id: selection.apiKeyID || undefined,

@@ -2120,3 +2120,18 @@ export async function adjustInvoice(
     }),
   );
 }
+
+export async function statisticsRetention(input?: {
+  revision: number;
+  days: number;
+}): Promise<{ revision: number; days: number }> {
+  const body = await request(
+    '/api/admin/v1/settings/statistics-retention',
+    input
+      ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
+      : { method: 'GET', cache: 'no-store' },
+  );
+  if (!isRecord(body) || !Number.isSafeInteger(body.days) || !Number.isSafeInteger(body.revision))
+    throw new Error('保留期响应无效');
+  return body as { revision: number; days: number };
+}

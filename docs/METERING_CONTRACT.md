@@ -1,6 +1,6 @@
 # TokenManager 请求计量契约
 
-状态：阶段 5 实时代理计量、管理查询与 Web 仪表盘，阶段 7 实时账本/内部账单接线，以及 API Key 基础限额持久化基线已实现；预计算聚合仍为规划
+状态：阶段 5 实时代理计量、管理查询与 Web 仪表盘，阶段 7 实时账本/内部账单接线，以及 API Key 基础限额持久化基线已实现，支持分桶预聚合与明细保留期
 
 日期：2026-08-21
 
@@ -65,7 +65,7 @@ output_tps_milli = round_half_up(output_tokens * 1_000_000_000 / generation_dura
 
 当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态、不可删除约束，OpenAI/Claude JSON/SSE 代理的 request、attempt、终态、可信 usage 和时间精确度接线，以及 Owner 管理统计查询、实时调度压力快照与 Web 仪表盘。计量创建失败时请求在进入上游前失败关闭；终态持久化失败会生成脱敏服务日志，启动时将遗留请求标记为中断；终态 outbox 仍为规划。
 
-以下仍为规划：终态 outbox、1m/1h/1d 预计算 rollup 与 adjustment。单进程 per-Key 并发/RPM/TPM/日月 Token 限额已实现；价格管理/Key 时段绑定 Web 和适用价格 usage 的 append-only ledger 已实现，ledger 可生成幂等 finalized 内部账单并通过 Web 导出账单 CSV，规则见定价与账单契约。
+以下仍为规划：终态 outbox。单进程 per-Key 并发/RPM/TPM/日月 Token 限额已实现；价格管理/Key 时段绑定 Web 和适用价格 usage 的 append-only ledger 已实现，ledger 可生成幂等 finalized 内部账单并通过 Web 导出账单 CSV，规则见定价与账单契约。
 
 ## 7. 管理统计查询
 
@@ -92,10 +92,13 @@ GET /api/admin/v1/usage?from=<unix-ms>&to=<unix-ms>&bucket=minute|hour|day
 - 返回当前资源显示名与内部 id，不返回 API Key raw/public id/digest、Prompt、响应、上游 URL、物理 model id 或 Backend 凭据。
 - 端点只接受有效 Owner 管理会话，不接受推理 API Key；响应设置 `Cache-Control: no-store`。
 
-首个实现直接从不可变原始记录聚合，适合单实例 V1。Web 提供 1 小时、24 小时、7 天和 30 天窗口，Token 柱状图、计量覆盖率、成功率、queue/TTFT/TPS，以及 Key/LogicalModel/Backend 维度表；Web 支持导出当前筛选结果的用量 CSV。预计算 rollup 和保留策略仍为规划。
+已终结请求使用分桶预聚合。Web 提供 1 小时、24 小时、7 天和 30 天窗口，Token 柱状图、计量覆盖率、成功率、queue/TTFT/TPS，以及 Key/LogicalModel/Backend 维度表；Web 支持导出当前筛选结果的用量 CSV。逐请求性能明细支持配置保留期。
 
 精确流式用量取同一有效上游帧中同时出现的输入和输出计数。后续完整帧可更新该观测；单字段帧仅可用于协议进度显示。
 
 启动恢复逐请求事务收尾，可重入。未派发预算释放，有 attempt 而无可信 usage 时保留准入预算。原始 Token 保持未知，此时不产生应收明细。恢复后的完成时刻只用于终态，不作为最后内容的时间。
 
 新流式记录以首末内容事件计量生成时长；尾部 usage、结束标记和收尾时间不参与生成速度。非流式请求只记录近似响应到达时间，管理端的平均生成速度和 TTFT 汇总只使用标为 exact 的流式计时。
+
+### 统计预聚合与保留
+已终结请求按 UTC 分钟、小时、日与 Key、模型、后端汇总。按后端筛选逻辑请求时一次请求在同一后端最多出现一次；后端用量单独按尝试累计。TTFT、TPS 保存样本数量和总和。查询整桶使用汇总，两端不足一分钟与在途请求使用原始记录。默认永久保留逐请求耗时；Owner 设置保留天数后，服务分批清除过期的逐请求性能字段。归档后的查询以完整分钟为最小精度。账务、审计、请求身份、终态与配额核对依据持续保存。
