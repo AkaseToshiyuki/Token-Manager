@@ -40,6 +40,7 @@ type Options struct {
 	Meter                  Meter
 	Limiter                *quota.Limiter
 	OnMeteringError        func(error)
+	OnHealthError          func(error)
 }
 
 type Service struct {
@@ -52,6 +53,7 @@ type Service struct {
 	meter           Meter
 	quota           *quota.Limiter
 	onMeteringError func(error)
+	onHealthError   func(error)
 	requestTimeout  time.Duration
 }
 
@@ -82,7 +84,7 @@ func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options)
 	return &Service{
 		catalog: modelCatalog, broker: broker, additional: additional,
 		resolver: options.Resolver, dial: options.DialContext, now: time.Now,
-		meter: options.Meter, quota: limiter, onMeteringError: options.OnMeteringError,
+		meter: options.Meter, quota: limiter, onMeteringError: options.OnMeteringError, onHealthError: options.OnHealthError,
 		requestTimeout: maximumInferenceDuration,
 	}, nil
 }
@@ -309,10 +311,30 @@ func (service *Service) proxyInference(
 		if operationErr == nil {
 			return
 		}
+		code, _ := upstreamhttp.CodeOf(operationErr)
+		if attemptStarted && ctx.Err() == nil && !errors.Is(operationErr, errClientWrite) {
+			if recorder, ok := service.catalog.(interface {
+				RecordDispatchFailure(context.Context, string, int64, catalog.HealthReasonCode) error
+			}); ok {
+				var reason catalog.HealthReasonCode
+				switch {
+				case upstreamStatus == 429:
+					reason = catalog.ReasonOverloaded
+				case upstreamStatus >= 500:
+					reason = catalog.ReasonUnexpectedStatus
+				case code == upstreamhttp.CodeConnectFailed:
+					reason = catalog.ReasonTransportFailure
+				}
+				if reason != "" {
+					if err := recorder.RecordDispatchFailure(ctx, target.BackendID, target.BackendRevision, reason); err != nil && service.onHealthError != nil && ctx.Err() == nil {
+						service.onHealthError(err)
+					}
+				}
+			}
+		}
 		if forwarded.Started {
 			return
 		}
-		code, _ := upstreamhttp.CodeOf(operationErr)
 		retryable := upstreamStatus == 429 || upstreamStatus >= 500 || code == upstreamhttp.CodeConnectFailed
 		if failedBackend == "" && len(dispatch.Targets) > 1 && attemptStarted && retryable && ctx.Err() == nil && !forwarded.UsageObserved {
 			failedBackend = target.BackendID

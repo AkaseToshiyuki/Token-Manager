@@ -152,6 +152,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		AdditionalAllowedCIDRs: allowedPrefixes,
 		Meter:                  meteringRepository,
 		Limiter:                quotaLimiter,
+		OnHealthError:          func(err error) { logger.Error("record inference health signal", "component", "health", "error", err) },
 		OnMeteringError: func(err error) {
 			logger.Error("persist inference metering", "component", "metering", "error", err)
 		},
