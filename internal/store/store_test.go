@@ -114,11 +114,7 @@ func TestCatalogHardeningMigrationQuarantinesLegacyEnabledAndRepairsWatermarks(t
 		t.Fatal(err)
 	}
 
-	legacy := testMigrationMap(t)
-	delete(legacy, "0005_catalog_hardening.sql")
-	delete(legacy, "0006_health_state_version.sql")
-	delete(legacy, "0007_logical_models.sql")
-	delete(legacy, "0015_sglang_provider.sql")
+	legacy := testMigrationsThrough(t, 4)
 	if err := Migrate(ctx, database, legacy); err != nil {
 		t.Fatalf("apply legacy migrations: %v", err)
 	}
@@ -298,4 +294,15 @@ func nextMigrationVersion(t *testing.T, files fstest.MapFS) int64 {
 		}
 	}
 	return maximum + 1
+}
+
+func testMigrationsThrough(t *testing.T, version int) fstest.MapFS {
+	t.Helper()
+	files := testMigrationMap(t)
+	for name := range files {
+		if name[:4] > fmt.Sprintf("%04d", version) {
+			delete(files, name)
+		}
+	}
+	return files
 }

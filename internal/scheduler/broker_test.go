@@ -70,18 +70,21 @@ func TestBrokerPredictionUsesTTFTTPSAndRecentErrors(t *testing.T) {
 	fast := candidate("fast", 100, 1)
 	slow := candidate("slow", 100, 1)
 
-	fastTraining, err := broker.TryAcquire([]Candidate{fast}, 10)
+	pool := []Candidate{fast, slow}
+	fastTraining, err := broker.TryAcquire(pool, 10)
 	if err != nil {
 		t.Fatal(err)
+	}
+	slowTraining, err := broker.TryAcquire(pool, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fastTraining.Candidate() != fast || slowTraining.Candidate() != slow {
+		t.Fatal("training leases selected wrong targets")
 	}
 	if err := fastTraining.Complete(Observation{
-		Success: true, TimeToFirstToken: 100 * time.Millisecond,
-		OutputTokens: 100, GenerationDuration: time.Second,
+		Success: true, TimeToFirstToken: 100 * time.Millisecond, OutputTokens: 100, GenerationDuration: time.Second,
 	}); err != nil {
-		t.Fatal(err)
-	}
-	slowTraining, err := broker.TryAcquire([]Candidate{slow}, 10)
-	if err != nil {
 		t.Fatal(err)
 	}
 	if err := slowTraining.Complete(Observation{
@@ -95,9 +98,13 @@ func TestBrokerPredictionUsesTTFTTPSAndRecentErrors(t *testing.T) {
 	if err != nil || selected.Candidate().TargetID != fast.TargetID {
 		t.Fatalf("predicted selection = %+v, %v", selected, err)
 	}
+	busySlow, err := broker.TryAcquire(pool, 10)
+	if err != nil || busySlow.Candidate() != slow {
+		t.Fatal("expected slow target while fast is busy")
+	}
 	selected.Release()
 	for range 6 {
-		failure, err := broker.TryAcquire([]Candidate{fast}, 1)
+		failure, err := broker.TryAcquire(pool, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,6 +112,7 @@ func TestBrokerPredictionUsesTTFTTPSAndRecentErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	busySlow.Release()
 	selected, err = broker.TryAcquire([]Candidate{fast, slow}, 100)
 	if err != nil || selected.Candidate().TargetID != slow.TargetID {
 		t.Fatalf("error-penalized selection = %+v, %v", selected, err)
@@ -436,4 +444,145 @@ func waitForQueued(t *testing.T, broker *Broker, expected int) {
 		runtime.Gosched()
 	}
 	t.Fatalf("queue did not reach %d: %+v", expected, broker.QueueSnapshot())
+}
+
+func TestColdTargetReceivesSamples(t *testing.T) {
+	b := NewBroker()
+	a, c := candidate("warm", 100, 1), candidate("cold", 100, 1)
+	obs := Observation{Success: true, TimeToFirstToken: 50 * time.Millisecond, OutputTokens: 100, GenerationDuration: time.Second}
+	l, e := b.TryAcquire([]Candidate{a}, 32)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = l.Complete(obs); e != nil {
+		t.Fatal(e)
+	}
+	counts := map[string]int{}
+	for i := 0; i < 20; i++ {
+		l, e := b.TryAcquire([]Candidate{a, c}, 32)
+		if e != nil {
+			t.Fatal(e)
+		}
+		counts[l.Candidate().TargetID]++
+		if e = l.Complete(obs); e != nil {
+			t.Fatal(e)
+		}
+	}
+	t.Logf("same weight and idle capacity, 20 sequential requests: warm=%d cold=%d", counts["warm"], counts["cold"])
+	if counts["cold"] == 0 {
+		t.Error("cold target never obtains first observation")
+	}
+}
+
+func BenchmarkAvailableAcquireRelease(b *testing.B) {
+	broker := NewBroker()
+	candidates := []Candidate{candidate("left", 100, 2), candidate("right", 100, 2)}
+	ctx := context.Background()
+	b.ReportAllocs()
+	for b.Loop() {
+		lease, err := broker.Acquire(ctx, candidates, 512, 3)
+		if err != nil {
+			b.Fatal(err)
+		}
+		lease.Release()
+	}
+}
+
+func TestKeyFairnessAndAging(t *testing.T) {
+	b := NewBroker()
+	now := time.Unix(100, 0)
+	b.now = func() time.Time { return now }
+	pool := []Candidate{candidate("fair", 100, 1)}
+	block, err := b.TryAcquire(pool, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		name  string
+		lease *Lease
+	}
+	out := make(chan result, 6)
+	enqueue := func(name, key string, priority, count int) {
+		go func() {
+			l, e := b.AcquireForKey(context.Background(), pool, 1, priority, key)
+			if e != nil {
+				t.Error(e)
+				return
+			}
+			out <- result{name, l}
+		}()
+		waitForQueued(t, b, count)
+	}
+	enqueue("aged", "slow", 10, 1)
+	b.mu.Lock()
+	now = now.Add(30 * time.Second)
+	b.mu.Unlock()
+	enqueue("a1", "a", 0, 2)
+	enqueue("a2", "a", 0, 3)
+	enqueue("a3", "a", 0, 4)
+	enqueue("b1", "b", 0, 5)
+	enqueue("b2", "b", 0, 6)
+	block.Release()
+	for _, want := range []string{"aged", "a1", "b1", "a2", "b2", "a3"} {
+		select {
+		case got := <-out:
+			if got.name != want {
+				t.Fatalf("got %s, want %s", got.name, want)
+			}
+			got.lease.Release()
+		case <-time.After(time.Second):
+			t.Fatal("queue stalled")
+		}
+	}
+	if len(b.rounds) != 0 {
+		t.Fatal("idle queue retained a class")
+	}
+}
+
+func TestAutoCapacitySharedByAliasesAndRevisions(t *testing.T) {
+	b := NewBroker()
+	old := candidate("physical", 100, 7)
+	lease, err := b.TryAcquire([]Candidate{old}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := old
+	alias.LogicalModelID = "alias"
+	alias.LogicalModelRevision++
+	alias.AutoConcurrency = true
+	alias.MaxConcurrency = 1
+	if _, err := b.TryAcquire([]Candidate{alias}, 1); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("active manual lease ignored by automatic alias: %v", err)
+	}
+	lease.Release()
+	lease, err = b.TryAcquire([]Candidate{alias}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias.BackendRevision++
+	if _, err := b.TryAcquire([]Candidate{alias}, 1); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("new revision double-counted capacity: %v", err)
+	}
+	lease.Release()
+	if b.physical[alias.TargetID].inflight != 0 {
+		t.Fatal("released target retained in flight")
+	}
+}
+
+func TestRuntimeQueueLimitChangesIgnoreReorderedNotifications(t *testing.T) {
+	b := NewBroker()
+	b.ApplyQueueLimits(3, 30, 70)
+	b.ApplyQueueLimits(2, 20, 60)
+	if b.maxQueued != 30 || b.maxQueueWork != 70 {
+		t.Fatal("stale write replaced queue limits")
+	}
+	c := candidate("one", 1, 1)
+	l, err := b.TryAcquire([]Candidate{c}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	if _, err := b.Acquire(context.Background(), []Candidate{c}, 71, 5); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("work budget not applied: %v", err)
+	}
 }

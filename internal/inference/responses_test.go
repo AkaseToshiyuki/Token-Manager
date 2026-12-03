@@ -193,3 +193,20 @@ func TestResponsesQuotaBeforeDispatch(t *testing.T) {
 		t.Fatalf("quota gate status=%d attempts=%d", w.Code, cat.callback)
 	}
 }
+
+func TestResponsesTruncatedToolIsIncomplete(t *testing.T) {
+	const chunk = `{"id":"x","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","id":"a","function":{"name":"f","arguments":"{"}}]},"finish_reason":"length"}]}`
+	for _, stream := range []bool{false, true} {
+		c, _, err := translateResponses([]byte(`{"model":"m","input":"x","tools":[{"type":"function","name":"f","parameters":{"type":"object"}}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		u := upstreamhttp.StreamingResponse{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: strings.NewReader(wire(chunk, "[DONE]"))}
+		o, err := forwardResponses(w, u, "m", stream, c, time.Now)
+		body := w.Body.String()
+		if err != nil || !o.Completed || !strings.Contains(body, `"reason":"max_output_tokens"`) || !strings.Contains(body, `"arguments":"{"`) || strings.Contains(body, "response.function_call_arguments.done") || strings.Contains(body, `"status":"completed"`) {
+			t.Fatalf("truncated tool stream=%t: %v %s", stream, err, body)
+		}
+	}
+}

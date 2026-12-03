@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -20,6 +22,10 @@ const (
 
 func (repository *Repository) CreateLogicalModel(ctx context.Context, input CreateLogicalModelInput) (LogicalModel, error) {
 	targets, err := normalizeRouteTargets(input.Targets)
+	if err != nil {
+		return LogicalModel{}, err
+	}
+	rulesJSON, err := encodeRules(input.Rules, targets)
 	if err != nil {
 		return LogicalModel{}, err
 	}
@@ -54,8 +60,8 @@ func (repository *Repository) CreateLogicalModel(ctx context.Context, input Crea
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO logical_models (
-    id, name, description, enabled, revision, created_at, updated_at
-) VALUES (?, ?, ?, ?, 1, ?, ?)`, logicalModelID, input.Name, input.Description, boolInteger(input.Enabled), now, now); err != nil {
+    id, name, description, enabled, revision, created_at, updated_at, routing_rules
+) VALUES (?, ?, ?, ?, 1, ?, ?, ?)`, logicalModelID, input.Name, input.Description, boolInteger(input.Enabled), now, now, rulesJSON); err != nil {
 		return LogicalModel{}, mapLogicalModelWriteError("create LogicalModel", err)
 	}
 	if err := upsertRouteTargets(ctx, tx, logicalModelID, nil, targets, now); err != nil {
@@ -150,6 +156,10 @@ func (repository *Repository) UpdateLogicalModel(
 	if err != nil {
 		return LogicalModel{}, err
 	}
+	rulesJSON, err := encodeRules(input.Rules, targets)
+	if err != nil {
+		return LogicalModel{}, err
+	}
 	if err := validateLogicalModelFields(input.Name, input.Description, input.Enabled, targets); err != nil {
 		return LogicalModel{}, err
 	}
@@ -169,6 +179,10 @@ func (repository *Repository) UpdateLogicalModel(
 		return LogicalModel{}, err
 	}
 	changed := changedLogicalModelFields(current, input, targets)
+	previousRules, _ := json.Marshal(current.Rules)
+	if (len(current.Rules) > 0 || len(input.Rules) > 0) && string(previousRules) != rulesJSON {
+		changed = append(changed, "rules")
+	}
 	if len(changed) == 0 {
 		return LogicalModel{}, ErrNoChanges
 	}
@@ -179,9 +193,9 @@ func (repository *Repository) UpdateLogicalModel(
 	newRevision := expectedRevision + 1
 	result, err := tx.ExecContext(ctx, `
 UPDATE logical_models SET
-    name = ?, description = ?, enabled = ?, revision = ?, updated_at = ?
+    name = ?, description = ?, enabled = ?, revision = ?, updated_at = ?, routing_rules=?
 WHERE id = ? AND revision = ? AND archived_at IS NULL`,
-		input.Name, input.Description, boolInteger(input.Enabled), newRevision, now,
+		input.Name, input.Description, boolInteger(input.Enabled), newRevision, now, rulesJSON,
 		logicalModelID, expectedRevision)
 	if err != nil {
 		return LogicalModel{}, mapLogicalModelWriteError("update LogicalModel", err)
@@ -299,15 +313,23 @@ func normalizeRouteTargets(input []RouteTargetInput) ([]RouteTargetInput, error)
 			return nil, fmt.Errorf("%w: duplicate RouteTarget", ErrInvalidInput)
 		}
 		seen[targets[index].PhysicalModelID] = struct{}{}
+		if _, err := targets[index].Policy.encode(); err != nil {
+			return nil, err
+		}
+		slices.Sort(targets[index].Policy.Tags)
 		if targets[index].Weight == 0 {
 			targets[index].Weight = 100
 		}
 		if targets[index].MaxConcurrency == 0 {
+			targets[index].AutoConcurrency = true
 			targets[index].MaxConcurrency = 1
 		}
 		if targets[index].Weight < 1 || targets[index].Weight > 1000 ||
 			targets[index].MaxConcurrency < 1 || targets[index].MaxConcurrency > 1024 {
 			return nil, fmt.Errorf("%w: RouteTarget limits are invalid", ErrInvalidInput)
+		}
+		if targets[index].AutoConcurrency {
+			targets[index].MaxConcurrency = 1
 		}
 	}
 	sort.Slice(targets, func(left, right int) bool {
@@ -344,18 +366,23 @@ func upsertRouteTargets(
 	wanted := make(map[string]struct{}, len(targets))
 	for _, target := range targets {
 		wanted[target.PhysicalModelID] = struct{}{}
-		_, err := tx.ExecContext(ctx, `
+		policy, err := target.Policy.encode()
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
 INSERT INTO route_targets (
     logical_model_id, physical_model_id, enabled, weight,
-    max_concurrency, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?)
+    max_concurrency, auto_concurrency, created_at, updated_at, policy
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(logical_model_id, physical_model_id) DO UPDATE SET
     enabled = excluded.enabled,
     weight = excluded.weight,
     max_concurrency = excluded.max_concurrency,
+    auto_concurrency = excluded.auto_concurrency, policy = excluded.policy,
     updated_at = excluded.updated_at`,
 			logicalModelID, target.PhysicalModelID, boolInteger(target.Enabled),
-			target.Weight, target.MaxConcurrency, now, now)
+			target.Weight, target.MaxConcurrency, target.AutoConcurrency, now, now, policy)
 		if err != nil {
 			return fmt.Errorf("upsert RouteTarget: %w", err)
 		}
@@ -395,10 +422,11 @@ func routeTargetsEqual(current []RouteTarget, replacement []RouteTargetInput) bo
 		return false
 	}
 	for index := range current {
-		if current[index].PhysicalModelID != replacement[index].PhysicalModelID ||
+		if !slices.Equal(current[index].Policy.Tags, replacement[index].Policy.Tags) || !maps.Equal(current[index].Policy.Capabilities, replacement[index].Policy.Capabilities) || current[index].PhysicalModelID != replacement[index].PhysicalModelID ||
 			current[index].Enabled != replacement[index].Enabled ||
 			current[index].Weight != replacement[index].Weight ||
-			current[index].MaxConcurrency != replacement[index].MaxConcurrency {
+			current[index].AutoConcurrency != replacement[index].AutoConcurrency ||
+			(!current[index].AutoConcurrency && current[index].MaxConcurrency != replacement[index].MaxConcurrency) {
 			return false
 		}
 	}
@@ -433,7 +461,7 @@ func containsString(values []string, expected string) bool {
 }
 
 const logicalModelSelect = `
-SELECT id, name, description, enabled, revision, created_at, updated_at, archived_at
+SELECT id, name, description, enabled, revision, created_at, updated_at, archived_at, routing_rules
 FROM logical_models `
 
 func logicalModelByID(ctx context.Context, query queryRower, logicalModelID string, includeArchived bool) (LogicalModel, error) {
@@ -460,11 +488,17 @@ func scanLogicalModel(scanner rowScanner) (LogicalModel, error) {
 	var model LogicalModel
 	var enabled int
 	var archived sql.NullInt64
+	var rules string
 	if err := scanner.Scan(
 		&model.ID, &model.Name, &model.Description, &enabled, &model.Revision,
-		&model.CreatedAt, &model.UpdatedAt, &archived,
+		&model.CreatedAt, &model.UpdatedAt, &archived, &rules,
 	); err != nil {
 		return LogicalModel{}, err
+	}
+	if rules != "[]" {
+		if err := json.Unmarshal([]byte(rules), &model.Rules); err != nil {
+			return LogicalModel{}, err
+		}
 	}
 	model.Enabled = enabled == 1
 	if archived.Valid {
@@ -477,6 +511,23 @@ type queryRows interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
+// Discovery normally runs every minute. A failed refresh cannot leave an old
+// capacity in service indefinitely. Queries bind the same model/provider pair.
+const effectiveConcurrencySQL = `CASE
+ WHEN rt.auto_concurrency = 0 THEN rt.max_concurrency
+ WHEN p.availability != 'available' OR p.last_seen_at NOT BETWEEN unixepoch('subsec')*1000-300000 AND unixepoch('subsec')*1000+1 THEN 1
+ WHEN NOT json_valid(p.metadata_json) THEN 1
+ WHEN json_type(p.metadata_json,'$.reported_concurrency.value') = 'integer'
+  AND json_extract(p.metadata_json,'$.reported_concurrency.value') BETWEEN 1 AND 1024
+  AND json_extract(p.metadata_json,'$.reported_concurrency.confidence') = 'high'
+  AND json_extract(p.metadata_json,'$.reported_concurrency.source') = CASE b.effective_provider
+   WHEN 'vllm' THEN 'vllm_kv_cache_max_concurrency'
+   WHEN 'llama_cpp' THEN 'llama_total_slots'
+   WHEN 'sglang' THEN 'sglang_max_running_requests'
+   WHEN 'lmstudio' THEN 'lmstudio_loaded_parallel' END
+ THEN json_extract(p.metadata_json,'$.reported_concurrency.value')
+ ELSE 1 END`
+
 func routeTargetsForLogicalModel(ctx context.Context, query any, logicalModelID string) ([]RouteTarget, error) {
 	rowsQuery, ok := query.(queryRows)
 	if !ok {
@@ -485,8 +536,8 @@ func routeTargetsForLogicalModel(ctx context.Context, query any, logicalModelID 
 	rows, err := rowsQuery.QueryContext(ctx, `
 SELECT
     rt.physical_model_id, p.backend_id, b.name, p.upstream_model_id,
-    p.availability, rt.enabled, rt.weight, rt.max_concurrency,
-    rt.created_at, rt.updated_at
+    p.availability, rt.enabled, rt.weight, rt.auto_concurrency, `+effectiveConcurrencySQL+`,
+    rt.created_at, rt.updated_at, rt.policy
 FROM route_targets AS rt
 JOIN physical_models AS p ON p.id = rt.physical_model_id
 JOIN backends AS b ON b.id = p.backend_id
@@ -500,12 +551,16 @@ ORDER BY rt.physical_model_id COLLATE BINARY`, logicalModelID)
 	for rows.Next() {
 		var target RouteTarget
 		var enabled int
+		var policy string
 		if err := rows.Scan(
 			&target.PhysicalModelID, &target.BackendID, &target.BackendName,
 			&target.UpstreamModelID, &target.Availability, &enabled,
-			&target.Weight, &target.MaxConcurrency, &target.CreatedAt, &target.UpdatedAt,
+			&target.Weight, &target.AutoConcurrency, &target.MaxConcurrency, &target.CreatedAt, &target.UpdatedAt, &policy,
 		); err != nil {
 			return nil, fmt.Errorf("scan RouteTarget: %w", err)
+		}
+		if err := json.Unmarshal([]byte(policy), &target.Policy); err != nil {
+			return nil, err
 		}
 		target.Enabled = enabled == 1
 		targets = append(targets, target)
@@ -529,7 +584,7 @@ func (repository *Repository) appendLogicalModelAudit(
 		return fmt.Errorf("%w: invalid LogicalModel audit", ErrInvalidInput)
 	}
 	for _, field := range changed {
-		if field != "name" && field != "description" && field != "enabled" && field != "targets" && field != "archived_at" {
+		if field != "name" && field != "description" && field != "enabled" && field != "targets" && field != "archived_at" && field != "rules" {
 			return fmt.Errorf("%w: invalid LogicalModel audit field", ErrInvalidInput)
 		}
 	}

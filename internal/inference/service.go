@@ -40,6 +40,7 @@ type Options struct {
 	Meter                  Meter
 	Limiter                *quota.Limiter
 	OnMeteringError        func(error)
+	OnHealthError          func(error)
 }
 
 type Service struct {
@@ -52,6 +53,7 @@ type Service struct {
 	meter           Meter
 	quota           *quota.Limiter
 	onMeteringError func(error)
+	onHealthError   func(error)
 	requestTimeout  time.Duration
 }
 
@@ -82,7 +84,7 @@ func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options)
 	return &Service{
 		catalog: modelCatalog, broker: broker, additional: additional,
 		resolver: options.Resolver, dial: options.DialContext, now: time.Now,
-		meter: options.Meter, quota: limiter, onMeteringError: options.OnMeteringError,
+		meter: options.Meter, quota: limiter, onMeteringError: options.OnMeteringError, onHealthError: options.OnHealthError,
 		requestTimeout: maximumInferenceDuration,
 	}, nil
 }
@@ -109,7 +111,7 @@ func (service *Service) ServeChat(
 	defer clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedChatTokens(parsed, len(raw)), acceptedAt,
-		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream,
+		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, len(parsed.Tools) > 0,
 		func(upstreamModel string) ([]byte, error) { return rewriteChatUpstreamRequest(parsed, upstreamModel) },
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
 			exposeUsage := parsed.StreamOptions != nil && parsed.StreamOptions.IncludeUsage
@@ -131,7 +133,7 @@ func (service *Service) proxyInference(
 	acceptedAt time.Time,
 	protocol metering.Protocol,
 	endpoint metering.Endpoint,
-	stream bool,
+	stream bool, tools bool,
 	buildBody upstreamBodyBuilder,
 	forward upstreamResponseForwarder,
 	writeError protocolErrorWriter,
@@ -152,7 +154,22 @@ func (service *Service) proxyInference(
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
 		protocolError(w, r, status, code, message)
 	}
-	dispatch, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
+	caps := []string{"chat_completions"}
+	if stream {
+		caps = append(caps, "streaming")
+	}
+	if tools {
+		caps = append(caps, "tool_calling")
+	}
+	resolve := func() (catalog.DispatchModel, error) {
+		model, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
+		if err != nil {
+			return model, err
+		}
+		model, _, err = model.ResolveRules(catalog.RouteRequest{KeyGroup: principal.GroupID, Capabilities: caps, KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimatedTokens})
+		return model, err
+	}
+	dispatch, err := resolve()
 	if err != nil {
 		service.writeCatalogError(response, request, err, writeError)
 		return
@@ -177,128 +194,177 @@ func (service *Service) proxyInference(
 	}()
 	meterSession, err := service.beginMetering(ctx, principal, dispatch, protocol, endpoint, acceptedAt, stream, estimatedTokens)
 	if err != nil {
+		if errors.Is(err, metering.ErrMoneyBudget) {
+			writeError(response, request, 429, "monetary_budget_exceeded", "Monthly monetary budget exceeded.")
+			return
+		}
 		writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not record the request.")
 		return
 	}
 	writeError = meterSession.errorWriter(writeError)
 	var operationErr error
 	defer func() { meterSession.finalize(request, forwarded, operationErr, service.now()) }()
-	candidates := schedulerCandidates(dispatch)
-	var lease *scheduler.Lease
-	var target catalog.DispatchTarget
+	failedBackend := ""
 	for {
-		lease, err = service.broker.Acquire(ctx, candidates, estimatedWork, principal.Priority)
-		if err != nil {
-			if errors.Is(err, scheduler.ErrQueueFull) {
-				response.Header().Set("Retry-After", "1")
-				writeError(response, request, http.StatusTooManyRequests, "queue_full", "The inference queue is currently full.")
-				return
-			}
-			if errors.Is(err, context.Canceled) && request.Context().Err() != nil {
-				return
-			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				writeError(response, request, http.StatusGatewayTimeout, "queue_timeout", "The request did not receive model capacity before the deadline.")
-				return
-			}
-			service.writeDispatchError(response, request, err, writeError)
-			return
-		}
-		refreshed, refreshErr := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
-		if refreshErr != nil {
-			lease.Release()
-			service.writeCatalogError(response, request, refreshErr, writeError)
-			return
-		}
-		candidate := lease.Candidate()
-		var current bool
-		if refreshed.ID == candidate.LogicalModelID && refreshed.Revision == candidate.LogicalModelRevision {
-			target, current = dispatchTargetForLease(refreshed.Targets, candidate)
-		}
-		if current {
-			dispatch = refreshed
-			break
-		}
-		lease.Release()
-		dispatch = refreshed
-		candidates = schedulerCandidates(dispatch)
-	}
-	defer lease.Release()
-	upstreamBody, err := buildBody(target.UpstreamModelID)
-	if err != nil {
-		lease.Release()
-		writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
-		return
-	}
-	defer clear(upstreamBody)
-
-	startedAt := service.now()
-	credentialErr := service.catalog.WithEnabledCredentialAtRevision(
-		ctx, target.BackendID, target.BackendRevision,
-		func(credentialType catalog.CredentialType, credential []byte) error {
-			if err := meterSession.beginAttempt(ctx, target); err != nil {
-				operationErr = err
-				return err
-			}
-			dispatched = true
-			client, err := upstreamhttp.New(ctx, target.BaseURL, upstreamhttp.Options{
-				AdditionalAllowedCIDRs: append([]netip.Prefix(nil), service.additional...),
-				Resolver:               service.resolver, DialContext: service.dial,
-			})
-			if err != nil {
-				operationErr = err
-				return err
-			}
-			defer client.CloseIdleConnections()
-			var bearer []byte
-			if credentialType == catalog.CredentialBearer {
-				bearer = credential
-			}
-			var forwardErr error
-			transportErr := client.PostStream(ctx, upstreamhttp.StreamingRequest{
-				Path: "/v1/chat/completions", BearerToken: bearer, JSONBody: upstreamBody,
-			}, func(upstream upstreamhttp.StreamingResponse) error {
-				status := upstream.StatusCode
-				if meterSession != nil {
-					meterSession.upstreamStatus = &status
+		candidates := schedulerCandidates(dispatch)
+		var lease *scheduler.Lease
+		var target catalog.DispatchTarget
+		for {
+			if failedBackend != "" {
+				lease, err = service.broker.TryAlternate(candidates, estimatedWork, failedBackend)
+				if err != nil {
+					service.writeProxyError(response, request, operationErr, writeError)
+					return
 				}
-				forwarded, forwardErr = forward(response, upstream, dispatch.Name, service.now)
-				return forwardErr
-			})
-			if forwardErr != nil {
-				operationErr = forwardErr
 			} else {
-				operationErr = transportErr
+				lease, err = service.broker.AcquireForKey(ctx, candidates, estimatedWork, principal.Priority, principal.APIKeyID)
 			}
-			return operationErr
-		},
-	)
-	if operationErr == nil && credentialErr != nil {
-		operationErr = credentialErr
-	}
+			if err != nil {
+				if errors.Is(err, scheduler.ErrQueueFull) {
+					response.Header().Set("Retry-After", "1")
+					writeError(response, request, http.StatusTooManyRequests, "queue_full", "The inference queue is currently full.")
+					return
+				}
+				if errors.Is(err, context.Canceled) && request.Context().Err() != nil {
+					return
+				}
+				if errors.Is(err, context.DeadlineExceeded) {
+					writeError(response, request, http.StatusGatewayTimeout, "queue_timeout", "The request did not receive model capacity before the deadline.")
+					return
+				}
+				service.writeDispatchError(response, request, err, writeError)
+				return
+			}
+			refreshed, refreshErr := resolve()
+			if refreshErr != nil {
+				lease.Release()
+				service.writeCatalogError(response, request, refreshErr, writeError)
+				return
+			}
+			candidate := lease.Candidate()
+			var current bool
+			if refreshed.ID == candidate.LogicalModelID && refreshed.Revision == candidate.LogicalModelRevision {
+				target, current = dispatchTargetForLease(refreshed.Targets, candidate)
+			}
+			if current {
+				dispatch = refreshed
+				break
+			}
+			lease.Release()
+			dispatch = refreshed
+			candidates = schedulerCandidates(dispatch)
+		}
+		defer lease.Release()
+		upstreamBody, err := buildBody(target.UpstreamModelID)
+		if err != nil {
+			lease.Release()
+			writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
+			return
+		}
+		defer clear(upstreamBody)
 
-	observation := scheduler.Observation{Success: operationErr == nil && forwarded.Completed}
-	if !forwarded.FirstTokenAt.IsZero() {
-		observation.TimeToFirstToken = forwarded.FirstTokenAt.Sub(startedAt)
-		if observation.TimeToFirstToken < 0 {
-			observation.TimeToFirstToken = 0
+		operationErr = nil
+		attemptStarted := false
+		upstreamStatus := 0
+		startedAt := service.now()
+		credentialErr := service.catalog.WithEnabledCredentialAtRevision(
+			ctx, target.BackendID, target.BackendRevision,
+			func(credentialType catalog.CredentialType, credential []byte) error {
+				if err := meterSession.beginAttempt(ctx, target); err != nil {
+					operationErr = err
+					return err
+				}
+				attemptStarted = true
+				dispatched = true
+				client, err := upstreamhttp.New(ctx, target.BaseURL, upstreamhttp.Options{
+					AdditionalAllowedCIDRs: append([]netip.Prefix(nil), service.additional...),
+					Resolver:               service.resolver, DialContext: service.dial,
+				})
+				if err != nil {
+					operationErr = err
+					return err
+				}
+				defer client.CloseIdleConnections()
+				var bearer []byte
+				if credentialType == catalog.CredentialBearer {
+					bearer = credential
+				}
+				var forwardErr error
+				transportErr := client.PostStream(ctx, upstreamhttp.StreamingRequest{
+					Path: "/v1/chat/completions", BearerToken: bearer, JSONBody: upstreamBody,
+				}, func(upstream upstreamhttp.StreamingResponse) error {
+					status := upstream.StatusCode
+					upstreamStatus = status
+					if meterSession != nil {
+						meterSession.upstreamStatus = &status
+					}
+					forwarded, forwardErr = forward(clientResponseWriter{response}, upstream, dispatch.Name, service.now)
+					return forwardErr
+				})
+				if forwardErr != nil {
+					operationErr = forwardErr
+				} else {
+					operationErr = transportErr
+				}
+				return operationErr
+			},
+		)
+		if operationErr == nil && credentialErr != nil {
+			operationErr = credentialErr
 		}
-	}
-	observation.OutputTokens = forwarded.OutputTokens
-	if observation.OutputTokens > 0 {
-		observation.GenerationDuration = service.now().Sub(forwarded.FirstTokenAt)
-		if observation.GenerationDuration <= 0 {
-			observation.GenerationDuration = time.Nanosecond
+
+		if !attemptStarted || request.Context().Err() != nil || errors.Is(operationErr, errClientWrite) {
+			lease.Release()
+		} else {
+			obs := scheduler.Observation{Success: operationErr == nil && forwarded.Completed,
+				SkipTiming: !stream || forwarded.FirstTokenAt.IsZero()}
+			if !obs.SkipTiming {
+				obs.TimeToFirstToken = max(0, forwarded.FirstTokenAt.Sub(startedAt))
+				if duration := forwarded.LastTokenAt.Sub(forwarded.FirstTokenAt); duration > 0 && forwarded.UsageObserved {
+					obs.OutputTokens = forwarded.OutputTokens
+					obs.GenerationDuration = duration
+				}
+			}
+			_ = lease.Complete(obs)
 		}
-	}
-	_ = lease.Complete(observation)
-	if operationErr == nil {
+		if operationErr == nil {
+			return
+		}
+		code, _ := upstreamhttp.CodeOf(operationErr)
+		if attemptStarted && ctx.Err() == nil && !errors.Is(operationErr, errClientWrite) {
+			if recorder, ok := service.catalog.(interface {
+				RecordDispatchFailure(context.Context, string, int64, catalog.HealthReasonCode) error
+			}); ok {
+				var reason catalog.HealthReasonCode
+				switch {
+				case upstreamStatus == 429:
+					reason = catalog.ReasonOverloaded
+				case upstreamStatus >= 500:
+					reason = catalog.ReasonUnexpectedStatus
+				case code == upstreamhttp.CodeConnectFailed:
+					reason = catalog.ReasonTransportFailure
+				}
+				if reason != "" {
+					if err := recorder.RecordDispatchFailure(ctx, target.BackendID, target.BackendRevision, reason); err != nil && service.onHealthError != nil && ctx.Err() == nil {
+						service.onHealthError(err)
+					}
+				}
+			}
+		}
+		if forwarded.Started {
+			return
+		}
+		retryable := upstreamStatus == 429 || upstreamStatus >= 500 || code == upstreamhttp.CodeConnectFailed
+		if failedBackend == "" && len(dispatch.Targets) > 1 && attemptStarted && retryable && ctx.Err() == nil && !forwarded.UsageObserved {
+			failedBackend = target.BackendID
+			if meterSession != nil {
+				meterSession.previous = &metering.RetryAttempt{ID: meterSession.attemptID, CompletedAt: service.now(), ErrorCode: meteringErrorCode(operationErr, false), UpstreamStatus: meterSession.upstreamStatus}
+			}
+			continue
+		}
+		service.writeProxyError(response, request, operationErr, writeError)
 		return
 	}
-	if forwarded.Started {
-		return
-	}
-	service.writeProxyError(response, request, operationErr, writeError)
 }
 
 func (service *Service) writeQuotaError(
@@ -356,7 +422,7 @@ func schedulerCandidates(dispatch catalog.DispatchModel) []scheduler.Candidate {
 			LogicalModelID: dispatch.ID, LogicalModelRevision: dispatch.Revision,
 			TargetID: target.PhysicalModelID, BackendID: target.BackendID,
 			BackendRevision: target.BackendRevision, Weight: target.Weight,
-			MaxConcurrency: target.MaxConcurrency,
+			MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
 		}
 	}
 	return candidates
@@ -365,7 +431,7 @@ func schedulerCandidates(dispatch catalog.DispatchModel) []scheduler.Candidate {
 func dispatchTargetForLease(targets []catalog.DispatchTarget, candidate scheduler.Candidate) (catalog.DispatchTarget, bool) {
 	for _, target := range targets {
 		if target.PhysicalModelID == candidate.TargetID && target.BackendID == candidate.BackendID &&
-			target.BackendRevision == candidate.BackendRevision {
+			target.BackendRevision == candidate.BackendRevision && (!target.AutoConcurrency || (candidate.AutoConcurrency && candidate.MaxConcurrency <= target.MaxConcurrency)) {
 			return target, true
 		}
 	}

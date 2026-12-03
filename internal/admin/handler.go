@@ -58,12 +58,16 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	mux.HandleFunc("POST /api/admin/v1/auth/login", handler.login)
 	mux.HandleFunc("POST /api/admin/v1/auth/logout", handler.logout)
 	mux.HandleFunc("GET /api/admin/v1/auth/session", handler.session)
+	mux.HandleFunc("GET /api/admin/v1/audit-logs", handler.auditLogs)
 	mux.HandleFunc("GET /api/admin/v1/inference-listeners", handler.inferenceListeners)
 	if options.Backends != nil {
 		handler.registerBackendRoutes(mux)
 	}
 	if options.APIKeys != nil {
 		handler.registerAPIKeyRoutes(mux)
+	}
+	if options.Catalog != nil && options.APIKeys != nil {
+		mux.HandleFunc("POST /api/admin/v1/logical-models/{id}/explain", handler.explainRouting)
 	}
 	if options.Catalog != nil {
 		handler.registerLogicalModelRoutes(mux)
@@ -76,6 +80,10 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	}
 	if options.Alerts != nil {
 		handler.registerIncidentRoutes(mux)
+	}
+	if options.RuntimePressure != nil && options.Catalog != nil {
+		mux.HandleFunc("GET /api/admin/v1/settings/scheduler", handler.schedulerSettings)
+		mux.HandleFunc("PUT /api/admin/v1/settings/scheduler", handler.schedulerSettings)
 	}
 	if options.RuntimePressure != nil {
 		handler.registerPressureRoutes(mux)

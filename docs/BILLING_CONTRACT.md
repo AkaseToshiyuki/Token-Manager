@@ -1,6 +1,6 @@
 # TokenManager 定价与账单契约
 
-状态：阶段 7 数据、实时结算、内部账单/CSV 与 Owner 管理 API/Web 已实现；额度和调整仍为规划
+状态：阶段 7 数据、实时结算、内部账单/CSV 与 Owner 管理 API/Web 已实现，支持月度金额预算与追加调整
 
 日期：2026-08-21
 
@@ -52,7 +52,7 @@ amount_microunits = floor((tokens * rate_microunits_per_million + 500,000) / 1,0
 
 - 相同 Key/币种/账期重复生成必须返回同一账单，不重复吸收 ledger。
 - V1 只允许为已经结束且不超过 366 天的账期生成账单，并在单个事务中建立 draft、吸收尚未归属任何账单且 `priced_at` 位于账期内的 ledger、核对汇总，然后立即 finalized；API 不暴露可编辑 draft。
-- finalized 的金额和明细不可更新或删除。退款、补差、人工 adjustment 和作废仍为规划，不能直接改写账单。
+- finalized 的金额和明细不可更新或删除。退款、补差和作废通过独立的追加记录入账。
 - 空账期允许生成金额为 0 的幂等账单，用于明确证明该 Key/币种/账期没有已定价用量。
 - 已撤销 Key 仍可结算和查看历史账单。Web 的账单选择器使用独立只读计费主体目录（包含 active/revoked）；策略绑定仍只允许 active Key。目录不暴露 scopes、grants、限额或凭据，也不恢复推理或 reveal 权限。
 - Web 与 CSV 都显示币种、microunits 换算后的十进制定点金额、费率版本、输入/输出 Token 和金额。
@@ -89,3 +89,13 @@ GET  /api/admin/v1/invoices/{id}/csv
 - GET 只要求 Owner session；POST 同时要求 same-origin、Cookie-CSRF 和显式 Owner。所有成功写入与 `pricing_plan.create`、`pricing_plan.version`、`pricing_assignment.set` audit 位于同一事务。
 - 普通响应设置 `Cache-Control: no-store`，只返回内部资源 id、管理员名称、Key 安全 prefix、币种、整数费率/金额和时间，不返回任何完整凭据。
 - 生成账单请求包含 `api_key_id`、`currency`、`period_start` 和 `period_end`（UTC Unix 毫秒）。列表返回汇总，详情和 CSV 按 LogicalModel、价格版本、费率与 usage 精确度聚合行项目；CSV 金额从 microunits 格式化为固定 6 位十进制定点字符串，不使用浮点数。
+
+首个有效内容（文本或工具调用）成功写到下游前最终失败或取消时，应收为零。仍保存完整上游 usage 和配额消耗。角色、usage、终止和协议控制事件不证明内容已交付。成功请求沿用定价策略。
+
+定稿检查与吸收明细同属一个 SQLite 写事务。若此 Key 在账期结束前接收、按接收时刻绑定本币种价格的请求仍待结算，首次生成返回 409 invoice_settlement_pending。收尾后重试。已定稿账单按原 ID 重读，历史账单与账本可按 priced_at、Key、币种和未归属 invoice_items 的 request_id 核对。
+
+### 自然月金额预算
+Owner 按 Key、ISO 币种配置 UTC 自然月的推理准入预算，金额单位为整数微单位。请求按接受时刻归月，以准入 Token 估算和当前价格的较高单价预占，余额不足返回 429。终态与重启恢复释放预占，费用采用原始计费流水。估算偏小时实际费用可能超过预算，后续计费请求随即受限。预算针对推理消费，发票层的人工调整独立记录。
+
+### 定稿账单的调整与作废
+Owner 提交操作标识、当前调整条数、原因和整数微单位金额。补收为正，退款为负，调整后的应收不得为负。作废以一条冲销记录抵消当前应收，之后关闭调整。相同操作重试返回已有结果；复用标识改变内容或使用旧版本会发生冲突。账单明细、原金额与原流水保持可核对，CSV 另列调整，Web 同时展示原额与应收。

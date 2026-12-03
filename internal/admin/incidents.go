@@ -12,6 +12,8 @@ import (
 func (handler *handler) registerIncidentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/v1/incidents", handler.listIncidents)
 	mux.HandleFunc("POST /api/admin/v1/incidents/{id}/acknowledge", handler.acknowledgeIncident)
+	mux.HandleFunc("GET /api/admin/v1/notification-settings/health", handler.thresholds)
+	mux.HandleFunc("PUT /api/admin/v1/notification-settings/health", handler.thresholds)
 	mux.HandleFunc("GET /api/admin/v1/notification-settings/smtp", handler.getSMTPSettings)
 	mux.HandleFunc("PUT /api/admin/v1/notification-settings/smtp", handler.updateSMTPSettings)
 	mux.HandleFunc("POST /api/admin/v1/notification-settings/smtp/test", handler.testSMTPSettings)
@@ -90,4 +92,31 @@ func (handler *handler) writeIncidentError(response http.ResponseWriter, err err
 	default:
 		writeError(response, http.StatusInternalServerError, "internal_error", "告警管理服务处理请求失败")
 	}
+}
+
+func (h *handler) thresholds(w http.ResponseWriter, r *http.Request) {
+	var result alerts.ThresholdRule
+	var err error
+	if r.Method == http.MethodGet {
+		if _, e := h.authorizeOwnerRead(r); e != nil {
+			h.writeAPIKeyAuthError(w, e)
+			return
+		}
+		result, err = h.alerts.ThresholdRule(r.Context())
+	} else {
+		user, e := h.authorizeOwnerMutation(r)
+		if e != nil {
+			h.writeAPIKeyAuthError(w, e)
+			return
+		}
+		if !h.decodeJSON(w, r, &result) {
+			return
+		}
+		result, err = h.alerts.SaveThresholdRule(alertAuditContext(r, user), result)
+	}
+	if err != nil {
+		h.writeIncidentError(w, err)
+		return
+	}
+	writeJSON(w, 200, result)
 }

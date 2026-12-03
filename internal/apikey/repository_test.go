@@ -333,3 +333,30 @@ func ownerAuditContext(t *testing.T) context.Context {
 	}
 	return ctx
 }
+
+func TestPausedKeyRejectsAuthenticationAndResumesOriginalCredential(t *testing.T) {
+	repo, _, _ := newRepositoryFixture(t, ":memory:")
+	ctx := context.Background()
+	key, err := repo.Create(ctx, CreateInput{Name: "pause", Scopes: []Scope{ScopeOpenAI}, ModelGrants: []string{"model-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Clear(key.Raw)
+	p, err := repo.SetPaused(ctx, key.Resource.ID, key.Resource.Revision, true)
+	if err != nil || !p.Paused {
+		t.Fatal(p, err)
+	}
+	if _, err := repo.Authenticate(ctx, key.Raw); !errors.Is(err, ErrInvalidAPIKey) {
+		t.Fatalf("accepted paused credential: %v", err)
+	}
+	if _, err := repo.SetPaused(ctx, p.ID, p.Revision-1, false); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatal("stale revision accepted", err)
+	}
+	resumed, err := repo.SetPaused(ctx, p.ID, p.Revision, false)
+	if err != nil || resumed.Paused {
+		t.Fatal(resumed, err)
+	}
+	if _, err := repo.Authenticate(ctx, key.Raw); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -95,3 +95,5 @@ sudo cat /opt/tokenmanager/data/setup-token
 - 备份前停止进程，或使用 SQLite 在线备份 API（规划）；不要只复制 WAL 主文件。
 - 升级前保留二进制、配置、数据库、WAL/SHM 和 master key 的一致备份。migration 自动前进，自动回滚仍为规划。
 - systemd、手工脚本和应用日志都不得打印 setup token、完整 API Key、Prompt、响应正文或凭据。
+
+OpenAI 和 Claude 可设置为相同的固定监听地址与端口。共享端口按 /v1/messages、/v1/chat/completions、/v1/responses、/v1/models、/v1/stats 分流，分别检查协议凭据和 scope。管理端口保持独立。端口 0 分别分配临时端口。

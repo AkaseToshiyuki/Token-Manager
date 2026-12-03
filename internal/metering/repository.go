@@ -93,7 +93,12 @@ func (repository *Repository) BeginRequest(ctx context.Context, input BeginReque
 	if err != nil || !validID(id) {
 		return Request{}, fmt.Errorf("%w: request id", ErrInvalidInput)
 	}
-	_, err = repository.db.ExecContext(ctx, `
+	tx, err := repository.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Request{}, err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
 INSERT INTO logical_requests(
     id, api_key_id, api_key_revision, protocol, endpoint, logical_model_id,
     priority, status, accepted_at, queued_at, quota_reserved_tokens
@@ -103,6 +108,12 @@ INSERT INTO logical_requests(
 	)
 	if err != nil {
 		return Request{}, fmt.Errorf("begin logical request: %w", err)
+	}
+	if err = reserveMoney(ctx, tx, input, id, accepted); err != nil {
+		return Request{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return Request{}, err
 	}
 	return Request{ID: id, QueuedAt: now}, nil
 }
@@ -133,7 +144,23 @@ func (repository *Repository) BeginAttempt(ctx context.Context, input BeginAttem
 		}
 		return Attempt{}, fmt.Errorf("read logical request: %w", err)
 	}
-	if status != "queued" {
+	if prev := input.Previous; prev != nil {
+		if count != 1 || status != "dispatched" || !validID(prev.ID) || prev.CompletedAt.IsZero() ||
+			prev.CompletedAt.After(started) || (prev.ErrorCode != "upstream_error" && prev.ErrorCode != "upstream_overloaded") {
+			return Attempt{}, ErrInvalidTransition
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE backend_attempts SET status='failed',completed_at=?,upstream_status=?,error_code=? WHERE request_id=? AND id=? AND attempt_index=1 AND status='started' AND backend_id<>? AND first_token_at IS NULL`, prev.CompletedAt.UnixMilli(), prev.UpstreamStatus, prev.ErrorCode, input.RequestID, prev.ID, input.BackendID)
+		if err != nil {
+			return Attempt{}, err
+		}
+		changed, err := res.RowsAffected()
+		if err != nil {
+			return Attempt{}, err
+		}
+		if changed != 1 {
+			return Attempt{}, ErrInvalidTransition
+		}
+	} else if status != "queued" || count != 0 {
 		return Attempt{}, ErrInvalidTransition
 	}
 	var physicalBackend string
@@ -159,8 +186,8 @@ INSERT INTO backend_attempts(
 	}
 	result, err := tx.ExecContext(ctx, `
 UPDATE logical_requests
-SET status = 'dispatched', dispatched_at = ?, attempt_count = ?
-WHERE id = ? AND status = 'queued'`, started.UnixMilli(), index, input.RequestID)
+SET status = 'dispatched', dispatched_at = COALESCE(dispatched_at,?), attempt_count = ?
+WHERE id = ? AND status = ?`, started.UnixMilli(), index, input.RequestID, status)
 	if err != nil {
 		return Attempt{}, fmt.Errorf("dispatch logical request: %w", err)
 	}
@@ -342,10 +369,12 @@ INSERT INTO usage_records(
 		); err != nil {
 			return fmt.Errorf("insert usage record: %w", err)
 		}
-		if err := insertBillingLedger(
-			ctx, tx, input.RequestID, requestState, *normalized.Usage, normalized.CompletedAt,
-		); err != nil {
-			return err
+		if normalized.Status == StatusSucceeded || normalized.FirstTokenAt != nil {
+			if err := insertBillingLedger(
+				ctx, tx, input.RequestID, requestState, *normalized.Usage, normalized.CompletedAt,
+			); err != nil {
+				return err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -377,7 +406,7 @@ func (repository *Repository) normalizeFinal(
 		completed = repository.now().UTC()
 	}
 	completedMS := completed.UnixMilli()
-	if completedMS < request.acceptedAt || completed.Sub(time.UnixMilli(request.acceptedAt)) > maximumLifecycleAge ||
+	if completedMS < request.acceptedAt || (input.ErrorCode != "process_interrupted" && completed.Sub(time.UnixMilli(request.acceptedAt)) > maximumLifecycleAge) ||
 		attempt != nil && completedMS < attempt.startedAt {
 		return normalizedFinal{}, ErrInvalidInput
 	}
@@ -415,8 +444,18 @@ func (repository *Repository) normalizeFinal(
 	}
 	if first != nil {
 		ttft := (*first - request.acceptedAt) * 1000
-		generation := (completedMS - *first) * 1000
 		normalized.TTFTUS = &ttft
+		if input.ErrorCode == "process_interrupted" && input.LastTokenAt == nil {
+			return normalized, nil
+		}
+		last := completedMS
+		if input.LastTokenAt != nil {
+			last = input.LastTokenAt.UnixMilli()
+			if last < *first || last > completedMS {
+				return normalizedFinal{}, ErrInvalidInput
+			}
+		}
+		generation := (last - *first) * 1000
 		normalized.GenerationDurationUS = &generation
 		if input.Usage != nil && generation > 0 {
 			value := (input.Usage.OutputTokens*1_000_000_000 + generation/2) / generation

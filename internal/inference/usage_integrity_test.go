@@ -46,6 +46,9 @@ func TestCompletedUpstreamUsageSurvivesClientWriteFailure(t *testing.T) {
 			if len(meter.finals) != 1 {
 				t.Fatalf("finalizations: %d", len(meter.finals))
 			}
+			if targets := service.broker.Snapshot(); len(targets) != 1 || targets[0].ErrorPenalty != 0 || targets[0].Inflight != 0 {
+				t.Fatalf("downstream failure changed target health or capacity: %+v", targets)
+			}
 			final := meter.finals[0]
 			if final.Status != metering.StatusFailed || final.Usage == nil || final.Usage.InputTokens != 5 || final.Usage.OutputTokens != 2 {
 				t.Fatalf("lost usage or incorrect success: %+v", final)
@@ -128,5 +131,29 @@ func TestStreamUsageSurvivesInterruptedResponse(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestClaudePartialUsageDoesNotReplaceOrCreateExactPair(t *testing.T) {
+	for _, tc := range []struct {
+		first string
+		exact bool
+	}{
+		{`{"prompt_tokens":5,"completion_tokens":2}`, true},
+		{`{"prompt_tokens":5}`, false},
+	} {
+		stream := wire(`{"id":"x","choices":[{"delta":{"content":"x"}}],"usage":`+tc.first+`}`, `{"id":"x","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":7}}`, "[DONE]")
+		obs, err := forwardClaudeSSE(httptest.NewRecorder(), strings.NewReader(stream), "chat", time.Now)
+		if err != nil || obs.UsageObserved != tc.exact || tc.exact && (obs.InputTokens != 5 || obs.OutputTokens != 2) {
+			t.Fatalf("observation=%+v err=%v", obs, err)
+		}
+	}
+}
+
+func TestClaudeRejectsUsageOnUnidentifiedFirstFrame(t *testing.T) {
+	body := wire(`{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2}}`, "[DONE]")
+	obs, err := forwardClaudeSSE(httptest.NewRecorder(), strings.NewReader(body), "chat", time.Now)
+	if !errors.Is(err, errInvalidUpstreamResponse) || obs.Started || obs.UsageObserved {
+		t.Fatalf("unexpected initial observation %+v, err %v", obs, err)
 	}
 }

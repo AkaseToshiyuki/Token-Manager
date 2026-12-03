@@ -10,11 +10,6 @@ export default function InferenceAddresses({
   return (
     <section className="inference-addresses" aria-label="模型调用地址">
       <h3>模型调用地址</h3>
-      {listeners && (
-        <p>
-          下列为网关原生 HTTP 直连地址，不加密传输。远程客户端请使用部署者确认的 HTTPS 推理入口。
-        </p>
-      )}
       {listeners ? (
         (['openai', 'claude'] as const).map((scope) => {
           const ep = listeners[scope];
@@ -31,28 +26,34 @@ export default function InferenceAddresses({
           const base = scope === 'openai' ? origin + '/v1' : origin;
           const path = scope === 'openai' ? '/v1/chat/completions' : '/v1/messages';
           return (
-            <div key={scope}>
-              <strong>{name}</strong>
-              {scopes && (
-                <small> · {scopes.includes(scope) ? '此 Key 已开通' : '此 Key 未开通'}</small>
-              )}
-              {!ep.host && (
-                <p>
-                  按当前管理页主机名和推理监听端口推导，未验证可达性。经反向代理时应以部署者确认的
-                  TLS Base URL 为准。
-                </p>
-              )}
-              {loopback && (
-                <p>
-                  仅在网关本机或已配置的本地隧道使用；在另一台机器上，此回环地址指向那台机器自身。
-                </p>
-              )}
-              <div>
-                Base URL：<code>{base}</code>
-              </div>
-              <div>
-                POST：<code>{origin + path}</code>
-              </div>
+            <div className="inference-address" key={scope}>
+              <header>
+                <strong>{name}</strong>
+                {scopes && (
+                  <small>{scopes.includes(scope) ? '此 Key 已开通' : '此 Key 未开通'}</small>
+                )}
+                {loopback && <small>本机地址</small>}
+              </header>
+              <dl>
+                <dt>Base URL</dt>
+                <dd>
+                  <code>{base}</code>
+                </dd>
+                <dt>POST</dt>
+                <dd>
+                  <code>{origin + path}</code>
+                </dd>
+                {scope === 'openai' && (
+                  <>
+                    <dt>速度统计</dt>
+                    <dd>
+                      <code>
+                        {base}/stats?model={'{模型 ID}'}
+                      </code>
+                    </dd>
+                  </>
+                )}
+              </dl>
             </div>
           );
         })

@@ -1,3 +1,5 @@
+import InvoiceAdjustmentEditor from './InvoiceAdjustmentEditor';
+import MoneyBudgetEditor from './MoneyBudgetEditor';
 import { CircleDollarSign, Download, Plus, RefreshCw, Save, X } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -231,7 +233,7 @@ function PricingEditor({
         )}
         <button className="button button--primary" type="submit" disabled={saving}>
           <Save size={16} />
-          {saving ? '保存中…' : plan ? '创建不可变版本' : '创建方案与版本 1'}
+          {saving ? '保存中…' : plan ? '创建新版本' : '创建方案与版本 1'}
         </button>
       </form>
     </section>
@@ -239,12 +241,13 @@ function PricingEditor({
 }
 
 export default function BillingPage() {
-  const [plans, setPlans] = useState<PricingPlan[]>([]);
-  const [assignments, setAssignments] = useState<PricingAssignment[]>([]);
-  const [keys, setKeys] = useState<APIKeyResource[]>([]);
-  const [subjects, setSubjects] = useState<BillingSubject[]>([]);
-  const [models, setModels] = useState<LogicalModelResource[]>([]);
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [plans, setPlans] = useState<PricingPlan[] | null>(null);
+  const [assignments, setAssignments] = useState<PricingAssignment[] | null>(null);
+  const [keys, setKeys] = useState<APIKeyResource[] | null>(null);
+  const [subjects, setSubjects] = useState<BillingSubject[] | null>(null);
+  const [models, setModels] = useState<LogicalModelResource[] | null>(null);
+  const [adjusting, setAdjusting] = useState('');
+  const [invoices, setInvoices] = useState<Invoice[] | null>(null);
   const [editing, setEditing] = useState<PricingPlan | null | undefined>(undefined);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -259,41 +262,47 @@ export default function BillingPage() {
   const refresh = useCallback(async () => {
     setLoading(true);
     setError('');
-    try {
-      const [nextPlans, nextAssignments, nextKeys, nextModels, nextInvoices, nextSubjects] =
-        await Promise.all([
-          listPricingPlans(),
-          listPricingAssignments(),
-          listAPIKeys(),
-          listLogicalModels(),
-          listInvoices(),
-          listBillingSubjects(),
-        ]);
-      setPlans(nextPlans);
-      setAssignments(nextAssignments);
-      setKeys(nextKeys);
-      setModels(nextModels);
-      setInvoices(nextInvoices);
-      setSubjects(nextSubjects);
-      setInvoiceKey((current) =>
-        nextSubjects.some((item) => item.id === current) ? current : nextSubjects[0]?.id || '',
-      );
-      setInvoiceCurrency((current) => current || nextPlans[0]?.currency || 'CNY');
-    } catch (cause) {
-      setError(adminErrorMessage(cause));
-    } finally {
-      setLoading(false);
-    }
+    const [planList, assignmentList, keyList, modelList, invoiceList, subjectList] =
+      await Promise.allSettled([
+        listPricingPlans(),
+        listPricingAssignments(),
+        listAPIKeys(),
+        listLogicalModels(),
+        listInvoices(),
+        listBillingSubjects(),
+      ]);
+    setPlans(planList.status === 'fulfilled' ? planList.value : null);
+    setAssignments(assignmentList.status === 'fulfilled' ? assignmentList.value : null);
+    setKeys(keyList.status === 'fulfilled' ? keyList.value : null);
+    setModels(modelList.status === 'fulfilled' ? modelList.value : null);
+    setInvoices(invoiceList.status === 'fulfilled' ? invoiceList.value : null);
+    const available = subjectList.status === 'fulfilled' ? subjectList.value : null;
+    setSubjects(available);
+    setInvoiceKey((current) =>
+      available?.some((key) => key.id === current) ? current : (available?.[0]?.id ?? ''),
+    );
+    const missing = [
+      planList.status === 'rejected' && '价格方案',
+      assignmentList.status === 'rejected' && '生效价格',
+      keyList.status === 'rejected' && 'Key 列表',
+      modelList.status === 'rejected' && '模型目录',
+      invoiceList.status === 'rejected' && '账单',
+      subjectList.status === 'rejected' && '开票对象',
+    ].filter(Boolean);
+    if (missing.length) setError(missing.join('、') + '加载失败。');
+    setLoading(false);
   }, []);
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   const assignmentByKey = useMemo(
-    () => new Map(assignments.map((item) => [item.api_key_id, item])),
+    () => new Map(assignments?.map((item) => [item.api_key_id, item])),
     [assignments],
   );
-  const versions = plans.flatMap((plan) => plan.versions.map((version) => ({ plan, version })));
+  const versions = (plans ?? []).flatMap((plan) =>
+    plan.versions.map((version) => ({ plan, version })),
+  );
 
   const assign = async (keyID: string, versionID: string) => {
     const current = assignmentByKey.get(keyID);
@@ -345,7 +354,6 @@ export default function BillingPage() {
       <section className="management-heading">
         <div>
           <h2>计费与账单</h2>
-          <p>调价仅影响新版本，不改写历史账单。</p>
         </div>
         <div>
           <button
@@ -357,7 +365,12 @@ export default function BillingPage() {
             <RefreshCw size={16} />
             刷新
           </button>
-          <button className="button button--primary" type="button" onClick={() => setEditing(null)}>
+          <button
+            className="button button--primary"
+            type="button"
+            disabled={loading || !models || !plans}
+            onClick={() => setEditing(null)}
+          >
             <Plus size={16} />
             新建方案
           </button>
@@ -368,7 +381,7 @@ export default function BillingPage() {
           {error}
         </div>
       )}
-      {editing !== undefined && (
+      {editing !== undefined && models && plans && (
         <PricingEditor
           key={editing?.id ?? 'new'}
           plan={editing}
@@ -377,24 +390,25 @@ export default function BillingPage() {
           onSaved={(saved) => {
             setPlans((current) =>
               editing
-                ? current.map((item) => (item.id === saved.id ? saved : item))
-                : [...current, saved],
+                ? (current ?? []).map((item) => (item.id === saved.id ? saved : item))
+                : [...(current ?? []), saved],
             );
             setEditing(undefined);
           }}
         />
       )}
+      <MoneyBudgetEditor keys={keys ?? []} />
       <section className="panel management-section">
         <div className="panel__heading">
           <div>
             <h2>版本化价格方案</h2>
           </div>
         </div>
-        {plans.length === 0 ? (
+        {plans?.length === 0 ? (
           <p className="management-empty">尚未创建价格方案。</p>
         ) : (
           <div className="management-cards">
-            {plans.map((plan) => (
+            {plans?.map((plan) => (
               <article className="management-card" key={plan.id}>
                 <div>
                   <strong>{plan.name}</strong>
@@ -402,7 +416,12 @@ export default function BillingPage() {
                     {plan.currency} · revision {plan.revision}
                   </span>
                 </div>
-                <button className="text-button" type="button" onClick={() => setEditing(plan)}>
+                <button
+                  className="text-button"
+                  type="button"
+                  disabled={loading || !models}
+                  onClick={() => setEditing(plan)}
+                >
                   创建新版本
                 </button>
                 {plan.versions.map((version) => (
@@ -433,7 +452,7 @@ export default function BillingPage() {
               </tr>
             </thead>
             <tbody>
-              {keys.map((key) => (
+              {keys?.map((key) => (
                 <tr key={key.id}>
                   <td>
                     <strong>{key.name}</strong>
@@ -444,10 +463,10 @@ export default function BillingPage() {
                     <select
                       aria-label={`${key.name} 价格版本`}
                       value={assignmentByKey.get(key.id)?.pricing_version_id ?? ''}
-                      disabled={savingKey === key.id}
+                      disabled={loading || !assignments || !plans || savingKey === key.id}
                       onChange={(event) => void assign(key.id, event.target.value)}
                     >
-                      <option value="">不计价</option>
+                      <option value="">{assignments && plans ? '不计价' : '—'}</option>
                       {versions.map(({ plan, version }) => (
                         <option key={version.id} value={version.id}>
                           {plan.name} · v{version.version} · {plan.currency}
@@ -471,10 +490,10 @@ export default function BillingPage() {
           <label className="form-field">
             <span>API Key</span>
             <select value={invoiceKey} onChange={(event) => setInvoiceKey(event.target.value)}>
-              {subjects.map((key) => (
+              {subjects?.map((key) => (
                 <option key={key.id} value={key.id}>
                   {key.name}
-                  {key.status === 'revoked' ? '（已撤销，仅历史结算）' : ''}
+                  {key.status === 'revoked' ? '（已撤销）' : ''}
                 </option>
               ))}
             </select>
@@ -506,7 +525,7 @@ export default function BillingPage() {
           <button
             className="button button--primary"
             type="submit"
-            disabled={generating || !invoiceKey}
+            disabled={loading || generating || !invoiceKey}
           >
             <CircleDollarSign size={16} />
             {generating ? '生成中…' : '生成账单'}
@@ -519,11 +538,11 @@ export default function BillingPage() {
                 <th>Key / 账期</th>
                 <th>请求 / Token</th>
                 <th>金额</th>
-                <th>导出</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
-              {invoices.map((invoice) => (
+              {invoices?.map((invoice) => (
                 <tr key={invoice.id}>
                   <td>
                     <strong>{invoice.api_key_name}</strong>
@@ -535,7 +554,15 @@ export default function BillingPage() {
                     {invoice.request_count.toLocaleString()} /{' '}
                     {invoice.total_tokens.toLocaleString()}
                   </td>
-                  <td>{formatMoney(invoice.total_amount, invoice.currency)}</td>
+                  <td>
+                    {formatMoney(invoice.net_amount ?? invoice.total_amount, invoice.currency)}
+                    {Boolean(invoice.adjustment_count) && (
+                      <small>
+                        {invoice.voided ? '已作废' : '已调整'} · 原额{' '}
+                        {formatMoney(invoice.total_amount, invoice.currency)}
+                      </small>
+                    )}
+                  </td>
                   <td>
                     <a
                       className="text-button"
@@ -544,14 +571,31 @@ export default function BillingPage() {
                       <Download size={14} />
                       CSV
                     </a>
+                    <button
+                      className="text-button"
+                      type="button"
+                      onClick={() => setAdjusting(invoice.id)}
+                    >
+                      调整记录
+                    </button>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          {invoices.length === 0 && <p className="management-empty">尚无账单。</p>}
+          {invoices?.length === 0 && <p className="management-empty">尚无账单。</p>}
         </div>
       </section>
+      {adjusting && (
+        <InvoiceAdjustmentEditor
+          key={adjusting}
+          id={adjusting}
+          close={() => setAdjusting('')}
+          changed={(saved) =>
+            setInvoices((old) => old?.map((i) => (i.id === saved.id ? saved : i)) ?? null)
+          }
+        />
+      )}
     </div>
   );
 }

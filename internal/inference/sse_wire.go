@@ -67,6 +67,18 @@ func readDataEvents(r io.Reader, consume func([]byte) error) error {
 // Let encoding/json check syntax. Inspect keys in-place; use the existing
 // general parser for escaped names, wide objects or deep documents.
 func uniqueWireJSON(raw []byte) error {
+	return inspectWireJSON(raw, nil)
+}
+
+// Offsets into the validated input for ordinary SSE choice frames. Other
+// shapes (including usage and error frames) use the full response rewriter.
+type deltaOffsets struct {
+	modelStart, modelEnd     int
+	choicesStart, choicesEnd int
+	fallback                 bool
+}
+
+func inspectWireJSON(raw []byte, delta *deltaOffsets) error {
 	if !json.Valid(raw) {
 		return errInvalidUpstreamResponse
 	}
@@ -80,11 +92,17 @@ func uniqueWireJSON(raw []byte) error {
 		switch raw[i] {
 		case '{', '[':
 			if depth == len(scope) {
+				if delta != nil {
+					delta.fallback = true
+				}
 				return rejectDuplicateJSONKeys(raw)
 			}
 			scope[depth].n = 0
 			depth++
 		case '}', ']':
+			if delta != nil && depth == 2 && raw[i] == ']' && delta.choicesStart > 0 && delta.choicesEnd == 0 {
+				delta.choicesEnd = i + 1
+			}
 			depth--
 		case '"':
 			start := i + 1
@@ -98,6 +116,9 @@ func uniqueWireJSON(raw []byte) error {
 				i++
 			}
 			end := i
+			if delta != nil && delta.modelStart == start-1 && delta.modelStart > 0 {
+				delta.modelEnd = end + 1
+			}
 			j := i + 1
 			for j < len(raw) && raw[j] <= 0x20 {
 				j++
@@ -107,9 +128,30 @@ func uniqueWireJSON(raw []byte) error {
 			}
 			k := &scope[depth-1]
 			if escaped || k.n == len(k.items) {
+				if delta != nil {
+					delta.fallback = true
+				}
 				return rejectDuplicateJSONKeys(raw)
 			}
 			key := raw[start:end]
+			if delta != nil && depth == 1 {
+				value := j + 1
+				for raw[value] <= 0x20 {
+					value++
+				}
+				switch string(key) {
+				case "model":
+					if raw[value] == '"' {
+						delta.modelStart = value
+					}
+				case "choices":
+					if raw[value] == '[' {
+						delta.choicesStart = value
+					}
+				case "usage", "error":
+					delta.fallback = true
+				}
+			}
 			for _, other := range k.items[:k.n] {
 				if bytes.Equal(key, other) {
 					return errInvalidUpstreamResponse

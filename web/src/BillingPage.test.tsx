@@ -61,6 +61,27 @@ describe('billing management page', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps invoice subjects when pricing fails and disables incomplete pricing controls', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = urlOf(input);
+        if (url.endsWith('/pricing-plans')) return response({}, 503);
+        if (url.endsWith('/api-keys')) return response({ items: [key] });
+        if (url.endsWith('/billing-subjects'))
+          return response({
+            items: [{ id: key.id, name: key.name, prefix: key.prefix, status: 'active' }],
+          });
+        return response({ items: [] });
+      }),
+    );
+    render(<BillingPage />);
+    expect((await screen.findByRole('alert')).textContent).toContain('价格方案加载失败');
+    expect(screen.getByRole('button', { name: '生成账单' })).toHaveProperty('disabled', false);
+    expect(screen.getByLabelText('Agent Team 价格版本')).toHaveProperty('disabled', true);
+    expect(screen.queryByText('尚未创建价格方案。')).toBeNull();
+  });
+
   it('offers revoked keys for historical invoices without offering pricing mutation', async () => {
     const generated: unknown[] = [];
     vi.stubGlobal(
@@ -79,7 +100,7 @@ describe('billing management page', () => {
       }),
     );
     render(<BillingPage />);
-    const option = await screen.findByRole('option', { name: 'Agent Team（已撤销，仅历史结算）' });
+    const option = await screen.findByRole('option', { name: 'Agent Team（已撤销）' });
     expect(option).toBeTruthy();
     expect(screen.queryByRole('combobox', { name: 'Agent Team 价格版本' })).toBeNull();
     await userEvent.setup().click(screen.getByRole('button', { name: '生成账单' }));

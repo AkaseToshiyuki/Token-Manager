@@ -54,6 +54,8 @@ const providerLabels: Record<BackendProvider | '', string> = {
   llama_cpp: 'llama.cpp',
   vllm: 'vLLM',
   sglang: 'SGLang',
+  lmstudio: 'LM Studio',
+  ollama: 'Ollama',
   generic_openai: 'OpenAI-compatible',
 };
 
@@ -83,7 +85,7 @@ function formatProbeTime(value: number | null): string {
   }).format(new Date(milliseconds));
 }
 
-function BackendSummary({ items }: { items: BackendResource[] }) {
+function BackendSummary({ items, ready }: { items: BackendResource[]; ready: boolean }) {
   const healthy = items.filter((item) => item.enabled && item.health.state === 'healthy').length;
   const enabled = items.filter((item) => item.enabled).length;
   const models = items.reduce((total, item) => total + item.model_summary.available, 0);
@@ -96,28 +98,26 @@ function BackendSummary({ items }: { items: BackendResource[] }) {
       <article>
         <Server size={18} />
         <span>
-          已登记<strong>{items.length}</strong>
-          <small>{enabled} 个已启用</small>
+          已登记<strong>{ready ? items.length : '—'}</strong>
+          {ready && <small>{enabled} 个已启用</small>}
         </span>
       </article>
       <article>
         <ShieldCheck size={18} />
         <span>
-          健康后端<strong>{healthy}</strong>
-          <small>已启用且健康</small>
+          健康后端<strong>{ready ? healthy : '—'}</strong>
         </span>
       </article>
       <article>
         <Zap size={18} />
         <span>
-          可用模型<strong>{models}</strong>
+          可用模型<strong>{ready ? models : '—'}</strong>
         </span>
       </article>
       <article className={attention ? 'backend-summary__attention' : ''}>
         <AlertTriangle size={18} />
         <span>
-          需要关注<strong>{attention}</strong>
-          <small>已启用且状态异常</small>
+          需要关注<strong>{ready ? attention : '—'}</strong>
         </span>
       </article>
     </section>
@@ -177,7 +177,7 @@ function BackendForm({
       return;
     }
     if (form.credential === 'preserve') {
-      setError('编辑时无法读取已保存凭据；如需连接测试，请重新输入 Bearer Token 或选择无鉴权。');
+      setError('测试连接前，请输入 Bearer Token 或选择无鉴权。');
       return;
     }
     setError('');
@@ -297,6 +297,8 @@ function BackendForm({
               <option value="auto">自动识别</option>
               <option value="vllm">vLLM</option>
               <option value="sglang">SGLang</option>
+              <option value="lmstudio">LM Studio</option>
+              <option value="ollama">Ollama</option>
               <option value="llama_cpp">llama.cpp</option>
               <option value="generic_openai">通用 OpenAI-compatible（含 Ollama、LM Studio）</option>
             </select>
@@ -313,10 +315,7 @@ function BackendForm({
             placeholder="http://localhost:8000"
             required
           />
-          <small>
-            填写网关可达的 HTTP(S) 地址，可带 /v1。Ollama 和 LM Studio 选通用模式； 常见端口分别为
-            11434 和 1234，不要填写 /api/chat 或 /chat/completions。
-          </small>
+          <small>填写服务根地址或 /v1 地址。</small>
         </div>
         <div className="form-row">
           <div className="form-field">
@@ -341,13 +340,8 @@ function BackendForm({
               value={form.secret}
               onChange={(event) => set('secret', event.target.value)}
               disabled={saving || testing || form.credential !== 'bearer'}
-              placeholder="不会回显或持久化在浏览器"
             />
-            <small>
-              {editing?.credential.configured
-                ? '已保存加密凭据。更改协议、主机或端口时，请为新地址重新输入 Bearer Token 或选择无鉴权。'
-                : '提交或测试后立即从表单清除。'}
-            </small>
+            <small>{editing?.credential.configured ? '更换服务地址时请重新填写凭据。' : ''}</small>
           </div>
         </div>
         <label className="backend-toggle">
@@ -359,7 +353,7 @@ function BackendForm({
           />
           <span>
             <strong>{editing ? '启用此后端' : '创建后启用'}</strong>
-            <small>启用会要求连接探测成功；停用草稿不会访问上游。</small>
+            <small>启用时测试连接。</small>
           </span>
         </label>
         <div className="backend-form__actions">
@@ -486,6 +480,7 @@ function BackendCard({
 export default function BackendsPage() {
   const [items, setItems] = useState<BackendResource[]>([]);
   const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [editorOpen, setEditorOpen] = useState(false);
@@ -497,9 +492,11 @@ export default function BackendsPage() {
     setError('');
     try {
       setItems(await listBackends());
+      setReady(true);
       return true;
     } catch (cause) {
       setError(adminErrorMessage(cause));
+      setReady(false);
       return false;
     } finally {
       setLoading(false);
@@ -517,11 +514,7 @@ export default function BackendsPage() {
     setItems((current) => current.map((item) => (item.id === backend.id ? backend : item)));
 
   const mutate = async (backend: BackendResource, operation: 'probe' | 'toggle' | 'archive') => {
-    if (
-      operation === 'archive' &&
-      !window.confirm(`归档“${backend.name}”？归档后不会继续参与监测。`)
-    )
-      return;
+    if (operation === 'archive' && !window.confirm(`归档“${backend.name}”并停止监测？`)) return;
     setBusyID(backend.id);
     setError('');
     setNotice('');
@@ -586,7 +579,7 @@ export default function BackendsPage() {
           </button>
         </div>
       )}
-      <BackendSummary items={items} />
+      <BackendSummary items={items} ready={ready && !loading} />
       {editorOpen && (
         <BackendForm
           editing={editing}
@@ -631,15 +624,12 @@ export default function BackendsPage() {
             <RefreshCw className="spin" size={22} />
             正在读取后端目录…
           </div>
-        ) : sorted.length === 0 ? (
+        ) : !ready ? null : sorted.length === 0 ? (
           <div className="panel backend-empty">
             <span>
               <Server size={25} />
             </span>
             <h3>尚未登记推理后端</h3>
-            <p>
-              添加 llama.cpp、vLLM、SGLang，或通过 OpenAI 兼容模式接入 Ollama、LM Studio 等服务。
-            </p>
             <button
               className="button button--primary"
               type="button"

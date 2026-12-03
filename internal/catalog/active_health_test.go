@@ -293,3 +293,31 @@ func TestListEnabledBackendHealthExcludesUnverifiedAndArchivedRows(t *testing.T)
 		t.Fatalf("enabled health rows = %+v", rows)
 	}
 }
+
+func TestPassiveFailuresOpenCircuitWithoutChangingProbeTimestamp(t *testing.T) {
+	r, db, clock, _ := newTestRepository(t)
+	b := createTestBackend(t, r, "passive", "http://localhost:8940", NoCredential())
+	ctx := context.Background()
+	before, err := r.GetBackendHealth(ctx, b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := healthEventCount(t, db.DB(), b.ID)
+	clock.Advance(time.Second)
+	for range 3 {
+		if err := r.RecordDispatchFailure(ctx, b.ID, b.Revision, ReasonTransportFailure); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, err := r.GetBackendHealth(ctx, b.ID)
+	if err != nil || after.Circuit != CircuitOpen || after.Health != HealthUnhealthy || !reflect.DeepEqual(before.LastProbeAt, after.LastProbeAt) || healthEventCount(t, db.DB(), b.ID) != count+2 {
+		t.Fatalf("passive circuit %+v %v", after, err)
+	}
+	if err := r.RecordDispatchFailure(ctx, b.ID, b.Revision, ReasonUnexpectedStatus); err != nil {
+		t.Fatal(err)
+	}
+	again, err := r.GetBackendHealth(ctx, b.ID)
+	if err != nil || after.StateVersion != again.StateVersion {
+		t.Fatal("open circuit mutated by pending completion")
+	}
+}

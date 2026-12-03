@@ -98,6 +98,10 @@ type InvoiceLine struct {
 }
 
 type Invoice struct {
+	NetAmount        int64         `json:"net_amount"`
+	Voided           bool          `json:"voided"`
+	AdjustmentCount  int           `json:"adjustment_count"`
+	Adjustments      []Adjustment  `json:"adjustments,omitempty"`
 	ID               string        `json:"id"`
 	APIKeyID         string        `json:"api_key_id"`
 	APIKeyName       string        `json:"api_key_name"`
@@ -139,10 +143,11 @@ func WithAuditMetadata(ctx context.Context, metadata AuditMetadata) context.Cont
 }
 
 var (
-	ErrInvalidInput     = errors.New("invalid billing input")
-	ErrNotFound         = errors.New("billing resource not found")
-	ErrConflict         = errors.New("billing resource conflict")
-	ErrRevisionConflict = errors.New("billing revision conflict")
-	ErrNoChanges        = errors.New("billing mutation has no changes")
-	ErrForbidden        = errors.New("billing mutation requires owner attribution")
+	ErrInvalidInput      = errors.New("invalid billing input")
+	ErrNotFound          = errors.New("billing resource not found")
+	ErrSettlementPending = errors.New("invoice period has unsettled requests")
+	ErrConflict          = errors.New("billing resource conflict")
+	ErrRevisionConflict  = errors.New("billing revision conflict")
+	ErrNoChanges         = errors.New("billing mutation has no changes")
+	ErrForbidden         = errors.New("billing mutation requires owner attribution")
 )

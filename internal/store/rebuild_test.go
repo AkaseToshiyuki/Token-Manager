@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -20,11 +21,7 @@ func TestProviderUpgradePreservesPopulatedReferencesAndGuards(t *testing.T) {
 	if _, err = db.Exec("PRAGMA foreign_keys=ON"); err != nil {
 		t.Fatal(err)
 	}
-	old := testMigrationMap(t)
-	delete(old, "0015_sglang_provider.sql")
-	delete(old, "0016_api_key_groups.sql")
-	delete(old, "0017_quota_budgets.sql")
-	delete(old, "0018_responses_endpoint.sql")
+	old := testMigrationsThrough(t, 14)
 	if err = Migrate(ctx, db, old); err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +54,10 @@ func TestProviderUpgradePreservesPopulatedReferencesAndGuards(t *testing.T) {
 		}
 		return result
 	}
+	var legacyLimit int
+	if err := db.QueryRow("SELECT max_concurrency FROM route_targets WHERE logical_model_id='logical'").Scan(&legacyLimit); err != nil {
+		t.Fatal(err)
+	}
 	before := inventory()
 	if err = Migrate(ctx, db, testMigrationMap(t)); err != nil {
 		t.Fatal(err)
@@ -69,9 +70,19 @@ func TestProviderUpgradePreservesPopulatedReferencesAndGuards(t *testing.T) {
 			}
 			continue
 		}
+		if name == "logical_requests_update_guard" {
+			if !strings.Contains(after[name], "OLD.attempt_count=1") || !strings.Contains(after[name], "OLD.status IN ('succeeded', 'failed', 'canceled')") {
+				t.Fatal("missing immutable terminal or retry guard")
+			}
+			continue
+		}
 		if after[name] != definition {
 			t.Fatalf("changed or lost trigger %s", name)
 		}
+	}
+	var oldLimit, automatic int
+	if err := db.QueryRow("SELECT max_concurrency,auto_concurrency FROM route_targets WHERE logical_model_id='logical'").Scan(&oldLimit, &automatic); err != nil || oldLimit != legacyLimit || automatic != 0 {
+		t.Fatalf("migrated route capacity = %d auto=%d: %v", oldLimit, automatic, err)
 	}
 	for _, table := range []string{"backends", "backend_credentials", "physical_models", "logical_models", "route_targets"} {
 		var count int

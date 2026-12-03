@@ -9,6 +9,8 @@ DSH 以自定义 OpenAI Chat Completions 提供方连接 TokenManager 时，Base
 | vLLM | 每个模型在 `/v1/models` 中自己的正整数 `max_model_len`。[vLLM 实现](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/openai/models/serving.py) 从运行中的 ModelConfig 取值。 |
 | SGLang | 同一模型的 `max_model_len`。例如 [v0.4.9.post6 实现](https://github.com/sgl-project/sglang/blob/v0.4.9.post6/python/sglang/srt/entrypoints/http_server.py#L711-L724) 使用运行时 `model_config.context_len`。未自行公布的条目不能继承别的模型的窗口。 |
 | llama.cpp | 单模型列表配合有界 `GET /props`；`default_generation_settings.n_ctx` [已是每槽窗口](https://github.com/ggml-org/llama.cpp/blob/10bf611e533d81f739128304991c5e133c6aebd8/tools/server/server-context.cpp#L4574-L4589)，不能再除以槽数。若同时有 `model_alias`，它必须匹配该模型。多模型路由器的全局属性、缺失/无效属性均不推断。 |
+| LM Studio（显式选择） | /api/v1/models 中已加载、能匹配服务模型的实例 config.context_length。[实例目录](https://lmstudio.ai/docs/developer/rest/list) |
+| Ollama（显式选择） | /api/ps 中与服务模型同名的活动模型 context_length。[运行目录](https://docs.ollama.com/api/ps) |
 | 通用兼容服务、历史记录 | 没有可区分来源的单序列运行时证据。管理面的旧模型卡字段可能来自 `meta.n_ctx_train` 或通用 `context_length`；即使数值很大也不作为运行窗口。 |
 
 发布的是**发现时的配置**，不是对当前空闲显存、排队或任意并发的保证。对同一逻辑模型，只在所有当前可路由目标均有可靠值时发布最小值（例如 8,192 和 32,768 返回 8,192）。任一可路由目标未知即省略字段，不影响模型列表和路由；禁用或不可路由的目标不参与。客户端看不到物理名称、地址、数量或证据来源。路由池或后端限制变更后要重新发现和导入，已保存的客户端配置不会实时同步。
@@ -23,3 +25,9 @@ DSH 以自定义 OpenAI Chat Completions 提供方连接 TokenManager 时，Base
 ## 验证范围
 
 `TOKENMANAGER_DSH_MODULES` 指向 DSH 安装目录的 `node_modules` 后，运行 `go test ./internal/server -run '^TestInstalledDSHModelDiscovery$' -count=1 -v`。验收以本机 DSH 0.2.1-rc.5 和 Node 24 实测：回环上游 → 实际后端探测与 SQLite 逻辑模型路由 → 网关 HTTP 响应 → 实际插件的模型发现、采用后的 `resolveModel` → 实际压缩插件计算压力阈值。模拟计数 6,143 不触发、6,144 触发压力处理。测试不读取或修改用户的 DSH 配置，不生成模型摘要；不代表已经验证某台生产服务器或长对话的摘要质量。
+
+DSH 在 Chat 流中请求 include_usage。网关对外公布含完整输入和输出的 usage，保留上游的缓存分项。单字段更新不覆盖已公布的上下文和速度计数；工具及文本增量照常交付。DSH 0.2.1-rc.5 聊天界面按其会话的 decodeTokens/decodeMs 显示速度。
+
+## 网关速度接口
+
+在同一 OpenAI 推理端口使用该 Key 调用 `GET /v1/stats?model=<逻辑模型名>`。返回该模型的 context_length（未知时省略）及本 Key 最近一小时内接受的最多 32 个成功 OpenAI 请求的统计。速度只计首末内容时间和上游计数都明确的样本；平均速度单位为千分之一 Token/s，TTFT 单位为微秒，缺测返回 null。DSH 自带速度显示使用客户端计时；此接口供直接核对网关读数。

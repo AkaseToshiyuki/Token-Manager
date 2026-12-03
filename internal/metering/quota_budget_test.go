@@ -110,3 +110,32 @@ func TestQuotaBudgetReconcilesKnownUsageAndUndispatchedFinals(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoverInterruptedOldAttemptPreservesReservation(t *testing.T) {
+	f := newMeteringFixture(t)
+	ctx := context.Background()
+	req, err := f.repository.BeginRequest(ctx, BeginRequestInput{APIKeyID: "key-1", APIKeyRevision: 1, Protocol: ProtocolOpenAI, Endpoint: EndpointChatCompletions, LogicalModelID: "logical-1", QuotaReservedTokens: 512})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := f.repository.BeginAttempt(ctx, BeginAttemptInput{RequestID: req.ID, BackendID: "backend-1", BackendRevision: 1, PhysicalModelID: "physical-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.repository.MarkFirstToken(ctx, req.ID, att.ID, *f.clock); err != nil {
+		t.Fatal(err)
+	}
+	*f.clock = f.clock.Add(72 * time.Hour)
+	for range 2 {
+		if err = f.repository.RecoverInterrupted(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var charge, count int
+	var missingDuration bool
+	var status, reason string
+	err = f.database.DB().QueryRow(`SELECT quota_charge_tokens,(SELECT count(*) FROM usage_records),ba.status,lr.error_code,lr.generation_duration_us IS NULL FROM logical_requests lr JOIN backend_attempts ba ON ba.request_id=lr.id`).Scan(&charge, &count, &status, &reason, &missingDuration)
+	if err != nil || charge != 512 || count != 0 || status != "failed" || reason != "process_interrupted" || !missingDuration {
+		t.Fatalf("recovered=%d/%d/%s/%s err=%v", charge, count, status, reason, err)
+	}
+}

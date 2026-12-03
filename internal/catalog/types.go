@@ -14,6 +14,8 @@ const (
 	ProviderLlamaCPP      Provider = "llama_cpp"
 	ProviderVLLM          Provider = "vllm"
 	ProviderSGLang        Provider = "sglang"
+	ProviderLMStudio      Provider = "lmstudio"
+	ProviderOllama        Provider = "ollama"
 	ProviderGenericOpenAI Provider = "generic_openai"
 )
 
@@ -302,6 +304,7 @@ type ModelSummary struct {
 // Targets contain only safe catalog projections and never Backend URLs or
 // credentials.
 type LogicalModel struct {
+	Rules       []RouteRule
 	ID          string
 	Name        string
 	Description string
@@ -326,6 +329,7 @@ type RoutableLogicalModel struct {
 // protocol resources it includes the routing topology needed to contact an
 // upstream, but never includes a Backend credential.
 type DispatchModel struct {
+	Rules    []RouteRule
 	ID       string
 	Name     string
 	Revision int64
@@ -333,16 +337,20 @@ type DispatchModel struct {
 }
 
 type DispatchTarget struct {
+	PolicyJSON      string
+	MetadataJSON    string
 	PhysicalModelID string
 	BackendID       string
 	BackendRevision int64
 	BaseURL         string
 	UpstreamModelID string
 	Weight          int
+	AutoConcurrency bool
 	MaxConcurrency  int
 }
 
 type RouteTarget struct {
+	Policy          TargetPolicy
 	PhysicalModelID string
 	BackendID       string
 	BackendName     string
@@ -350,19 +358,23 @@ type RouteTarget struct {
 	Availability    ModelAvailability
 	Enabled         bool
 	Weight          int
+	AutoConcurrency bool
 	MaxConcurrency  int
 	CreatedAt       int64
 	UpdatedAt       int64
 }
 
 type RouteTargetInput struct {
+	Policy          TargetPolicy
 	PhysicalModelID string
 	Enabled         bool
 	Weight          int
+	AutoConcurrency bool
 	MaxConcurrency  int
 }
 
 type CreateLogicalModelInput struct {
+	Rules       []RouteRule
 	Name        string
 	Description string
 	Enabled     bool
@@ -372,6 +384,7 @@ type CreateLogicalModelInput struct {
 // UpdateLogicalModelInput is a complete replacement of mutable fields. API
 // adapters may implement field-level PATCH by first reading the current value.
 type UpdateLogicalModelInput struct {
+	Rules       []RouteRule
 	Name        string
 	Description string
 	Enabled     bool

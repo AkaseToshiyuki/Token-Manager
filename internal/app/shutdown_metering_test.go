@@ -49,8 +49,9 @@ func TestForcedShutdownWaitsForCanceledStreamUsageAndLedger(t *testing.T) {
 			close(entered)
 			return
 		}
+		first := time.Now()
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n")
 		_ = http.NewResponseController(w).Flush()
 		close(entered)
 		<-r.Context().Done()
@@ -59,7 +60,7 @@ func TestForcedShutdownWaitsForCanceledStreamUsageAndLedger(t *testing.T) {
 		time.Sleep(150 * time.Millisecond)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		finalized <- a.metering.Finalize(ctx, metering.FinalizeInput{RequestID: request.ID, AttemptID: attempt.ID, Status: metering.StatusCanceled, HTTPStatus: 499, ErrorCode: "client_canceled", CompletedAt: time.Now(), TimingAccuracy: metering.TimingUnknown, Usage: &metering.Usage{InputTokens: 5, OutputTokens: 2, Source: metering.UsageUpstream, Accuracy: metering.UsageExact}})
+		finalized <- a.metering.Finalize(ctx, metering.FinalizeInput{RequestID: request.ID, AttemptID: attempt.ID, FirstTokenAt: &first, Status: metering.StatusCanceled, HTTPStatus: 499, ErrorCode: "client_canceled", CompletedAt: time.Now(), TimingAccuracy: metering.TimingUnknown, Usage: &metering.Usage{InputTokens: 5, OutputTokens: 2, Source: metering.UsageUpstream, Accuracy: metering.UsageExact}})
 	})})
 	if err != nil {
 		t.Fatal(err)

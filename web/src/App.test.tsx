@@ -236,7 +236,7 @@ describe('admin authentication flow', () => {
     await user.click(screen.getByRole('button', { name: '退出' }));
 
     expect(await screen.findByRole('heading', { name: '登录 TokenManager' })).toBeTruthy();
-    expect(screen.getByRole('status').textContent).toContain('你已安全退出管理控制台');
+    expect(screen.getByRole('status').textContent).toContain('已退出登录');
     expect(window.location.hash).toBe('#/login');
   });
 

@@ -87,8 +87,11 @@ func (handler *handler) registerPricingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/v1/pricing-assignments", handler.listPricingAssignments)
 	mux.HandleFunc("GET /api/admin/v1/billing-subjects", handler.listBillingSubjects)
 	mux.HandleFunc("POST /api/admin/v1/api-keys/{id}/pricing", handler.setPricingAssignment)
+	mux.HandleFunc("GET /api/admin/v1/money-budgets/{key}/{currency}", handler.moneyBudget)
+	mux.HandleFunc("PUT /api/admin/v1/money-budgets/{key}/{currency}", handler.moneyBudget)
 	mux.HandleFunc("GET /api/admin/v1/invoices", handler.listInvoices)
 	mux.HandleFunc("POST /api/admin/v1/invoices", handler.generateInvoice)
+	mux.HandleFunc("POST /api/admin/v1/invoices/{id}/adjustments", handler.adjustInvoice)
 	mux.HandleFunc("GET /api/admin/v1/invoices/{id}", handler.getInvoice)
 	mux.HandleFunc("GET /api/admin/v1/invoices/{id}/csv", handler.exportInvoiceCSV)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-plans", "GET, POST", http.MethodGet, http.MethodPost)
@@ -294,6 +297,8 @@ func (handler *handler) writePricingError(response http.ResponseWriter, err erro
 		writeError(response, http.StatusBadRequest, "validation_failed", "计费请求参数无效")
 	case errors.Is(err, billing.ErrNotFound):
 		writeError(response, http.StatusNotFound, "pricing_not_found", "价格方案、版本、账单或 API Key 不存在")
+	case errors.Is(err, billing.ErrSettlementPending):
+		writeError(response, http.StatusConflict, "invoice_settlement_pending", "该账期仍有请求等待结算，请在请求结束后重新生成账单")
 	case errors.Is(err, billing.ErrConflict):
 		writeError(response, http.StatusConflict, "resource_conflict", "价格方案名称冲突或达到资源上限")
 	case errors.Is(err, billing.ErrRevisionConflict):
@@ -305,4 +310,43 @@ func (handler *handler) writePricingError(response http.ResponseWriter, err erro
 	default:
 		writeError(response, http.StatusInternalServerError, "internal_error", "计费管理服务处理请求失败")
 	}
+}
+
+func (h *handler) moneyBudget(w http.ResponseWriter, r *http.Request) {
+	key, currency := r.PathValue("key"), r.PathValue("currency")
+	var b billing.MoneyBudget
+	var err error
+	if r.Method == http.MethodGet {
+		if _, e := h.authorizeOwnerRead(r); e != nil {
+			h.writeAPIKeyAuthError(w, e)
+			return
+		}
+		b, err = h.billing.MoneyBudget(r.Context(), key, currency)
+	} else {
+		user, e := h.authorizeOwnerMutation(r)
+		if e != nil {
+			h.writeAPIKeyAuthError(w, e)
+			return
+		}
+		var input struct {
+			Revision int64           `json:"revision"`
+			Limit    json.RawMessage `json:"limit_micros"`
+		}
+		if !h.decodeJSON(w, r, &input) {
+			return
+		}
+		if len(input.Limit) == 0 || json.Unmarshal(input.Limit, &b.Limit) != nil {
+			h.writePricingError(w, billing.ErrInvalidInput)
+			return
+		}
+		b.APIKeyID = key
+		b.Currency = currency
+		b.Revision = input.Revision
+		b, err = h.billing.SaveMoneyBudget(billingAuditContext(r, user), b)
+	}
+	if err != nil {
+		h.writePricingError(w, err)
+		return
+	}
+	writeJSON(w, 200, b)
 }

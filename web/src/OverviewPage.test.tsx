@@ -62,7 +62,7 @@ describe('live overview', () => {
     ).toBeTruthy();
     expect(screen.queryByText('调度器未启用')).toBeNull();
     expect(screen.queryByText(/欢迎回来|INFERENCE WORKSPACE|GET CONNECTED/)).toBeNull();
-    expect(screen.getByText(/仅统计已收到的完整 usage/)).toBeTruthy();
+    expect(screen.getByText('用量计量覆盖率')).toBeTruthy();
     expect(screen.getByRole('link', { name: '用量分析' }).getAttribute('href')).toBe('#/usage');
   });
 
@@ -80,7 +80,7 @@ describe('live overview', () => {
     await screen.findByText('1 个待处理告警');
     fail = true;
     await userEvent.setup().click(screen.getByRole('button', { name: '刷新总览' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('可能已过期');
+    expect((await screen.findByRole('alert')).textContent).toContain('显示上次数据');
     expect(screen.getByText('75.0%')).toBeTruthy();
   });
 

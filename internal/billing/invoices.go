@@ -50,7 +50,16 @@ func (repository *Repository) GetInvoice(ctx context.Context, id string) (Invoic
 	if repository == nil || repository.db == nil || !validID(id) {
 		return Invoice{}, ErrInvalidInput
 	}
-	return readInvoice(ctx, repository.db, `id = ?`, id)
+	tx, err := repository.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Invoice{}, err
+	}
+	defer tx.Rollback()
+	invoice, err := readInvoice(ctx, tx, `id=?`, id)
+	if err != nil {
+		return Invoice{}, err
+	}
+	return invoice, tx.Commit()
 }
 
 func (repository *Repository) GenerateInvoice(ctx context.Context, input GenerateInvoiceInput) (Invoice, error) {
@@ -94,6 +103,25 @@ func (repository *Repository) GenerateInvoice(ctx context.Context, input Generat
 	keyPrefix, err := apikey.DisplayPrefix(publicID)
 	if err != nil {
 		return Invoice{}, ErrInvalidInput
+	}
+	// Finalize prices by completed_at but selects the assignment at accepted_at.
+	// A request accepted before the period starts can finish inside it.
+	// The active-status index keeps finalized history out of this write transaction.
+	var pending bool
+	if err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (
+ SELECT 1 FROM logical_requests lr INDEXED BY logical_requests_status_time_idx
+ JOIN price_assignments pa ON pa.api_key_id = lr.api_key_id
+   AND pa.valid_from <= lr.accepted_at AND (pa.valid_until IS NULL OR lr.accepted_at < pa.valid_until)
+ JOIN pricing_versions pv ON pv.id = pa.pricing_version_id
+ JOIN pricing_plans pp ON pp.id = pv.plan_id
+ WHERE lr.api_key_id = ? AND lr.accepted_at < ? AND pp.currency = ?
+   AND lr.status IN ('queued','dispatched','streaming')
+)`, input.APIKeyID, input.PeriodEnd, input.Currency).Scan(&pending); err != nil {
+		return Invoice{}, fmt.Errorf("check pending invoice settlements: %w", err)
+	}
+	if pending {
+		return Invoice{}, ErrSettlementPending
 	}
 	invoiceID, err := repository.newID("invoice")
 	if err != nil {
@@ -189,7 +217,9 @@ SELECT id, api_key_id, api_key_name, api_key_prefix, currency,
        period_start, period_end, status, request_count,
        input_tokens, output_tokens, total_tokens,
        input_amount, output_amount, total_amount,
-       created_by_admin_id, created_at, finalized_at
+       created_by_admin_id, created_at, finalized_at,
+ total_amount+COALESCE((SELECT SUM(amount) FROM invoice_adjustments WHERE invoice_id=invoices.id),0),
+ (SELECT COUNT(*) FROM invoice_adjustments WHERE invoice_id=invoices.id),EXISTS(SELECT 1 FROM invoice_adjustments WHERE invoice_id=invoices.id AND kind='void')
 FROM invoices`
 
 func readInvoice(ctx context.Context, query invoiceQueryer, condition string, arguments ...any) (Invoice, error) {
@@ -204,6 +234,12 @@ func readInvoice(ctx context.Context, query invoiceQueryer, condition string, ar
 	if err != nil {
 		return Invoice{}, err
 	}
+	if invoice.AdjustmentCount > 0 {
+		invoice.Adjustments, err = adjustments(ctx, query, invoice.ID)
+		if err != nil {
+			return Invoice{}, err
+		}
+	}
 	return invoice, nil
 }
 
@@ -215,7 +251,7 @@ func scanInvoice(row scanner) (Invoice, error) {
 		&invoice.PeriodStart, &invoice.PeriodEnd, &invoice.Status, &invoice.RequestCount,
 		&invoice.InputTokens, &invoice.OutputTokens, &invoice.TotalTokens,
 		&invoice.InputAmount, &invoice.OutputAmount, &invoice.TotalAmount,
-		&invoice.CreatedByAdminID, &invoice.CreatedAt, &finalized,
+		&invoice.CreatedByAdminID, &invoice.CreatedAt, &finalized, &invoice.NetAmount, &invoice.AdjustmentCount, &invoice.Voided,
 	); err != nil {
 		return Invoice{}, err
 	}

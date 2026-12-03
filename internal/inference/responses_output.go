@@ -162,7 +162,11 @@ func (s *responseRelay) textDelta(text string) error {
 		return nil
 	}
 	s.text.WriteString(text)
-	return s.event("response.output_text.delta", responseMap{"output_index": 0, "content_index": 0, "item_id": s.messageID(), "delta": text})
+	err := s.event("response.output_text.delta", responseMap{"output_index": 0, "content_index": 0, "item_id": s.messageID(), "delta": text})
+	if err == nil && s.stream {
+		s.obs.delivered(s.now())
+	}
+	return err
 }
 func (s *responseRelay) toolDeltas(raw []byte) error {
 	items, ok := wireArray(raw, maxToolCalls)
@@ -192,6 +196,9 @@ func (s *responseRelay) toolDeltas(raw []byte) error {
 			if e := s.event("response.output_item.added", responseMap{"output_index": oi, "item": s.toolItem(i, "in_progress", "")}); e != nil {
 				return e
 			}
+			if s.stream {
+				s.obs.delivered(s.now())
+			}
 		}
 		t := s.calls[i]
 		if d.ID != "" && t.id != d.ID || d.Function.Name != "" && t.name != d.Function.Name {
@@ -206,6 +213,9 @@ func (s *responseRelay) toolDeltas(raw []byte) error {
 		if arg != "" {
 			if e := s.event("response.function_call_arguments.delta", responseMap{"output_index": oi, "item_id": s.toolItem(i, "", "")["id"], "delta": arg}); e != nil {
 				return e
+			}
+			if s.stream {
+				s.obs.delivered(s.now())
 			}
 		}
 	}
@@ -276,18 +286,12 @@ func (s *responseRelay) consume(raw []byte) error {
 		}
 		text := wireString(content)
 		if text != "" {
-			if s.obs.FirstTokenAt.IsZero() {
-				s.obs.FirstTokenAt = s.now()
-			}
 			if e := s.textDelta(text); e != nil {
 				return e
 			}
 		}
 	}
 	if t := d["tool_calls"]; unsupportedClaudeField(t) {
-		if s.obs.FirstTokenAt.IsZero() {
-			s.obs.FirstTokenAt = s.now()
-		}
 		if e := s.toolDeltas(t); e != nil {
 			return e
 		}
@@ -303,12 +307,14 @@ func (s *responseRelay) consume(raw []byte) error {
 	return nil
 }
 func (s *responseRelay) close() error {
-	if (s.finish == "tool_calls") != (len(s.calls) > 0) || s.required == "required" && len(s.calls) == 0 {
+	if s.finish != "length" && ((s.finish == "tool_calls") != (len(s.calls) > 0) || s.required == "required" && len(s.calls) == 0) {
 		return errInvalidUpstreamResponse
 	}
-	for _, t := range s.calls {
-		if _, ok := toolInput(t.arguments.String()); !ok {
-			return errInvalidUpstreamResponse
+	if s.finish != "length" {
+		for _, t := range s.calls {
+			if _, ok := toolInput(t.arguments.String()); !ok {
+				return errInvalidUpstreamResponse
+			}
 		}
 	}
 	status := "completed"
@@ -338,9 +344,11 @@ func (s *responseRelay) close() error {
 	}
 	for i, t := range s.calls {
 		args := t.arguments.String()
-		item := s.toolItem(i, "completed", args)
-		if e := s.event("response.function_call_arguments.done", responseMap{"output_index": len(output), "item_id": item["id"], "arguments": args}); e != nil {
-			return e
+		item := s.toolItem(i, status, args)
+		if status == "completed" {
+			if e := s.event("response.function_call_arguments.done", responseMap{"output_index": len(output), "item_id": item["id"], "arguments": args}); e != nil {
+				return e
+			}
 		}
 		if e := s.event("response.output_item.done", responseMap{"output_index": len(output), "item": item}); e != nil {
 			return e
@@ -355,5 +363,9 @@ func (s *responseRelay) close() error {
 	s.w.Header().Set("Cache-Control", "no-store")
 	s.w.WriteHeader(200)
 	s.obs.Started = true
-	return jsonEncode(s.w, result)
+	err := jsonEncode(s.w, result)
+	if err == nil {
+		s.obs.delivered(s.now())
+	}
+	return err
 }

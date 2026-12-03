@@ -1,3 +1,4 @@
+import RouteRulesEditor from './RouteRulesEditor';
 import {
   AlertTriangle,
   Check,
@@ -10,11 +11,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AdminApiError,
   type BackendResource,
   type LogicalModelInput,
+  type RouteRule,
   type LogicalModelResource,
   type PhysicalModelResource,
   adminErrorMessage,
@@ -27,7 +29,14 @@ import {
 } from './adminApi';
 
 type PhysicalOption = { backend: BackendResource; model: PhysicalModelResource };
-type TargetDraft = { selected: boolean; enabled: boolean; weight: string; maxConcurrency: string };
+type TargetDraft = {
+  selected: boolean;
+  enabled: boolean;
+  weight: string;
+  maxConcurrency: string;
+  tags: string;
+  capabilities: Record<string, boolean>;
+};
 type TargetDrafts = Record<string, TargetDraft>;
 
 function capabilitySummary(model: PhysicalModelResource): string {
@@ -59,9 +68,11 @@ function targetDrafts(
         model.id,
         {
           selected: Boolean(target),
+          tags: target?.policy?.tags?.join(', ') ?? '',
+          capabilities: target?.policy?.capabilities ?? {},
           enabled: target?.enabled ?? true,
           weight: String(target?.weight ?? 100),
-          maxConcurrency: String(target?.max_concurrency ?? 1),
+          maxConcurrency: target && !target.auto_concurrency ? String(target.max_concurrency) : '',
         },
       ];
     }),
@@ -85,6 +96,8 @@ function ModelEditor({
   const [description, setDescription] = useState(editing?.description ?? '');
   const [enabled, setEnabled] = useState(editing?.enabled ?? true);
   const [targets, setTargets] = useState<TargetDrafts>(() => targetDrafts(options, editing));
+  const [rules, setRules] = useState<RouteRule[]>(editing?.rules ?? []);
+  const [showRules, setShowRules] = useState(false);
   const [filter, setFilter] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -94,6 +107,7 @@ function ModelEditor({
     setDescription(editing?.description ?? '');
     setEnabled(editing?.enabled ?? true);
     setTargets(targetDrafts(options, editing));
+    setRules(editing?.rules ?? []);
     setError('');
   }, [editing, options]);
 
@@ -117,9 +131,21 @@ function ModelEditor({
       const draft = targets[model.id];
       return {
         physical_model_id: model.id,
+        ...(draft.tags.trim() || Object.keys(draft.capabilities).length
+          ? {
+              policy: {
+                tags: draft.tags
+                  .split(/[,，]/)
+                  .map((t) => t.trim())
+                  .filter(Boolean),
+                capabilities: draft.capabilities,
+              },
+            }
+          : {}),
         enabled: draft.enabled,
         weight: Number(draft.weight),
         max_concurrency: Number(draft.maxConcurrency),
+        ...(draft.maxConcurrency === '' ? { auto_concurrency: true } : {}),
       };
     });
     if (
@@ -129,12 +155,25 @@ function ModelEditor({
           target.weight < 1 ||
           target.weight > 1000 ||
           !Number.isInteger(target.max_concurrency) ||
-          target.max_concurrency < 1 ||
+          (!target.auto_concurrency && target.max_concurrency < 1) ||
           target.max_concurrency > 1024,
       )
     ) {
       return { error: '权重必须为 1–1000，并发上限必须为 1–1024。' };
     }
+    if (
+      rules.some(
+        (rule) =>
+          (!rule.target_ids.length &&
+            !rule.target_tags?.length &&
+            !rule.capabilities?.length &&
+            !rule.required_capabilities?.length) ||
+          rule.target_ids.some(
+            (id) => !normalized.some((target) => target.physical_model_id === id),
+          ),
+      )
+    )
+      return { error: '每条规则至少需要一个已选目标。' };
     if (enabled && !normalized.some((target) => target.enabled)) {
       return { error: '启用逻辑模型时至少需要一个已启用目标。' };
     }
@@ -144,6 +183,7 @@ function ModelEditor({
         description: description.trim(),
         enabled,
         targets: normalized,
+        ...(rules.length || editing?.rules?.length ? { rules } : {}),
       },
     };
   };
@@ -205,7 +245,6 @@ function ModelEditor({
               placeholder="例如：chat/default"
               disabled={saving}
             />
-            <small>调用 API 时使用的 model 值。</small>
           </div>
           <label className="backend-toggle model-toggle">
             <input
@@ -216,7 +255,6 @@ function ModelEditor({
             />
             <span>
               <strong>启用该逻辑模型</strong>
-              <small>只有启用且存在可用目标时才会对推理面可见</small>
             </span>
           </label>
         </div>
@@ -226,7 +264,7 @@ function ModelEditor({
             id="logical-model-description"
             value={description}
             onChange={(event) => setDescription(event.target.value)}
-            placeholder="说明用途与语义等价范围"
+            placeholder="模型用途"
             disabled={saving}
           />
         </div>
@@ -234,6 +272,25 @@ function ModelEditor({
           <div className="target-picker__heading">
             <div>
               <h3>选择物理模型</h3>
+              {Object.values(targets).some((t) => t.selected && t.maxConcurrency !== '') && (
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={saving}
+                  onClick={() =>
+                    setTargets((current) =>
+                      Object.fromEntries(
+                        Object.entries(current).map(([id, t]) => [
+                          id,
+                          t.selected ? { ...t, maxConcurrency: '' } : t,
+                        ]),
+                      ),
+                    )
+                  }
+                >
+                  全部使用自动并发
+                </button>
+              )}
             </div>
             <input
               aria-label="搜索物理模型"
@@ -254,7 +311,7 @@ function ModelEditor({
                   selected: false,
                   enabled: true,
                   weight: '100',
-                  maxConcurrency: '1',
+                  maxConcurrency: '',
                 };
                 return (
                   <article
@@ -309,6 +366,13 @@ function ModelEditor({
                         type="number"
                         min="1"
                         max="1024"
+                        placeholder={
+                          model.metadata.reported_concurrency &&
+                          model.availability === 'available' &&
+                          Math.abs(Date.now() - model.last_seen_at) <= 300000
+                            ? `自动 · ${model.metadata.reported_concurrency.value}`
+                            : '自动 · 1'
+                        }
                         value={draft.maxConcurrency}
                         onChange={(event) =>
                           setTarget(model.id, { maxConcurrency: event.target.value })
@@ -316,12 +380,72 @@ function ModelEditor({
                         disabled={!draft.selected || saving}
                       />
                     </label>
+                    <details className="target-policy">
+                      <summary>标签与能力</summary>
+                      <label>
+                        目标标签
+                        <input
+                          placeholder="gpu, long-context"
+                          disabled={!draft.selected || saving}
+                          value={draft.tags}
+                          onChange={(e) => setTarget(model.id, { tags: e.target.value })}
+                        />
+                      </label>
+                      {Object.entries({
+                        streaming: '流式',
+                        tool_calling: '工具',
+                        vision: '视觉',
+                        chat_completions: '对话',
+                      }).map(([k, label]) => (
+                        <label key={k}>
+                          {label}
+                          <select
+                            disabled={!draft.selected || saving}
+                            value={
+                              draft.capabilities[k] === undefined
+                                ? 'auto'
+                                : String(draft.capabilities[k])
+                            }
+                            onChange={(e) => {
+                              const caps = { ...draft.capabilities };
+                              if (e.target.value === 'auto') delete caps[k];
+                              else caps[k] = e.target.value === 'true';
+                              setTarget(model.id, { capabilities: caps });
+                            }}
+                          >
+                            <option value="auto">自动</option>
+                            <option value="true">支持</option>
+                            <option value="false">不支持</option>
+                          </select>
+                        </label>
+                      ))}
+                    </details>
                   </article>
                 );
               })}
             </div>
           )}
         </div>
+        <details
+          className="route-rules"
+          onToggle={(event) => setShowRules(event.currentTarget.open)}
+        >
+          <summary>路由规则{rules.length ? ` · ${rules.length}` : ''}</summary>
+          {showRules && (
+            <RouteRulesEditor
+              rules={rules}
+              change={setRules}
+              savedID={editing?.id}
+              disabled={saving}
+              targets={options
+                .filter(({ model }) => targets[model.id]?.selected)
+                .map(({ model, backend }) => ({
+                  id: model.id,
+                  name: backend.name + ' / ' + model.upstream_model_id,
+                }))}
+            />
+          )}
+        </details>
         <div className="key-form__actions">
           <button
             className="button button--primary"
@@ -355,32 +479,74 @@ export default function ModelsPage() {
   const [editing, setEditing] = useState<LogicalModelResource | null>(null);
   const [busyID, setBusyID] = useState('');
 
+  const generation = useRef(0);
+  const [logicalState, setLogicalState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [physicalReady, setPhysicalReady] = useState(false);
+  const [catalogIssue, setCatalogIssue] = useState('');
+
   const load = useCallback(async () => {
+    const current = ++generation.current;
+    const active = () => current === generation.current;
     setLoading(true);
+    setLogicalState('loading');
+    setPhysicalReady(false);
+    setCatalogIssue('');
     setError('');
-    try {
-      const [logical, backends] = await Promise.all([listLogicalModels(), listBackends()]);
-      const modelPages = await Promise.all(
-        backends.map(async (backend) => ({ backend, models: await listBackendModels(backend.id) })),
-      );
-      setItems(logical);
-      setPhysical(
-        modelPages
-          .flatMap(({ backend, models }) => models.map((model) => ({ backend, model })))
-          .sort((left, right) =>
-            `${left.backend.name}/${left.model.upstream_model_id}`.localeCompare(
-              `${right.backend.name}/${right.model.upstream_model_id}`,
+    const logical = listLogicalModels()
+      .then((models) => {
+        if (active()) {
+          setItems(models);
+          setLogicalState('ready');
+        }
+      })
+      .catch((cause) => {
+        if (active()) {
+          setLogicalState('error');
+          setError(adminErrorMessage(cause));
+        }
+      });
+    const catalog = listBackends()
+      .then(async (backends) => {
+        const pages = await Promise.allSettled(
+          backends.map((backend) => listBackendModels(backend.id)),
+        );
+        if (!active()) return;
+        const missing: string[] = [];
+        const options = pages.flatMap((result, index) => {
+          const backend = backends[index];
+          if (result.status === 'rejected') {
+            missing.push(backend.name);
+            return [];
+          }
+          return result.value.map((model) => ({ backend, model }));
+        });
+        setPhysical(
+          options.sort((l, r) =>
+            (l.backend.name + '/' + l.model.upstream_model_id).localeCompare(
+              r.backend.name + '/' + r.model.upstream_model_id,
             ),
           ),
-      );
-    } catch (cause) {
-      setError(adminErrorMessage(cause));
-    } finally {
-      setLoading(false);
-    }
+        );
+        setPhysicalReady(missing.length === 0);
+        if (missing.length) setCatalogIssue('物理目录加载失败：' + missing.join('、') + '。');
+      })
+      .catch((cause) => {
+        if (active()) {
+          setPhysical([]);
+          setCatalogIssue('后端目录加载失败：' + adminErrorMessage(cause));
+        }
+      });
+    await Promise.all([logical, catalog]);
+    if (active()) setLoading(false);
   }, []);
 
-  useEffect(() => void load(), [load]);
+  useEffect(() => {
+    void load();
+    const invalidate = () => {
+      generation.current++;
+    };
+    return invalidate;
+  }, [load]);
 
   const replace = (resource: LogicalModelResource) => {
     setItems((current) => {
@@ -435,7 +601,7 @@ export default function ModelsPage() {
             setEditing(null);
             setEditorOpen(true);
           }}
-          disabled={physical.length === 0}
+          disabled={!physicalReady || logicalState !== 'ready' || physical.length === 0}
         >
           <Plus size={17} />
           创建逻辑模型
@@ -460,26 +626,42 @@ export default function ModelsPage() {
           </button>
         </div>
       )}
+      {catalogIssue && (
+        <div className="backend-feedback backend-feedback--error" role="alert">
+          <AlertTriangle size={17} />
+          <span>{catalogIssue}</span>
+        </div>
+      )}
       <section className="model-summary" aria-label="模型路由概况">
         <article>
           <Layers3 size={18} />
           <span>
-            逻辑模型<strong>{items.length}</strong>
-            <small>{enabledCount} 个已启用</small>
+            逻辑模型<strong>{logicalState === 'ready' ? items.length : '—'}</strong>
+            <small>{logicalState === 'ready' ? enabledCount + ' 个已启用' : '—'}</small>
           </span>
         </article>
         <article>
           <Server size={18} />
           <span>
-            物理模型<strong>{physical.length}</strong>
-            <small>{availableTargets} 个当前可用</small>
+            物理模型<strong>{physicalReady ? physical.length : '—'}</strong>
+            <small>
+              {physicalReady
+                ? availableTargets + ' 个当前可用'
+                : loading
+                  ? '正在读取目录'
+                  : '已读取 ' + physical.length + ' 个'}
+            </small>
           </span>
         </article>
         <article>
           <Route size={18} />
           <span>
-            路由目标<strong>{items.reduce((total, item) => total + item.targets.length, 0)}</strong>
-            <small>管理员明确确认语义等价</small>
+            路由目标
+            <strong>
+              {logicalState === 'ready'
+                ? items.reduce((total, item) => total + item.targets.length, 0)
+                : '—'}
+            </strong>
           </span>
         </article>
       </section>
@@ -505,24 +687,25 @@ export default function ModelsPage() {
             className="text-button"
             type="button"
             onClick={() => void load()}
-            disabled={loading}
+            disabled={loading || editorOpen || !!busyID}
           >
             <RefreshCw size={14} />
             刷新
           </button>
         </div>
-        {loading ? (
+        {logicalState === 'loading' ? (
           <div className="backend-loading" role="status">
             <RefreshCw size={20} className="spin" />
             <span>正在组装模型目录…</span>
           </div>
+        ) : logicalState === 'error' ? (
+          <p className="management-empty">逻辑模型目录未能加载。请刷新重试。</p>
         ) : items.length === 0 ? (
           <div className="backend-empty">
             <span>
               <Layers3 size={23} />
             </span>
             <h3>尚未创建逻辑模型</h3>
-            <p>选择语义等价的物理模型，创建对外模型入口。</p>
           </div>
         ) : (
           <div className="model-grid">
@@ -557,7 +740,8 @@ export default function ModelsPage() {
                       {target.backend_name}
                       <strong>{target.upstream_model_id}</strong>
                       <small>
-                        W{target.weight} · C{target.max_concurrency}
+                        权重 {target.weight} · {target.auto_concurrency ? '自动并发' : '并发'}{' '}
+                        {target.max_concurrency}
                       </small>
                     </span>
                   ))}
@@ -576,7 +760,7 @@ export default function ModelsPage() {
                         setEditing(resource);
                         setEditorOpen(true);
                       }}
-                      disabled={busyID === resource.id}
+                      disabled={!physicalReady || busyID === resource.id}
                     >
                       <Pencil size={15} />
                       编辑

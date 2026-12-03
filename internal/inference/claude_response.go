@@ -114,34 +114,32 @@ func forwardClaudeJSON(
 	response.Header().Set("Content-Type", "application/json")
 	response.Header().Set("Cache-Control", "no-store")
 	response.WriteHeader(http.StatusOK)
-	first := now()
 	observation := responseObservation{
-		Started: true, FirstTokenAt: first,
+		Started:     true,
 		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: true,
 	}
 	if _, err := response.Write(encoded); err != nil {
 		return observation, err
 	}
+	observation.delivered(now())
 	observation.Completed = true
 	return observation, nil
 }
 
 type claudeStreamState struct {
-	response       http.ResponseWriter
-	logicalModel   string
-	now            func() time.Time
-	observation    responseObservation
-	id             string
-	opened         bool
-	finishReason   *string
-	inputTokens    int64
-	outputTokens   int64
-	inputObserved  bool
-	outputObserved bool
-	textOpened     bool
-	blockIndex     int
-	calls          []*streamTool
-	argumentBytes  int
+	response      http.ResponseWriter
+	logicalModel  string
+	now           func() time.Time
+	observation   responseObservation
+	id            string
+	opened        bool
+	finishReason  *string
+	inputTokens   int64
+	outputTokens  int64
+	textOpened    bool
+	blockIndex    int
+	calls         []*streamTool
+	argumentBytes int
 }
 
 func forwardClaudeSSE(
@@ -172,9 +170,6 @@ func forwardClaudeSSE(
 		return state.observation, errInvalidUpstreamResponse
 	}
 	state.observation.Completed = true
-	state.observation.InputTokens = state.inputTokens
-	state.observation.OutputTokens = state.outputTokens
-	state.observation.UsageObserved = state.inputObserved && state.outputObserved
 	return state.observation, nil
 }
 
@@ -186,21 +181,30 @@ func (state *claudeStreamState) consume(raw []byte) error {
 	if err := json.Unmarshal(raw, &chunk); err != nil || len(chunk.Error) != 0 || len(chunk.Choices) > 1 {
 		return errInvalidUpstreamResponse
 	}
+	if (!state.opened && chunk.ID == "") || (state.opened && chunk.ID != "" && chunk.ID != state.id) {
+		return errInvalidUpstreamResponse
+	}
+	input, output, err := claudeUsage(chunk.Usage, false)
+	if err != nil {
+		return err
+	}
+	if chunk.Usage != nil {
+		if chunk.Usage.PromptTokens != nil {
+			state.inputTokens = input
+		}
+		if chunk.Usage.CompletionTokens != nil {
+			state.outputTokens = output
+		}
+		if chunk.Usage.PromptTokens != nil && chunk.Usage.CompletionTokens != nil {
+			state.observation.InputTokens = input
+			state.observation.OutputTokens = output
+			state.observation.UsageObserved = true
+		} else if !state.observation.UsageObserved {
+			state.observation.OutputTokens = state.outputTokens
+		}
+	}
 	if !state.opened {
-		if chunk.ID == "" {
-			return errInvalidUpstreamResponse
-		}
 		state.id = chunk.ID
-		input, output, err := claudeUsage(chunk.Usage, false)
-		if err != nil {
-			return err
-		}
-		state.inputTokens, state.outputTokens = input, output
-		if chunk.Usage != nil {
-			state.inputObserved = chunk.Usage.PromptTokens != nil
-			state.outputObserved = chunk.Usage.CompletionTokens != nil
-		}
-		state.observeUsage()
 		if err := state.write("message_start", map[string]any{
 			"type": "message_start",
 			"message": map[string]any{
@@ -213,24 +217,6 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		}
 		state.opened = true
 	}
-	if chunk.ID != "" && chunk.ID != state.id {
-		return errInvalidUpstreamResponse
-	}
-	input, output, err := claudeUsage(chunk.Usage, false)
-	if err != nil {
-		return err
-	}
-	if input > 0 {
-		state.inputTokens = input
-	}
-	if output > state.outputTokens {
-		state.outputTokens = output
-	}
-	if chunk.Usage != nil {
-		state.inputObserved = state.inputObserved || chunk.Usage.PromptTokens != nil
-		state.outputObserved = state.outputObserved || chunk.Usage.CompletionTokens != nil
-	}
-	state.observeUsage()
 	if len(chunk.Choices) == 0 {
 		return nil
 	}
@@ -265,12 +251,6 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		state.finishReason = choice.FinishReason
 	}
 	return nil
-}
-
-func (state *claudeStreamState) observeUsage() {
-	state.observation.InputTokens = state.inputTokens
-	state.observation.OutputTokens = state.outputTokens
-	state.observation.UsageObserved = state.inputObserved && state.outputObserved
 }
 
 func unsupportedClaudeField(raw json.RawMessage) bool {
@@ -336,7 +316,6 @@ func (state *claudeStreamState) write(event string, value any) error {
 		state.response.Header().Set("X-Accel-Buffering", "no")
 		state.response.WriteHeader(http.StatusOK)
 		state.observation.Started = true
-		state.observation.FirstTokenAt = state.now()
 	}
 	payload := append([]byte("event: "+event+"\ndata: "), data...)
 	payload = append(payload, '\n', '\n')
@@ -346,6 +325,9 @@ func (state *claudeStreamState) write(event string, value any) error {
 	}
 	if err := http.NewResponseController(state.response).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return err
+	}
+	if event == "content_block_delta" {
+		state.observation.delivered(state.now())
 	}
 	return nil
 }

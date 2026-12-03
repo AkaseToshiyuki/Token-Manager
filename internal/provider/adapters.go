@@ -32,6 +32,8 @@ func AdapterFor(kind Kind) (Adapter, bool) {
 		return NewSGLangAdapter(), true
 	case KindLlamaCPP:
 		return NewLlamaCPPAdapter(), true
+	case KindLMStudio, KindOllama:
+		return nativeCatalogAdapter{kind: kind}, true
 	case KindGenericOpenAI:
 		return NewGenericOpenAIAdapter(), true
 	default:
@@ -245,7 +247,7 @@ func (genericOpenAIAdapter) CheckHealth(ctx context.Context, client ProbeClient)
 }
 
 func (adapter vllmAdapter) DiscoverModels(ctx context.Context, client ProbeClient) (Discovery, error) {
-	return discoverModels(ctx, client, adapter.Kind())
+	return discoverSingleCapacity(ctx, client, adapter.Kind())
 }
 
 func (adapter llamaCPPAdapter) DiscoverModels(ctx context.Context, client ProbeClient) (Discovery, error) {
@@ -258,7 +260,13 @@ func (adapter llamaCPPAdapter) DiscoverModels(ctx context.Context, client ProbeC
 		return Discovery{}, contextErr
 	}
 	if err == nil && props.StatusCode == 200 {
-		list.Models[0].RuntimeContextWindow = llamaSlotContext(props.Body, list.Models[0].ID)
+		model := &list.Models[0]
+		model.RuntimeContextWindow = llamaSlotContext(props.Body, model.ID)
+		if model.RuntimeContextWindow > 0 {
+			object, _ := decodeObject(props.Body)
+			slots, _ := positiveBoundedInteger(object["total_slots"], 1_000_000)
+			model.ReportedConcurrency = int(min(slots, 1024))
+		}
 	}
 	return list, nil // Optional properties must not hide an otherwise available model.
 }

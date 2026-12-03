@@ -11,13 +11,16 @@ import (
 )
 
 type routeTargetRequest struct {
-	PhysicalModelID string `json:"physical_model_id"`
-	Enabled         bool   `json:"enabled"`
-	Weight          int    `json:"weight"`
-	MaxConcurrency  int    `json:"max_concurrency"`
+	Policy          catalog.TargetPolicy `json:"policy,omitempty"`
+	PhysicalModelID string               `json:"physical_model_id"`
+	Enabled         bool                 `json:"enabled"`
+	Weight          int                  `json:"weight"`
+	AutoConcurrency bool                 `json:"auto_concurrency"`
+	MaxConcurrency  int                  `json:"max_concurrency"`
 }
 
 type createLogicalModelRequest struct {
+	Rules       []catalog.RouteRule  `json:"rules,omitempty"`
 	Name        string               `json:"name"`
 	Description string               `json:"description"`
 	Enabled     bool                 `json:"enabled"`
@@ -25,6 +28,7 @@ type createLogicalModelRequest struct {
 }
 
 type patchLogicalModelRequest struct {
+	Rules       *[]catalog.RouteRule `json:"rules,omitempty"`
 	Revision    int64
 	Name        *string
 	Description *string
@@ -34,6 +38,7 @@ type patchLogicalModelRequest struct {
 
 func (request *patchLogicalModelRequest) UnmarshalJSON(document []byte) error {
 	type wirePatch struct {
+		Rules       *[]catalog.RouteRule  `json:"rules,omitempty"`
 		Revision    int64                 `json:"revision"`
 		Name        *string               `json:"name,omitempty"`
 		Description *string               `json:"description,omitempty"`
@@ -53,12 +58,13 @@ func (request *patchLogicalModelRequest) UnmarshalJSON(document []byte) error {
 	if err := json.Unmarshal(document, &fields); err != nil {
 		return err
 	}
-	for _, name := range []string{"name", "description", "enabled", "targets"} {
+	for _, name := range []string{"name", "description", "enabled", "targets", "rules"} {
 		if value, exists := fields[name]; exists && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return errors.New("patch field cannot be null")
 		}
 	}
 	request.Revision = wire.Revision
+	request.Rules = wire.Rules
 	request.Name = wire.Name
 	request.Description = wire.Description
 	request.Enabled = wire.Enabled
@@ -67,10 +73,11 @@ func (request *patchLogicalModelRequest) UnmarshalJSON(document []byte) error {
 }
 
 func (request patchLogicalModelRequest) hasMutation() bool {
-	return request.Name != nil || request.Description != nil || request.Enabled != nil || request.Targets != nil
+	return request.Rules != nil || request.Name != nil || request.Description != nil || request.Enabled != nil || request.Targets != nil
 }
 
 type routeTargetResponse struct {
+	Policy          catalog.TargetPolicy      `json:"policy,omitempty"`
 	PhysicalModelID string                    `json:"physical_model_id"`
 	BackendID       string                    `json:"backend_id"`
 	BackendName     string                    `json:"backend_name"`
@@ -78,12 +85,14 @@ type routeTargetResponse struct {
 	Availability    catalog.ModelAvailability `json:"availability"`
 	Enabled         bool                      `json:"enabled"`
 	Weight          int                       `json:"weight"`
+	AutoConcurrency bool                      `json:"auto_concurrency"`
 	MaxConcurrency  int                       `json:"max_concurrency"`
 	CreatedAt       int64                     `json:"created_at"`
 	UpdatedAt       int64                     `json:"updated_at"`
 }
 
 type logicalModelResponse struct {
+	Rules       []catalog.RouteRule   `json:"rules,omitempty"`
 	ID          string                `json:"id"`
 	Name        string                `json:"name"`
 	Description string                `json:"description"`
@@ -163,7 +172,7 @@ func (handler *handler) createLogicalModel(response http.ResponseWriter, request
 	}
 	model, err := handler.catalog.CreateLogicalModel(ctx, catalog.CreateLogicalModelInput{
 		Name: body.Name, Description: body.Description,
-		Enabled: body.Enabled, Targets: logicalModelTargetInputs(body.Targets),
+		Rules: body.Rules, Enabled: body.Enabled, Targets: logicalModelTargetInputs(body.Targets),
 	})
 	if err != nil {
 		handler.writeLogicalModelError(response, err)
@@ -197,12 +206,12 @@ func (handler *handler) patchLogicalModel(response http.ResponseWriter, request 
 	}
 	input := catalog.UpdateLogicalModelInput{
 		Name: current.Name, Description: current.Description,
-		Enabled: current.Enabled, Targets: make([]catalog.RouteTargetInput, len(current.Targets)),
+		Rules: current.Rules, Enabled: current.Enabled, Targets: make([]catalog.RouteTargetInput, len(current.Targets)),
 	}
 	for index, target := range current.Targets {
 		input.Targets[index] = catalog.RouteTargetInput{
 			PhysicalModelID: target.PhysicalModelID, Enabled: target.Enabled,
-			Weight: target.Weight, MaxConcurrency: target.MaxConcurrency,
+			Policy: target.Policy, Weight: target.Weight, MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
 		}
 	}
 	if body.Name != nil {
@@ -213,6 +222,9 @@ func (handler *handler) patchLogicalModel(response http.ResponseWriter, request 
 	}
 	if body.Enabled != nil {
 		input.Enabled = *body.Enabled
+	}
+	if body.Rules != nil {
+		input.Rules = *body.Rules
 	}
 	if body.Targets != nil {
 		input.Targets = logicalModelTargetInputs(*body.Targets)
@@ -262,7 +274,7 @@ func logicalModelTargetInputs(targets []routeTargetRequest) []catalog.RouteTarge
 	for index, target := range targets {
 		result[index] = catalog.RouteTargetInput{
 			PhysicalModelID: target.PhysicalModelID, Enabled: target.Enabled,
-			Weight: target.Weight, MaxConcurrency: target.MaxConcurrency,
+			Policy: target.Policy, Weight: target.Weight, MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
 		}
 	}
 	return result
@@ -275,13 +287,13 @@ func logicalModelResource(model catalog.LogicalModel) logicalModelResponse {
 			PhysicalModelID: target.PhysicalModelID, BackendID: target.BackendID,
 			BackendName: target.BackendName, UpstreamModelID: target.UpstreamModelID,
 			Availability: target.Availability, Enabled: target.Enabled,
-			Weight: target.Weight, MaxConcurrency: target.MaxConcurrency,
+			Policy: target.Policy, Weight: target.Weight, MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
 			CreatedAt: target.CreatedAt, UpdatedAt: target.UpdatedAt,
 		}
 	}
 	return logicalModelResponse{
 		ID: model.ID, Name: model.Name, Description: model.Description,
-		Enabled: model.Enabled, Revision: model.Revision, Targets: targets,
+		Enabled: model.Enabled, Revision: model.Revision, Targets: targets, Rules: model.Rules,
 		CreatedAt: model.CreatedAt, UpdatedAt: model.UpdatedAt,
 	}
 }

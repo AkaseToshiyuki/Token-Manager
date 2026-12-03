@@ -1,6 +1,6 @@
 # TokenManager 请求计量契约
 
-状态：阶段 5 实时代理计量、管理查询与 Web 仪表盘，阶段 7 实时账本/内部账单接线，以及 API Key 基础限额持久化基线已实现；预计算聚合仍为规划
+状态：阶段 5 实时代理计量、管理查询与 Web 仪表盘，阶段 7 实时账本/内部账单接线，以及 API Key 基础限额持久化基线已实现，支持分桶预聚合与明细保留期
 
 日期：2026-08-21
 
@@ -16,11 +16,11 @@
 
 1. Catalog 返回授权模型快照后、进入调度队列前创建 logical request，保存 accepted/queued 时间。
 2. 取得当前世代租约并再次通过 Catalog 复核后创建 backend attempt，同时把 logical request 标记为 dispatched。
-3. 协议层观察首个客户端字节、最终 usage、完成或错误；代理结束时单事务完成 attempt、logical request 和可用的 usage record。
+3. 协议层观察实际交付的首末内容、可信 usage、完成或错误；代理结束时单事务完成 attempt、logical request 和可用的 usage record。
 4. 终态为 `succeeded`、`failed` 或 `canceled`，不可回到活动状态。重复提交完全相同的终态结果是幂等操作；不同结果冲突必须拒绝。
-5. 进程异常退出留下的 `queued`、`dispatched` 或 `streaming` 记录由启动恢复任务标记为 failed（规划），不得伪造 usage。
+5. 进程异常退出留下的 `queued`、`dispatched` 或 `streaming` 记录由启动恢复任务在监听前标记为 failed/process_interrupted，不得伪造 usage。
 
-停机先停止新请求并等待优雅退出；超过 shutdown_timeout 后关闭连接，取消在途请求，再给 handler 独立 3 秒收尾窗口（覆盖终态计量的 2 秒预算）。只有所有 handler 退出后才关闭 SQLite。若收尾超时，停机返回错误，数据库保留至剩余 handler 实际退出后再关闭；不能把超时返回说成已全部结算。SIGKILL/宿主强制结束及数据库写入失败不在此保证内，恢复/outbox 仍为规划。
+停机先停止新请求并等待优雅退出；超过 shutdown_timeout 后关闭连接，取消在途请求，再给 handler 独立 3 秒收尾窗口（覆盖终态计量的 2 秒预算）。只有所有 handler 退出后才关闭 SQLite。若收尾超时，停机返回错误，数据库保留至剩余 handler 实际退出后再关闭；不能把超时返回说成已全部结算。SIGKILL/宿主强制结束及数据库写入失败不在此保证内，启动时将遗留请求标记为中断；终态 outbox 仍为规划。
 
 ## 3. Token 与精确度
 
@@ -63,9 +63,9 @@ output_tps_milli = round_half_up(output_tokens * 1_000_000_000 / generation_dura
 
 ## 6. 当前与规划
 
-当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态、不可删除约束，OpenAI/Claude JSON/SSE 代理的 request、attempt、终态、可信 usage 和时间精确度接线，以及 Owner 管理统计查询、实时调度压力快照与 Web 仪表盘。计量创建失败时请求在进入上游前失败关闭；终态持久化失败会生成脱敏服务日志，恢复/outbox 仍为规划。
+当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态、不可删除约束，OpenAI/Claude JSON/SSE 代理的 request、attempt、终态、可信 usage 和时间精确度接线，以及 Owner 管理统计查询、实时调度压力快照与 Web 仪表盘。计量创建失败时请求在进入上游前失败关闭；终态持久化失败会生成脱敏服务日志，启动时将遗留请求标记为中断；终态 outbox 仍为规划。
 
-以下仍为规划：崩溃恢复、终态 outbox、1m/1h/1d 预计算 rollup、用量 CSV 与 adjustment。单进程 per-Key 并发/RPM/TPM/日月 Token 限额已实现；价格管理/Key 时段绑定 Web 和适用价格 usage 的 append-only ledger 已实现，ledger 可生成幂等 finalized 内部账单并通过 Web 导出账单 CSV，规则见定价与账单契约。
+以下仍为规划：终态 outbox。单进程 per-Key 并发/RPM/TPM/日月 Token 限额已实现；价格管理/Key 时段绑定 Web 和适用价格 usage 的 append-only ledger 已实现，ledger 可生成幂等 finalized 内部账单并通过 Web 导出账单 CSV，规则见定价与账单契约。
 
 ## 7. 管理统计查询
 
@@ -92,4 +92,13 @@ GET /api/admin/v1/usage?from=<unix-ms>&to=<unix-ms>&bucket=minute|hour|day
 - 返回当前资源显示名与内部 id，不返回 API Key raw/public id/digest、Prompt、响应、上游 URL、物理 model id 或 Backend 凭据。
 - 端点只接受有效 Owner 管理会话，不接受推理 API Key；响应设置 `Cache-Control: no-store`。
 
-首个实现直接从不可变原始记录聚合，适合单实例 V1。Web 提供 1 小时、24 小时、7 天和 30 天窗口，Token 柱状图、计量覆盖率、成功率、queue/TTFT/TPS，以及 Key/LogicalModel/Backend 维度表；预计算 rollup、CSV 和保留策略仍为规划。
+已终结请求使用分桶预聚合。Web 提供 1 小时、24 小时、7 天和 30 天窗口，Token 柱状图、计量覆盖率、成功率、queue/TTFT/TPS，以及 Key/LogicalModel/Backend 维度表；Web 支持导出当前筛选结果的用量 CSV。逐请求性能明细支持配置保留期。
+
+精确流式用量取同一有效上游帧中同时出现的输入和输出计数。后续完整帧可更新该观测；单字段帧仅可用于协议进度显示。
+
+启动恢复逐请求事务收尾，可重入。未派发预算释放，有 attempt 而无可信 usage 时保留准入预算。原始 Token 保持未知，此时不产生应收明细。恢复后的完成时刻只用于终态，不作为最后内容的时间。
+
+新流式记录以首末内容事件计量生成时长；尾部 usage、结束标记和收尾时间不参与生成速度。非流式请求只记录近似响应到达时间，管理端的平均生成速度和 TTFT 汇总只使用标为 exact 的流式计时。
+
+### 统计预聚合与保留
+已终结请求按 UTC 分钟、小时、日与 Key、模型、后端汇总。按后端筛选逻辑请求时一次请求在同一后端最多出现一次；后端用量单独按尝试累计。TTFT、TPS 保存样本数量和总和。查询整桶使用汇总，两端不足一分钟与在途请求使用原始记录。默认永久保留逐请求耗时；Owner 设置保留天数后，服务分批清除过期的逐请求性能字段。归档后的查询以完整分钟为最小精度。账务、审计、请求身份、终态与配额核对依据持续保存。

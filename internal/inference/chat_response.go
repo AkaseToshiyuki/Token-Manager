@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
@@ -25,15 +26,49 @@ var (
 	errUpstreamOverloaded      = errors.New("upstream overloaded")
 	errUpstreamRejected        = errors.New("upstream rejected request")
 	errUpstreamFailed          = errors.New("upstream failed")
+	errClientWrite             = errors.New("client response write failed")
 )
+
+// Classify downstream failures at the writer, independently of when the
+// server receives the client cancellation signal.
+type clientResponseWriter struct{ http.ResponseWriter }
+
+func (w clientResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w clientResponseWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		err = errors.Join(errClientWrite, err)
+	}
+	return n, err
+}
+
+func (w clientResponseWriter) FlushError() error {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return errors.Join(errClientWrite, err)
+	}
+	return err
+}
 
 type responseObservation struct {
 	Started       bool
 	Completed     bool
+	LastTokenAt   time.Time
 	FirstTokenAt  time.Time
 	InputTokens   int64
 	OutputTokens  int64
 	UsageObserved bool
+}
+
+func (o *responseObservation) delivered(at time.Time) {
+	if o.FirstTokenAt.IsZero() {
+		o.FirstTokenAt = at
+	}
+	o.LastTokenAt = at
 }
 
 func forwardChatResponse(
@@ -80,16 +115,16 @@ func forwardChatJSON(
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
 	defer clear(raw)
-	document, inputTokens, outputTokens, usageObserved, _, err := rewriteResponseDocument(raw, logicalModel, true, true)
+	encodedModel, _ := json.Marshal(logicalModel)
+	document, inputTokens, outputTokens, usageObserved, _, err := rewriteResponseDocument(raw, encodedModel, true, true, nil)
 	if err != nil {
 		return responseObservation{}, err
 	}
 	response.Header().Set("Content-Type", "application/json")
 	response.Header().Set("Cache-Control", "no-store")
 	response.WriteHeader(http.StatusOK)
-	first := now()
 	observation := responseObservation{
-		Started: true, FirstTokenAt: first,
+		Started:     true,
 		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: usageObserved,
 	}
 	if _, err := response.Write(document); err != nil {
@@ -97,6 +132,7 @@ func forwardChatJSON(
 		return observation, err
 	}
 	clear(document)
+	observation.delivered(now())
 	observation.Completed = true
 	return observation, nil
 }
@@ -110,25 +146,27 @@ func forwardChatSSE(
 ) (responseObservation, error) {
 	observation := responseObservation{}
 	done := false
+	encodedModel, _ := json.Marshal(logicalModel)
 	err := readDataEvents(body, func(data []byte) error {
 		if bytes.Equal(data, []byte("[DONE]")) {
 			if done {
 				return errInvalidUpstreamResponse
 			}
 			done = true
-			return writeSSEData(response, []byte("[DONE]"), &observation, now)
+			return writeSSEData(response, []byte("[DONE]"), &observation)
 		}
 		if done {
 			return errInvalidUpstreamResponse
 		}
+		var hasContent bool
 		rewritten, inputTokens, outputTokens, usageObserved, skip, err := rewriteResponseDocument(
-			data, logicalModel, false, exposeUsage,
+			data, encodedModel, false, exposeUsage, &hasContent,
 		)
 		if err != nil {
 			return err
 		}
 		defer clear(rewritten)
-		if outputTokens > observation.OutputTokens {
+		if !observation.UsageObserved && outputTokens > observation.OutputTokens {
 			observation.OutputTokens = outputTokens
 		}
 		if usageObserved {
@@ -139,7 +177,11 @@ func forwardChatSSE(
 		if skip {
 			return nil
 		}
-		return writeSSEData(response, rewritten, &observation, now)
+		err = writeSSEData(response, rewritten, &observation)
+		if err == nil && hasContent {
+			observation.delivered(now())
+		}
+		return err
 	})
 	if err != nil {
 		return observation, err
@@ -155,7 +197,6 @@ func writeSSEData(
 	response http.ResponseWriter,
 	data []byte,
 	observation *responseObservation,
-	now func() time.Time,
 ) error {
 	if !observation.Started {
 		response.Header().Set("Content-Type", "text/event-stream")
@@ -163,7 +204,6 @@ func writeSSEData(
 		response.Header().Set("X-Accel-Buffering", "no")
 		response.WriteHeader(http.StatusOK)
 		observation.Started = true
-		observation.FirstTokenAt = now()
 	}
 	payload := append(append([]byte("data: "), data...), '\n', '\n')
 	defer clear(payload)
@@ -178,12 +218,29 @@ func writeSSEData(
 
 func rewriteResponseDocument(
 	raw []byte,
-	logicalModel string,
+	encodedModel json.RawMessage,
 	requireChoices bool,
 	exposeUsage bool,
+	hasContent *bool,
 ) ([]byte, int64, int64, bool, bool, error) {
-	if err := uniqueWireJSON(raw); err != nil {
+	var offsets deltaOffsets
+	var inspect *deltaOffsets
+	if hasContent != nil {
+		inspect = &offsets
+	}
+	if err := inspectWireJSON(raw, inspect); err != nil {
 		return nil, 0, 0, false, false, errInvalidUpstreamResponse
+	}
+	// Preserve the wire representation when only the model string changes.
+	// Multiline data must be compacted before writing a single SSE data line.
+	if inspect != nil && !offsets.fallback && offsets.modelEnd > 0 && offsets.choicesEnd > 0 &&
+		bytes.IndexAny(raw, "\r\n<>&") < 0 && utf8.Valid(raw) {
+		*hasContent = contentInChoices(raw[offsets.choicesStart:offsets.choicesEnd])
+		rewritten := make([]byte, 0, len(raw)-(offsets.modelEnd-offsets.modelStart)+len(encodedModel))
+		rewritten = append(rewritten, raw[:offsets.modelStart]...)
+		rewritten = append(rewritten, encodedModel...)
+		rewritten = append(rewritten, raw[offsets.modelEnd:]...)
+		return rewritten, 0, 0, false, false, nil
 	}
 	var document map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &document); err != nil || len(document) == 0 {
@@ -210,22 +267,69 @@ func rewriteResponseDocument(
 			return nil, 0, 0, false, false, errInvalidUpstreamResponse
 		}
 	}
-	model, _ := json.Marshal(logicalModel)
-	document["model"] = model
+	if hasContent != nil && !choicesEmpty {
+		*hasContent = contentInChoices(choices)
+	}
+	document["model"] = encodedModel
 	usage, usageExists := document["usage"]
 	inputTokens, outputTokens, observed, err := responseUsageTokens(usage)
 	if err != nil {
 		return nil, 0, 0, false, false, err
 	}
-	if !exposeUsage {
+	hideUsage := !exposeUsage || (!requireChoices && usageExists && !observed && !bytes.Equal(usage, []byte("null")))
+	if hideUsage {
 		delete(document, "usage")
 	}
 	rewritten, err := json.Marshal(document)
 	if err != nil {
 		return nil, 0, 0, false, false, fmt.Errorf("%w: encode response", errInvalidUpstreamResponse)
 	}
-	skip := !exposeUsage && usageExists && choicesExist && choicesEmpty
+	skip := hideUsage && usageExists && choicesExist && choicesEmpty
 	return rewritten, inputTokens, outputTokens, observed, skip, nil
+}
+
+// A role, finish reason or empty argument fragment can precede the first model output.
+func contentInChoices(raw json.RawMessage) bool {
+	var choices []struct {
+		Delta struct {
+			Content          string
+			Refusal          string
+			FunctionCall     struct{ Name, Arguments string } `json:"function_call"`
+			Reasoning        string
+			ReasoningContent string          `json:"reasoning_content"`
+			ReasoningText    string          `json:"reasoning_text"`
+			ReasoningDetails json.RawMessage `json:"reasoning_details"`
+			ToolCalls        []struct {
+				Function struct{ Name, Arguments string }
+			} `json:"tool_calls"`
+		}
+	}
+	if json.Unmarshal(raw, &choices) != nil {
+		return false
+	}
+	for _, c := range choices {
+		d := c.Delta
+		if d.Content != "" || d.Refusal != "" || d.FunctionCall.Name != "" || d.FunctionCall.Arguments != "" || d.Reasoning != "" || d.ReasoningContent != "" || d.ReasoningText != "" {
+			return true
+		}
+		for _, call := range d.ToolCalls {
+			if call.Function.Name != "" || call.Function.Arguments != "" {
+				return true
+			}
+		}
+		if len(d.ReasoningDetails) > 0 {
+			var details []json.RawMessage
+			if json.Unmarshal(d.ReasoningDetails, &details) == nil {
+				for _, detail := range details {
+					var part struct{ Text string }
+					if json.Unmarshal(detail, &part) == nil && part.Text != "" {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func responseUsageTokens(raw json.RawMessage) (int64, int64, bool, error) {

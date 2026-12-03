@@ -30,6 +30,7 @@ type meterResult struct {
 type meterSession struct {
 	service        *Service
 	requestID      string
+	previous       *metering.RetryAttempt
 	attemptID      string
 	stream         bool
 	result         meterResult
@@ -55,7 +56,9 @@ func (service *Service) beginMetering(
 		Priority: principal.Priority, AcceptedAt: acceptedAt, QuotaReservedTokens: estimatedTokens,
 	})
 	if err != nil {
-		service.reportMeteringError(err)
+		if !errors.Is(err, metering.ErrMoneyBudget) {
+			service.reportMeteringError(err)
+		}
 		return nil, err
 	}
 	return &meterSession{service: service, requestID: request.ID, stream: stream}, nil
@@ -66,7 +69,7 @@ func (session *meterSession) beginAttempt(ctx context.Context, target catalog.Di
 		return nil
 	}
 	attempt, err := session.service.meter.BeginAttempt(ctx, metering.BeginAttemptInput{
-		RequestID: session.requestID, BackendID: target.BackendID,
+		Previous: session.previous, RequestID: session.requestID, BackendID: target.BackendID,
 		BackendRevision: target.BackendRevision, PhysicalModelID: target.PhysicalModelID,
 	})
 	if err != nil {
@@ -74,6 +77,8 @@ func (session *meterSession) beginAttempt(ctx context.Context, target catalog.Di
 		return err
 	}
 	session.attemptID = attempt.ID
+	session.previous = nil
+	session.upstreamStatus = nil
 	return nil
 }
 
@@ -116,6 +121,7 @@ func (session *meterSession) finalize(
 	if !forwarded.FirstTokenAt.IsZero() {
 		first := forwarded.FirstTokenAt
 		input.FirstTokenAt = &first
+		input.LastTokenAt = &forwarded.LastTokenAt
 		if session.stream {
 			input.TimingAccuracy = metering.TimingExact
 		} else {
@@ -166,4 +172,14 @@ func (service *Service) reportMeteringError(err error) {
 	if service != nil && service.onMeteringError != nil && err != nil {
 		service.onMeteringError(err)
 	}
+}
+
+func (service *Service) ModelStats(ctx context.Context, key, model string) (metering.ModelStats, error) {
+	reader, ok := service.meter.(interface {
+		ModelStats(context.Context, string, string) (metering.ModelStats, error)
+	})
+	if !ok {
+		return metering.ModelStats{}, errors.New("statistics unavailable")
+	}
+	return reader.ModelStats(ctx, key, model)
 }

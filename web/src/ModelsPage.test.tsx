@@ -107,6 +107,19 @@ function logical(overrides: Record<string, unknown> = {}) {
 }
 
 describe('logical model management page', () => {
+  it('keeps logical models visible when a backend catalog fails', async () => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = requestURL(input);
+      if (url.endsWith('/logical-models')) return response({ items: [logical()] });
+      if (url.endsWith('/backends')) return response({ items: [backend()] });
+      return response({ error: { code: 'unavailable', message: 'fixture unavailable' } }, 503);
+    });
+    render(<ModelsPage />);
+    await waitFor(() => expect(screen.queryByText('正在组装模型目录…')).toBeNull());
+    expect(await screen.findByRole('heading', { name: 'chat/default' })).toBeTruthy();
+    expect((screen.getByRole('button', { name: '编辑' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByText('尚未创建逻辑模型')).toBeNull();
+  });
   beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
@@ -156,59 +169,67 @@ describe('logical model management page', () => {
     expect(window.sessionStorage.length).toBe(0);
   });
 
-  it('creates a stable logical model with one atomic, CSRF-protected target set', async () => {
-    const requests: Array<{ url: string; init?: RequestInit }> = [];
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = requestURL(input);
-      requests.push({ url, init });
-      if (url === '/api/admin/v1/logical-models' && init?.method === 'GET') {
-        return response({ items: [] });
-      }
-      if (url === '/api/admin/v1/backends') return response({ items: [backend()] });
-      if (url === '/api/admin/v1/backends/backend-1/models?limit=200') {
-        return response({ items: [physical()], next_cursor: null });
-      }
-      if (url === '/api/admin/v1/logical-models' && init?.method === 'POST') {
-        return response(logical(), 201);
-      }
-      throw new Error(`unexpected request: ${url} ${init?.method ?? ''}`);
-    });
-    vi.stubGlobal('fetch', fetchMock);
+  it.each(['auto', 'manual', 'switch-to-auto'])(
+    'creates a logical model with %s concurrency',
+    async (mode) => {
+      const requests: Array<{ url: string; init?: RequestInit }> = [];
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestURL(input);
+        requests.push({ url, init });
+        if (url === '/api/admin/v1/logical-models' && init?.method === 'GET') {
+          return response({ items: [] });
+        }
+        if (url === '/api/admin/v1/backends') return response({ items: [backend()] });
+        if (url === '/api/admin/v1/backends/backend-1/models?limit=200') {
+          return response({ items: [physical()], next_cursor: null });
+        }
+        if (url === '/api/admin/v1/logical-models' && init?.method === 'POST') {
+          return response(logical(), 201);
+        }
+        throw new Error(`unexpected request: ${url} ${init?.method ?? ''}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
 
-    render(<ModelsPage />);
-    const user = userEvent.setup();
-    await screen.findByText('尚未创建逻辑模型');
-    await user.click(screen.getByRole('button', { name: '创建逻辑模型' }));
-    await user.type(screen.getByLabelText('对外模型 ID'), 'chat/default');
-    await user.type(screen.getByLabelText('描述'), 'Default agent route');
-    await user.click(screen.getByRole('checkbox', { name: /Qwen2.5-7B-Instruct/ }));
-    await user.clear(screen.getByLabelText('Qwen2.5-7B-Instruct 并发'));
-    await user.type(screen.getByLabelText('Qwen2.5-7B-Instruct 并发'), '2');
-    const submitButton = screen
-      .getAllByRole('button', { name: '创建逻辑模型' })
-      .find((button) => button.getAttribute('type') === 'submit');
-    expect(submitButton).toBeTruthy();
-    await user.click(submitButton!);
+      render(<ModelsPage />);
+      const user = userEvent.setup();
+      await screen.findByText('尚未创建逻辑模型');
+      await user.click(screen.getByRole('button', { name: '创建逻辑模型' }));
+      await user.type(screen.getByLabelText('对外模型 ID'), 'chat/default');
+      await user.type(screen.getByLabelText('描述'), 'Default agent route');
+      await user.click(screen.getByRole('checkbox', { name: /Qwen2.5-7B-Instruct/ }));
+      expect(screen.getByLabelText('Qwen2.5-7B-Instruct 并发').getAttribute('placeholder')).toBe(
+        '自动 · 1',
+      );
+      if (mode !== 'auto') await user.type(screen.getByLabelText('Qwen2.5-7B-Instruct 并发'), '2');
+      if (mode === 'switch-to-auto')
+        await user.click(screen.getByRole('button', { name: '全部使用自动并发' }));
+      const submitButton = screen
+        .getAllByRole('button', { name: '创建逻辑模型' })
+        .find((button) => button.getAttribute('type') === 'submit');
+      expect(submitButton).toBeTruthy();
+      await user.click(submitButton!);
 
-    expect(await screen.findByRole('heading', { name: 'chat/default' })).toBeTruthy();
-    const createRequest = requests.find(
-      ({ url, init }) => url === '/api/admin/v1/logical-models' && init?.method === 'POST',
-    );
-    expect(new Headers(createRequest?.init?.headers).get('X-CSRF-Token')).toBe('csrf-token');
-    expect(JSON.parse(String(createRequest?.init?.body))).toEqual({
-      name: 'chat/default',
-      description: 'Default agent route',
-      enabled: true,
-      targets: [
-        {
-          physical_model_id: 'physical-1',
-          enabled: true,
-          weight: 100,
-          max_concurrency: 2,
-        },
-      ],
-    });
-  });
+      expect(await screen.findByRole('heading', { name: 'chat/default' })).toBeTruthy();
+      const createRequest = requests.find(
+        ({ url, init }) => url === '/api/admin/v1/logical-models' && init?.method === 'POST',
+      );
+      expect(new Headers(createRequest?.init?.headers).get('X-CSRF-Token')).toBe('csrf-token');
+      expect(JSON.parse(String(createRequest?.init?.body))).toEqual({
+        name: 'chat/default',
+        description: 'Default agent route',
+        enabled: true,
+        targets: [
+          {
+            physical_model_id: 'physical-1',
+            enabled: true,
+            weight: 100,
+            max_concurrency: mode === 'manual' ? 2 : 0,
+            ...(mode !== 'manual' ? { auto_concurrency: true } : {}),
+          },
+        ],
+      });
+    },
+  );
 
   it('reloads after a revision conflict and archives only after explicit confirmation', async () => {
     let listCalls = 0;

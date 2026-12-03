@@ -22,6 +22,7 @@ import {
   type UsageMetrics,
   type UsageReport,
   adminErrorMessage,
+  finishedSuccessRate,
   getRuntimePressure,
   getUsageReport,
   listAPIKeys,
@@ -60,9 +61,8 @@ function formatTPS(value: number | null): string {
 }
 
 function successRate(metrics: UsageMetrics): string {
-  return metrics.requests === 0
-    ? '—'
-    : `${numberFormatter.format((metrics.succeeded / metrics.requests) * 100)}%`;
+  const rate = finishedSuccessRate(metrics);
+  return rate === null ? '—' : numberFormatter.format(rate) + '%';
 }
 
 function coverage(metrics: UsageMetrics): string {
@@ -105,7 +105,7 @@ function UsageSummary({ metrics }: { metrics: UsageMetrics }) {
       tone: 'blue',
     },
     {
-      label: '成功率',
+      label: '已结束请求成功率',
       value: successRate(metrics),
       detail: `${formatNumber(metrics.failed)} 失败 · ${formatNumber(metrics.canceled)} 取消`,
       icon: ShieldCheck,
@@ -139,17 +139,18 @@ function UsageSummary({ metrics }: { metrics: UsageMetrics }) {
 
 function UsageChart({ report }: { report: UsageReport }) {
   const maximum = Math.max(1, ...report.series.map((item) => item.total_tokens));
+  const showDate = report.bucket === 'day' || report.to - report.from > 24 * 60 * 60_000;
   const dateFormatter = useMemo(
     () =>
       new Intl.DateTimeFormat('zh-CN', {
-        month: report.bucket === 'day' ? '2-digit' : undefined,
-        day: report.bucket === 'day' ? '2-digit' : undefined,
+        month: showDate ? '2-digit' : undefined,
+        day: showDate ? '2-digit' : undefined,
         hour: report.bucket === 'day' ? undefined : '2-digit',
         minute: report.bucket === 'minute' ? '2-digit' : undefined,
       }),
-    [report.bucket],
+    [report.bucket, showDate],
   );
-  const labelEvery = Math.max(1, Math.ceil(report.series.length / 8));
+  const labelEvery = Math.max(1, Math.ceil(report.series.length / 5));
   return (
     <section className="panel usage-chart-panel" aria-labelledby="usage-chart-title">
       <div className="panel__heading">
@@ -167,25 +168,32 @@ function UsageChart({ report }: { report: UsageReport }) {
           </span>
         </div>
       </div>
-      <div className="usage-chart" role="img" aria-label="所选时间窗口的 Token 用量柱状图">
-        {report.series.map((item, index) => {
-          const inputHeight = (item.input_tokens / maximum) * 100;
-          const outputHeight = (item.output_tokens / maximum) * 100;
-          return (
-            <div className="usage-chart__column" key={item.start_at}>
-              <div
-                className="usage-chart__bar"
-                title={`${dateFormatter.format(new Date(item.start_at))}：${item.input_tokens} 输入，${item.output_tokens} 输出，${item.requests} 请求`}
-              >
-                <span className="usage-chart__input" style={{ height: `${inputHeight}%` }} />
-                <span className="usage-chart__output" style={{ height: `${outputHeight}%` }} />
+      <div className="usage-chart-scroll" tabIndex={0} role="region" aria-label="用量趋势">
+        <div
+          className="usage-chart"
+          style={{ minWidth: report.series.length * 8 }}
+          role="img"
+          aria-label="所选时间窗口的 Token 用量柱状图"
+        >
+          {report.series.map((item, index) => {
+            const inputHeight = (item.input_tokens / maximum) * 100;
+            const outputHeight = (item.output_tokens / maximum) * 100;
+            return (
+              <div className="usage-chart__column" key={item.start_at}>
+                <div
+                  className="usage-chart__bar"
+                  title={`${dateFormatter.format(new Date(item.start_at))}：${item.input_tokens} 输入，${item.output_tokens} 输出，${item.requests} 请求`}
+                >
+                  <span className="usage-chart__input" style={{ height: `${inputHeight}%` }} />
+                  <span className="usage-chart__output" style={{ height: `${outputHeight}%` }} />
+                </div>
+                <small>
+                  {index % labelEvery === 0 ? dateFormatter.format(new Date(item.start_at)) : ''}
+                </small>
               </div>
-              <small>
-                {index % labelEvery === 0 ? dateFormatter.format(new Date(item.start_at)) : ''}
-              </small>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
       <details className="usage-bucket-details">
         <summary>查看时间桶数据</summary>
@@ -247,7 +255,7 @@ function DimensionTable({
                 <th>名称</th>
                 <th>{requestLabel}</th>
                 <th>Token</th>
-                <th>成功率</th>
+                <th>已结束请求成功率</th>
                 <th>TTFT</th>
                 <th>TPS</th>
               </tr>
@@ -301,7 +309,7 @@ function RuntimePressurePanel({
             <Gauge size={16} />
             实时路由压力
           </h2>
-          <small>全局状态，不受用量筛选影响</small>
+          <small>全部后端</small>
         </div>
         <div className="runtime-pressure__queue">
           <strong>{pressure.queue.waiting}</strong>
@@ -319,7 +327,7 @@ function RuntimePressurePanel({
         </div>
       )}
       {pressure.targets.length === 0 ? (
-        <p className="usage-dimension__empty">进程启动后尚未产生调度目标状态。</p>
+        <p className="usage-dimension__empty">暂无调度记录。</p>
       ) : (
         <div className="usage-table-wrap">
           <table className="usage-table runtime-pressure__table">
@@ -367,8 +375,7 @@ function RuntimePressurePanel({
         </div>
       )}
       <small className="runtime-pressure__updated">
-        快照时间 {new Date(pressure.generated_at).toLocaleString('zh-CN')} ·
-        刷新页面数据可获取新状态
+        更新于 {new Date(pressure.generated_at).toLocaleString('zh-CN')}
       </small>
     </section>
   );
@@ -433,7 +440,7 @@ export default function UsagePage() {
     const to = Date.now();
     void getUsageReport(
       {
-        from: to - selected.duration,
+        from: Math.floor((to - selected.duration) / 60000) * 60000,
         to,
         bucket: selected.bucket,
         api_key_id: selection.apiKeyID || undefined,
@@ -496,7 +503,6 @@ export default function UsagePage() {
       <section className="usage-heading">
         <div>
           <h2>用量分析</h2>
-          <p>CSV 包含当前筛选的汇总、时间桶与维度统计，不含实时压力或逐请求明细。</p>
         </div>
         <div className="usage-actions">
           <button

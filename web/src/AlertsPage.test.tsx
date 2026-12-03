@@ -27,6 +27,19 @@ describe('alert and SMTP management page', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps incident results when SMTP settings are unavailable', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        urlOf(input).endsWith('/smtp') ? response({}, 503) : response({ items: [] }),
+      ),
+    );
+    render(<AlertsPage />);
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'SMTP 设置加载失败。');
+    expect(screen.getByText('暂无后端故障。')).toBeTruthy();
+    expect(screen.queryByLabelText('SMTP 主机')).toBeNull();
+  });
+
   it('acknowledges incidents and configures encrypted SMTP without retaining the password', async () => {
     let incidents: Incident[] = [
       {
@@ -130,7 +143,7 @@ describe('alert and SMTP management page', () => {
     await user.type(screen.getByLabelText('发件地址'), 'mailer@example.test');
     await user.type(screen.getByLabelText('收件人（每行一个，最多 20 个）'), 'owner@example.test');
     await user.click(screen.getByRole('button', { name: '保存新版本' }));
-    expect(await screen.findByText('SMTP 设置已保存为新的不可变版本。')).toBeTruthy();
+    expect(await screen.findByText('SMTP 设置已保存。')).toBeTruthy();
     expect((screen.getByLabelText('SMTP 密码') as HTMLInputElement).value).toBe('');
     expect(document.body.textContent).not.toContain('smtp-secret-value');
     await user.click(screen.getByRole('button', { name: '发送测试' }));

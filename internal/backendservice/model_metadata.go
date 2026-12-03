@@ -19,6 +19,7 @@ type contextWindowEvidence struct {
 }
 
 type discoveredModelMetadata struct {
+	ReportedConcurrency  *contextWindowEvidence        `json:"reported_concurrency,omitempty"`
 	Capabilities         map[string]capabilityEvidence `json:"capabilities"`
 	ContextWindowTokens  *contextWindowEvidence        `json:"context_window_tokens,omitempty"`
 	RuntimeContextWindow *contextWindowEvidence        `json:"runtime_context_window,omitempty"`
@@ -44,8 +45,23 @@ func safeModelMetadata(kind provider.Kind, model provider.Model) string {
 			Value: *model.ContextWindowTokens, Source: "models_endpoint", Confidence: "high",
 		}
 	}
+	if n := model.ReportedConcurrency; n > 0 && n <= 1024 {
+		source := map[provider.Kind]string{
+			provider.KindVLLM:     "vllm_kv_cache_max_concurrency",
+			provider.KindSGLang:   "sglang_max_running_requests",
+			provider.KindLlamaCPP: "llama_total_slots",
+			provider.KindLMStudio: "lmstudio_loaded_parallel",
+		}[kind]
+		if source != "" {
+			metadata.ReportedConcurrency = &contextWindowEvidence{Value: int64(n), Source: source, Confidence: "high"}
+		}
+	}
 	if n := model.RuntimeContextWindow; n > 0 && n <= (1<<31)-1 {
 		switch kind {
+		case provider.KindOllama:
+			metadata.RuntimeContextWindow = &contextWindowEvidence{Value: n, Source: "ollama_loaded_context", Confidence: "high"}
+		case provider.KindLMStudio:
+			metadata.RuntimeContextWindow = &contextWindowEvidence{Value: n, Source: "lmstudio_loaded_context", Confidence: "high"}
 		case provider.KindLlamaCPP:
 			metadata.RuntimeContextWindow = &contextWindowEvidence{Value: n, Source: "llama_props_slot_n_ctx", Confidence: "high"}
 		case provider.KindVLLM, provider.KindSGLang:

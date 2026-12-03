@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/store"
@@ -53,7 +54,7 @@ func TestLogicalModelManagementAPICRUDIsSafeRevisionedAndAudited(t *testing.T) {
 	if created.ID == "" || created.Name != "chat/default" || created.Revision != 1 ||
 		len(created.Targets) != 1 || created.Targets[0].BackendName != "Internal vLLM" ||
 		created.Targets[0].UpstreamModelID != "upstream/model-a" ||
-		created.Targets[0].Weight != 100 || created.Targets[0].MaxConcurrency != 1 {
+		!created.Targets[0].AutoConcurrency || created.Targets[0].Weight != 100 || created.Targets[0].MaxConcurrency != 1 {
 		t.Fatalf("created LogicalModel = %+v", created)
 	}
 
@@ -186,10 +187,68 @@ INSERT INTO physical_models (
 		database.Close()
 		t.Fatal(err)
 	}
+	keys, err := apikey.NewRepository(database.DB(), bytes.Repeat([]byte{0x4d}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
 	return logicalModelHTTPFixture{
-		handler: NewHandler(authService, Options{MaxJSONBodyBytes: 64 << 10, Catalog: repository}),
+		handler: NewHandler(authService, Options{MaxJSONBodyBytes: 64 << 10, Catalog: repository, APIKeys: keys}),
 		store:   database, ownerID: setup.User.ID,
 		session: &http.Cookie{Name: SessionCookieName, Value: setup.Session.Token},
 		csrf:    &http.Cookie{Name: CSRFCookieName, Value: setup.Session.CSRFToken},
+	}
+}
+
+func TestExplainUsesSavedRuleKeyScopeAndEffectiveCapacity(t *testing.T) {
+	f := newLogicalModelHTTPFixture(t)
+	defer f.store.Close()
+	db := f.store.DB()
+	ctx := context.Background()
+	master := bytes.Repeat([]byte{0x4d}, 32)
+	repo, err := catalog.NewRepository(db, master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := repo.CreateFromVerifiedProbe(ctx, catalog.CreateVerifiedBackendInput{Name: "explain", BaseURL: "http://localhost:8957", ConfiguredProvider: catalog.ProviderVLLM, Credential: catalog.NoCredential(), Probe: catalog.VerifiedProbeSnapshot{ObservedAt: time.Now().UTC().Add(-time.Millisecond), EffectiveProvider: catalog.ProviderVLLM, ProviderConfidence: catalog.ConfidenceMedium, HealthState: catalog.HealthHealthy, ReasonCode: catalog.ReasonProbeOK, Models: catalog.ModelDiscoveryResult{Complete: true, Models: []catalog.DiscoveredModel{{UpstreamModelID: "served", MetadataJSON: "{}"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := repo.ListModels(ctx, b.ID)
+	if err != nil || len(items) != 1 {
+		t.Fatal(items, err)
+	}
+	m, err := repo.CreateLogicalModel(ctx, catalog.CreateLogicalModelInput{Name: "explain", Enabled: true, Targets: []catalog.RouteTargetInput{{PhysicalModelID: items[0].ID, Enabled: true, MaxConcurrency: 7}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyRepo, err := apikey.NewRepository(db, master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := keyRepo.Create(ctx, apikey.CreateInput{Name: "trial", Scopes: []apikey.Scope{apikey.ScopeOpenAI}, ModelGrants: []string{m.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer apikey.Clear(issued.Raw)
+	headers := map[string]string{"Content-Type": "application/json", CSRFHeaderName: f.csrf.Value, "Origin": "http://tokenmanager.test", "Sec-Fetch-Site": "same-origin"}
+	base := "/api/admin/v1/logical-models/" + m.ID
+	body, _ := json.Marshal(map[string]any{"revision": m.Revision, "rules": []catalog.RouteRule{{Endpoint: "responses", TargetIDs: []string{items[0].ID}}}})
+	patch := serve(t, f.handler, http.MethodPatch, base, string(body), headers, f.session, f.csrf)
+	if patch.Code != 200 {
+		t.Fatalf("patch %d %s", patch.Code, patch.Body.String())
+	}
+	try := func(protocol, endpoint string) string {
+		q, _ := json.Marshal(catalog.RouteRequest{KeyID: issued.Resource.ID, Protocol: protocol, Endpoint: endpoint, EstimatedTokens: 5})
+		r := serve(t, f.handler, http.MethodPost, base+"/explain", string(q), headers, f.session, f.csrf)
+		if r.Code != 200 {
+			t.Fatalf("explain %d %s", r.Code, r.Body.String())
+		}
+		return r.Body.String()
+	}
+	if got := try("openai", "responses"); !strings.Contains(got, `"rule":1`) || !strings.Contains(got, `"max_concurrency":7`) {
+		t.Fatal(got)
+	}
+	if got := try("claude", "messages"); !strings.Contains(got, "key_ineligible") {
+		t.Fatal(got)
 	}
 }

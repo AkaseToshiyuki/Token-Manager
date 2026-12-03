@@ -1,3 +1,4 @@
+import HealthRuleEditor from './HealthRuleEditor';
 import { Bell, Check, Mail, RefreshCw, Save, Send } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import {
@@ -61,8 +62,8 @@ const deliveryLabels = {
 } as const;
 
 export default function AlertsPage() {
-  const [incidents, setIncidents] = useState<Incident[]>([]);
-  const [deliveries, setDeliveries] = useState<NotificationDelivery[]>([]);
+  const [incidents, setIncidents] = useState<Incident[] | null>(null);
+  const [deliveries, setDeliveries] = useState<NotificationDelivery[] | null>(null);
   const [settings, setSettings] = useState<SMTPSettings | null>(null);
   const [form, setForm] = useState<SMTPForm>(() =>
     formFromSettings({
@@ -90,21 +91,22 @@ export default function AlertsPage() {
   const refresh = useCallback(async () => {
     setLoading(true);
     setError('');
-    try {
-      const [nextIncidents, nextSettings, nextDeliveries] = await Promise.all([
-        listIncidents(),
-        getSMTPSettings(),
-        listNotificationDeliveries(),
-      ]);
-      setIncidents(nextIncidents);
-      setSettings(nextSettings);
-      setForm(formFromSettings(nextSettings));
-      setDeliveries(nextDeliveries);
-    } catch (cause) {
-      setError(adminErrorMessage(cause));
-    } finally {
-      setLoading(false);
-    }
+    const [events, smtp, mail] = await Promise.allSettled([
+      listIncidents(),
+      getSMTPSettings(),
+      listNotificationDeliveries(),
+    ]);
+    setIncidents(events.status === 'fulfilled' ? events.value : null);
+    setDeliveries(mail.status === 'fulfilled' ? mail.value : null);
+    setSettings(smtp.status === 'fulfilled' ? smtp.value : null);
+    if (smtp.status === 'fulfilled') setForm(formFromSettings(smtp.value));
+    const missing = [
+      events.status === 'rejected' && '健康事件',
+      smtp.status === 'rejected' && 'SMTP 设置',
+      mail.status === 'rejected' && '投递记录',
+    ].filter(Boolean);
+    if (missing.length) setError(missing.join('、') + '加载失败。');
+    setLoading(false);
   }, []);
   useEffect(() => {
     void refresh();
@@ -152,7 +154,7 @@ export default function AlertsPage() {
       const saved = await updateSMTPSettings(input);
       setSettings(saved);
       setForm(formFromSettings(saved));
-      setNotice('SMTP 设置已保存为新的不可变版本。');
+      setNotice('SMTP 设置已保存。');
     } catch (cause) {
       setError(adminErrorMessage(cause));
     } finally {
@@ -180,7 +182,9 @@ export default function AlertsPage() {
     setError('');
     try {
       const updated = await acknowledgeIncident(incident.id, incident.revision);
-      setIncidents((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      setIncidents(
+        (current) => current?.map((item) => (item.id === updated.id ? updated : item)) ?? null,
+      );
     } catch (cause) {
       setError(adminErrorMessage(cause));
     } finally {
@@ -204,6 +208,7 @@ export default function AlertsPage() {
           刷新
         </button>
       </section>
+      <HealthRuleEditor />
       {error && (
         <div className="form-alert" role="alert">
           {error}
@@ -222,11 +227,11 @@ export default function AlertsPage() {
               <h2>后端健康事件</h2>
             </div>
             <span className="stage-badge">
-              {incidents.filter((item) => item.status !== 'resolved').length} 活动
+              {incidents?.filter((item) => item.status !== 'resolved').length ?? '—'} 活动
             </span>
           </div>
           <div className="incident-list">
-            {incidents.map((incident) => (
+            {incidents?.map((incident) => (
               <article
                 className={`incident-card incident-card--${incident.status}`}
                 key={incident.id}
@@ -259,7 +264,7 @@ export default function AlertsPage() {
                 )}
               </article>
             ))}
-            {incidents.length === 0 && <p className="management-empty">暂无后端故障。</p>}
+            {incidents?.length === 0 && <p className="management-empty">暂无后端故障。</p>}
           </div>
         </div>
         <div className="panel management-section">
@@ -273,131 +278,135 @@ export default function AlertsPage() {
               </span>
             )}
           </div>
-          <form className="management-form" onSubmit={(event) => void save(event)}>
-            <label className="management-check">
-              <input
-                type="checkbox"
-                checked={form.enabled}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, enabled: event.target.checked }))
-                }
-              />
-              启用故障与恢复邮件
-            </label>
-            <div className="form-row">
-              <label className="form-field">
-                <span>SMTP 主机</span>
-                <input
-                  value={form.host}
-                  onChange={(event) =>
-                    setForm((current) => ({ ...current, host: event.target.value }))
-                  }
-                  placeholder="smtp.example.com"
-                />
-              </label>
-              <label className="form-field">
-                <span>端口</span>
-                <input
-                  inputMode="numeric"
-                  value={form.port}
-                  onChange={(event) =>
-                    setForm((current) => ({ ...current, port: event.target.value }))
-                  }
-                />
-              </label>
-            </div>
-            <div className="form-row">
-              <label className="form-field">
-                <span>TLS 模式</span>
-                <select
-                  value={form.tlsMode}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      tlsMode: event.target.value as SMTPForm['tlsMode'],
-                    }))
-                  }
-                >
-                  <option value="starttls">强制 STARTTLS</option>
-                  <option value="tls">隐式 TLS</option>
-                </select>
-              </label>
-              <label className="form-field">
-                <span>SMTP 用户名（内部 relay 可留空）</span>
-                <input
-                  value={form.username}
-                  onChange={(event) =>
-                    setForm((current) => ({ ...current, username: event.target.value }))
-                  }
-                />
-              </label>
-            </div>
-            <label className="form-field">
-              <span>SMTP 密码</span>
-              <input
-                type="password"
-                autoComplete="new-password"
-                value={form.password}
-                disabled={form.clearPassword}
-                placeholder={settings?.password_configured ? '原服务及账号不变时可留空' : '未配置'}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, password: event.target.value }))
-                }
-              />
-            </label>
-            {settings?.password_configured && (
+          {settings && (
+            <form className="management-form" onSubmit={(event) => void save(event)}>
               <label className="management-check">
                 <input
                   type="checkbox"
-                  checked={form.clearPassword}
+                  checked={form.enabled}
                   onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      clearPassword: event.target.checked,
-                      password: '',
-                      username: event.target.checked ? '' : current.username,
-                    }))
+                    setForm((current) => ({ ...current, enabled: event.target.checked }))
                   }
                 />
-                清除已保存密码（同时清空用户名）
+                启用故障与恢复邮件
               </label>
-            )}
-            <label className="form-field">
-              <span>发件地址</span>
-              <input
-                type="email"
-                value={form.fromAddress}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, fromAddress: event.target.value }))
-                }
-              />
-            </label>
-            <label className="form-field">
-              <span>收件人（每行一个，最多 20 个）</span>
-              <textarea
-                rows={4}
-                value={form.recipients}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, recipients: event.target.value }))
-                }
-              />
-            </label>
-            <div className="management-actions">
-              <button className="button button--primary" type="submit" disabled={saving}>
-                <Save size={16} />
-                {saving ? '保存中…' : '保存新版本'}
-              </button>
-              <button
-                className="button button--secondary"
-                type="button"
-                onClick={() => void enqueueTest()}
-                disabled={testing || !settings?.configured}
-              >
-                <Send size={16} />
-                {testing ? '入队中…' : '发送测试'}
-              </button>
-            </div>
-          </form>
+              <div className="form-row">
+                <label className="form-field">
+                  <span>SMTP 主机</span>
+                  <input
+                    value={form.host}
+                    onChange={(event) =>
+                      setForm((current) => ({ ...current, host: event.target.value }))
+                    }
+                    placeholder="smtp.example.com"
+                  />
+                </label>
+                <label className="form-field">
+                  <span>端口</span>
+                  <input
+                    inputMode="numeric"
+                    value={form.port}
+                    onChange={(event) =>
+                      setForm((current) => ({ ...current, port: event.target.value }))
+                    }
+                  />
+                </label>
+              </div>
+              <div className="form-row">
+                <label className="form-field">
+                  <span>TLS 模式</span>
+                  <select
+                    value={form.tlsMode}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        tlsMode: event.target.value as SMTPForm['tlsMode'],
+                      }))
+                    }
+                  >
+                    <option value="starttls">强制 STARTTLS</option>
+                    <option value="tls">隐式 TLS</option>
+                  </select>
+                </label>
+                <label className="form-field">
+                  <span>SMTP 用户名（内部 relay 可留空）</span>
+                  <input
+                    value={form.username}
+                    onChange={(event) =>
+                      setForm((current) => ({ ...current, username: event.target.value }))
+                    }
+                  />
+                </label>
+              </div>
+              <label className="form-field">
+                <span>SMTP 密码</span>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={form.password}
+                  disabled={form.clearPassword}
+                  placeholder={
+                    settings?.password_configured ? '原服务及账号不变时可留空' : '未配置'
+                  }
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, password: event.target.value }))
+                  }
+                />
+              </label>
+              {settings?.password_configured && (
+                <label className="management-check">
+                  <input
+                    type="checkbox"
+                    checked={form.clearPassword}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        clearPassword: event.target.checked,
+                        password: '',
+                        username: event.target.checked ? '' : current.username,
+                      }))
+                    }
+                  />
+                  清除已保存密码（同时清空用户名）
+                </label>
+              )}
+              <label className="form-field">
+                <span>发件地址</span>
+                <input
+                  type="email"
+                  value={form.fromAddress}
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, fromAddress: event.target.value }))
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>收件人（每行一个，最多 20 个）</span>
+                <textarea
+                  rows={4}
+                  value={form.recipients}
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, recipients: event.target.value }))
+                  }
+                />
+              </label>
+              <div className="management-actions">
+                <button className="button button--primary" type="submit" disabled={saving}>
+                  <Save size={16} />
+                  {saving ? '保存中…' : '保存新版本'}
+                </button>
+                <button
+                  className="button button--secondary"
+                  type="button"
+                  onClick={() => void enqueueTest()}
+                  disabled={testing || !settings?.configured}
+                >
+                  <Send size={16} />
+                  {testing ? '入队中…' : '发送测试'}
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       </section>
       <section className="panel management-section">
@@ -418,7 +427,7 @@ export default function AlertsPage() {
               </tr>
             </thead>
             <tbody>
-              {deliveries.map((delivery) => (
+              {deliveries?.map((delivery) => (
                 <tr key={delivery.id}>
                   <td>
                     <strong>{delivery.event_type}</strong>
@@ -440,7 +449,7 @@ export default function AlertsPage() {
               ))}
             </tbody>
           </table>
-          {deliveries.length === 0 && <p className="management-empty">尚无邮件投递记录。</p>}
+          {deliveries?.length === 0 && <p className="management-empty">尚无邮件投递记录。</p>}
         </div>
       </section>
     </div>

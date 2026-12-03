@@ -10,8 +10,11 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/provider"
 )
 
-func TestDiscoverModelsWithPermitUsesOnlyBoundedModelsEndpoint(t *testing.T) {
+func TestDiscoverModelsWithPermitUsesBoundedModelAndCapacityEndpoints(t *testing.T) {
 	prober, upstream, _ := newPipeProber(t, func(request *http.Request) fakeHTTPResponse {
+		if request.URL.Path == "/metrics" {
+			return fakeHTTPResponse{status: http.StatusOK, body: `vllm:cache_config_info{kv_cache_max_concurrency="12.41989"} 1`}
+		}
 		if request.URL.Path != "/v1/models" {
 			t.Fatalf("discovery requested %q", request.URL.Path)
 		}
@@ -33,11 +36,11 @@ func TestDiscoverModelsWithPermitUsesOnlyBoundedModelsEndpoint(t *testing.T) {
 	if result.BackendID != "discovery-backend" || result.ObservedAt != observed.UTC().Truncate(time.Millisecond) ||
 		!result.Models.Complete || len(result.Models.Models) != 1 ||
 		result.Models.Models[0].UpstreamModelID != "model-a" || result.Models.Models[0].OwnedBy != "team" ||
-		result.Models.Models[0].MetadataJSON != safeModelMetadata(provider.KindVLLM, provider.Model{ID: "model-a", OwnedBy: "team"}) {
+		result.Models.Models[0].MetadataJSON != safeModelMetadata(provider.KindVLLM, provider.Model{ID: "model-a", OwnedBy: "team", ReportedConcurrency: 12}) {
 		t.Fatalf("discovery result = %+v", result)
 	}
 	requests, _ := upstream.snapshot()
-	if len(requests) != 1 || requests[0].authorization != "Bearer discovery-secret" {
+	if len(requests) != 2 || requests[1].path != "/metrics" || requests[1].authorization != "Bearer discovery-secret" || requests[0].authorization != "Bearer discovery-secret" {
 		t.Fatalf("discovery requests = %+v", requests)
 	}
 }

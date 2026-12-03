@@ -1,14 +1,16 @@
 // Invoked by TestInstalledHarnessSDKs with a loopback fixture and synthetic data.
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {join} from 'node:path';
 
-const [root, base] = process.argv.slice(2);
+const [root, base, mode] = process.argv.slice(2);
 assert.equal(new URL(base).hostname, '127.0.0.1');
 const moduleAt = file => import(pathToFileURL(join(root, file)).href);
 const pi = '@earendil-works/pi-ai/dist';
 const {stream} = await moduleAt(pi + '/api/openai-completions.js');
-const {normalizeContext} = await moduleAt(pi + '/utils/transcript.js');
+const transcript = pi + '/utils/transcript.js';
+const normalizeContext = existsSync(join(root, transcript)) ? (await moduleAt(transcript)).normalizeContext : value => value;
 const model = {id:'logical/chat', name:'test', api:'openai-completions', provider:'fixture',
   baseUrl:base+'/v1', input:['text'], reasoning:false, contextWindow:4096, maxTokens:256,
   cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};
@@ -21,8 +23,22 @@ async function turn() {
   for await(const event of feed) events.push(event.type);
   return [await feed.result(), events];
 }
+if(mode==='parallel') {
+  const [first, events]=await turn();
+  assert.equal(first.stopReason,'toolUse',first.errorMessage);
+  const calls=first.content.filter(c=>c.type==='toolCall');
+  assert.deepEqual(calls.map(c=>[c.id,c.name,c.arguments]),[['call_a','double',{n:12}],['call_b','double',{n:34}]]);
+  assert.ok(events.filter(e=>e==='toolcall_delta').length>=4);
+  assert.equal(first.usage.input,5);assert.equal(first.usage.cacheRead,2);assert.equal(first.usage.output,4);assert.equal(first.usage.totalTokens,11);
+  messages.push(first,...calls.reverse().map(c=>({role:'toolResult',toolCallId:c.id,toolName:c.name,isError:false,content:[{type:'text',text:String(c.arguments.n*2)}],timestamp:2})));
+  const [last]=await turn();assert.equal(last.stopReason,'stop',last.errorMessage);
+  process.exit(0);
+}
 const [first, events] = await turn();
 assert.equal(first.stopReason,'toolUse', first.errorMessage);
+assert.equal(first.usage.input,7);
+assert.equal(first.usage.output,2);
+assert.equal(first.usage.totalTokens,9);
 assert.ok(events.includes('toolcall_delta'));
 const call=first.content.find(c=>c.type==='toolCall');
 assert.equal(call.name,'double');assert.deepEqual(call.arguments,{n:3});

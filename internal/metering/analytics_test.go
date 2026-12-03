@@ -3,6 +3,7 @@ package metering
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -28,10 +29,11 @@ func TestQueryUsageAggregatesAndFillsBuckets(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := fixture.clock.Add(20 * time.Millisecond)
+	last := first.Add(10 * time.Millisecond)
 	*fixture.clock = fixture.clock.Add(60 * time.Millisecond)
 	if err := fixture.repository.Finalize(ctx, FinalizeInput{
 		RequestID: request.ID, AttemptID: attempt.ID, Status: StatusSucceeded, HTTPStatus: 200,
-		FirstTokenAt: &first, CompletedAt: *fixture.clock,
+		FirstTokenAt: &first, LastTokenAt: &last, CompletedAt: *fixture.clock,
 		Usage:          &Usage{InputTokens: 8, OutputTokens: 2, Source: UsageUpstream, Accuracy: UsageExact},
 		TimingAccuracy: TimingExact,
 	}); err != nil {
@@ -78,12 +80,82 @@ func TestQueryUsageAggregatesAndFillsBuckets(t *testing.T) {
 		t.Fatalf("dimensions=%+v/%+v/%+v", report.ByAPIKey, report.ByModel, report.ByBackend)
 	}
 
+	for _, metric := range []*int64{report.Summary.AverageOutputTPSM, report.ByBackend[0].AverageOutputTPSM} {
+		if metric == nil || *metric != 200000 {
+			t.Fatalf("expected 200 tokens/s over 10ms, got %v", metric)
+		}
+	}
+
+	for _, tt := range []struct {
+		key, model string
+		count      int64
+	}{{"key-1", "logical-1", 1}, {"other", "logical-1", 0}, {"key-1", "other", 0}} {
+		stats, err := fixture.repository.ModelStats(ctx, tt.key, tt.model)
+		if err != nil || stats.Requests != tt.count || stats.SpeedSamples != tt.count || (tt.count == 1 && (stats.AverageOutputTPSMilli == nil || *stats.AverageOutputTPSMilli != 200000)) || (tt.count == 0 && stats.AverageOutputTPSMilli != nil) {
+			t.Fatalf("key/model stats %+v err=%v", stats, err)
+		}
+	}
 	backendReport, err := fixture.repository.QueryUsage(ctx, UsageQuery{
 		From: from, To: from.Add(3 * time.Minute), Bucket: BucketMinute, BackendID: "backend-1",
 	})
 	if err != nil || backendReport.Summary.Requests != 1 || backendReport.Summary.Failed != 0 {
 		t.Fatalf("backend-filtered report=%+v err=%v", backendReport.Summary, err)
 	}
+	*fixture.clock = fixture.clock.Add(48 * time.Hour)
+	for _, bucket := range []UsageBucket{BucketMinute, BucketHour, BucketDay} {
+		for _, backend := range []string{"", "backend-1"} {
+			q := UsageQuery{From: from.Truncate(time.Hour), To: from.Add(time.Hour).Truncate(time.Hour), Bucket: bucket, BackendID: backend}
+			run, err := fixture.repository.QueryUsage(ctx, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := usageQueryArguments(q)
+			sum, e := queryLogicalUsageMetrics(ctx, fixture.database.DB(), logicalUsageWhere, args...)
+			if e != nil || !reflect.DeepEqual(sum, run.Summary) {
+				t.Fatalf("raw summary %v %v", sum, e)
+			}
+			series, e := queryUsageSeries(ctx, fixture.database.DB(), q, usageBucketMilliseconds(bucket), args)
+			if e != nil || !reflect.DeepEqual(series, run.Series) {
+				t.Fatalf("raw series %v", e)
+			}
+			keys, e := queryLogicalDimensions(ctx, fixture.database.DB(), "api_keys", "api_key_id", logicalUsageWhere, args)
+			if e != nil || !reflect.DeepEqual(keys, run.ByAPIKey) {
+				t.Fatalf("raw keys %v", e)
+			}
+			models, e := queryLogicalDimensions(ctx, fixture.database.DB(), "logical_models", "logical_model_id", logicalUsageWhere, args)
+			if e != nil || !reflect.DeepEqual(models, run.ByModel) {
+				t.Fatalf("raw models %v", e)
+			}
+			backends, e := queryBackendDimensions(ctx, fixture.database.DB(), q)
+			if e != nil || !reflect.DeepEqual(backends, run.ByBackend) {
+				t.Fatalf("raw attempts %v", e)
+			}
+		}
+	}
+	if n, err := fixture.repository.PruneTiming(ctx, 10); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+	if _, err := fixture.database.DB().Exec("UPDATE statistics_retention SET days=1"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := fixture.repository.PruneTiming(ctx, 10); n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	if n, err := fixture.repository.PruneTiming(ctx, 10); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+	after, err := fixture.repository.QueryUsage(ctx, UsageQuery{From: from, To: from.Add(3 * time.Minute), Bucket: BucketMinute})
+	if err != nil || !reflect.DeepEqual(after.Summary, report.Summary) {
+		t.Fatalf("archive summary %v %v", after.Summary, err)
+	}
+	_, err = fixture.repository.QueryUsage(ctx, UsageQuery{From: from.Add(time.Millisecond), To: from.Add(3 * time.Minute), Bucket: BucketMinute})
+	if !errors.Is(err, ErrArchivedGranularity) {
+		t.Fatal(err)
+	}
+	if _, err := fixture.database.DB().Exec("UPDATE logical_requests SET total_tokens=0 WHERE id=?", request.ID); err == nil {
+		t.Fatal("archive allowed finalized usage mutation")
+	}
+
 }
 
 func TestQueryUsageRejectsInvalidRangeAndUnknownFilters(t *testing.T) {

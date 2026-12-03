@@ -29,7 +29,14 @@ export interface LoginInput {
   password: string;
 }
 
-export type BackendProvider = 'auto' | 'llama_cpp' | 'vllm' | 'sglang' | 'generic_openai';
+export type BackendProvider =
+  | 'auto'
+  | 'llama_cpp'
+  | 'vllm'
+  | 'sglang'
+  | 'lmstudio'
+  | 'ollama'
+  | 'generic_openai';
 export type BackendCredentialType = 'none' | 'bearer';
 export type BackendHealthState = 'unknown' | 'healthy' | 'degraded' | 'unhealthy' | 'disabled';
 
@@ -124,6 +131,7 @@ export interface PhysicalModelMetadata {
       CapabilityEvidence
     >
   >;
+  reported_concurrency?: { value: number; source: string; confidence: 'high' };
   context_window_tokens?: {
     value: number;
     source: 'models_endpoint';
@@ -132,6 +140,8 @@ export interface PhysicalModelMetadata {
 }
 
 export interface LogicalModelTarget {
+  policy?: { tags?: string[]; capabilities?: Record<string, boolean> };
+  auto_concurrency?: boolean;
   physical_model_id: string;
   backend_id: string;
   backend_name: string;
@@ -144,7 +154,21 @@ export interface LogicalModelTarget {
   updated_at: number;
 }
 
+export interface RouteRule {
+  key_group?: string;
+  capabilities?: string[];
+  required_capabilities?: string[];
+  target_tags?: string[];
+  key_id?: string;
+  protocol?: string;
+  endpoint?: string;
+  min_tokens?: number;
+  max_tokens?: number;
+  target_ids: string[];
+}
+
 export interface LogicalModelResource {
+  rules?: RouteRule[];
   id: string;
   name: string;
   description: string;
@@ -156,6 +180,8 @@ export interface LogicalModelResource {
 }
 
 export interface LogicalModelTargetInput {
+  policy?: { tags?: string[]; capabilities?: Record<string, boolean> };
+  auto_concurrency?: boolean;
   physical_model_id: string;
   enabled: boolean;
   weight: number;
@@ -163,6 +189,7 @@ export interface LogicalModelTargetInput {
 }
 
 export interface LogicalModelInput {
+  rules?: RouteRule[];
   name: string;
   description: string;
   enabled: boolean;
@@ -208,6 +235,7 @@ export interface APIKeyLimits {
 }
 
 export interface APIKeyResource {
+  paused?: boolean;
   id: string;
   name: string;
   prefix: string;
@@ -388,6 +416,10 @@ export interface InvoiceLine {
 }
 
 export interface Invoice {
+  net_amount?: number;
+  voided?: boolean;
+  adjustment_count?: number;
+  adjustments?: InvoiceAdjustment[];
   id: string;
   api_key_id: string;
   api_key_name: string;
@@ -685,7 +717,16 @@ function parseBackend(body: unknown): BackendResource {
   ) {
     return invalidBackendResponse();
   }
-  const providers = new Set(['auto', 'llama_cpp', 'vllm', 'sglang', 'generic_openai', '']);
+  const providers = new Set([
+    'auto',
+    'llama_cpp',
+    'vllm',
+    'sglang',
+    'lmstudio',
+    'ollama',
+    'generic_openai',
+    '',
+  ]);
   const healthStates = new Set(['unknown', 'healthy', 'degraded', 'unhealthy', 'disabled']);
   const circuits = new Set(['closed', 'open', 'half_open']);
   const nullableNumber = (value: unknown) => value === null || typeof value === 'number';
@@ -775,6 +816,22 @@ function parsePhysicalModel(body: unknown): PhysicalModelResource {
         metadata.capabilities[name as keyof PhysicalModelMetadata['capabilities']] =
           evidence as unknown as CapabilityEvidence;
       }
+    }
+    const capacity = body.metadata.reported_concurrency;
+    if (
+      isRecord(capacity) &&
+      typeof capacity.value === 'number' &&
+      Number.isInteger(capacity.value) &&
+      capacity.value >= 1 &&
+      capacity.value <= 1024 &&
+      typeof capacity.source === 'string' &&
+      capacity.confidence === 'high'
+    ) {
+      metadata.reported_concurrency = {
+        value: capacity.value,
+        source: capacity.source,
+        confidence: 'high',
+      };
     }
     if (body.metadata.context_window_tokens !== undefined) {
       const contextWindow = body.metadata.context_window_tokens;
@@ -1395,6 +1452,41 @@ export async function listBackendModels(
   return result;
 }
 
+export async function explainRouting(
+  id: string,
+  key: string,
+  endpoint: string,
+  tokens: number,
+  capabilities: string[] = [],
+) {
+  const body = await request(`/api/admin/v1/logical-models/${encodeURIComponent(id)}/explain`, {
+    method: 'POST',
+    headers: mutationHeaders(),
+    body: JSON.stringify({
+      key_id: key,
+      protocol: endpoint === 'messages' ? 'claude' : 'openai',
+      endpoint,
+      estimated_tokens: tokens,
+      capabilities: ['chat_completions', ...capabilities],
+    }),
+  });
+  if (
+    !isRecord(body) ||
+    !Array.isArray(body.targets) ||
+    typeof body.reason !== 'string' ||
+    !Number.isSafeInteger(body.rule)
+  )
+    throw new Error('试算结果无效');
+  return {
+    reason: body.reason,
+    rule: Number(body.rule),
+    targets: body.targets.map((t: unknown) => {
+      if (!isRecord(t) || typeof t.id !== 'string' || !Number.isSafeInteger(t.max_concurrency))
+        throw new Error('试算目标无效');
+      return { id: t.id, limit: Number(t.max_concurrency) };
+    }),
+  };
+}
 export async function listLogicalModels(fetcher?: Fetcher): Promise<LogicalModelResource[]> {
   const body = await request(
     '/api/admin/v1/logical-models',
@@ -1576,6 +1668,19 @@ export async function patchAPIKey(
     { method: 'PATCH', headers: mutationHeaders(), body: JSON.stringify(input) },
     fetcher,
   );
+  return parseAPIKey(body);
+}
+
+export async function setKeyPaused(
+  id: string,
+  revision: number,
+  paused: boolean,
+): Promise<APIKeyResource> {
+  const body = await request(`/api/admin/v1/api-keys/${encodeURIComponent(id)}/pause`, {
+    method: 'POST',
+    headers: mutationHeaders(),
+    body: JSON.stringify({ revision, paused }),
+  });
   return parseAPIKey(body);
 }
 
@@ -1851,4 +1956,182 @@ export async function listNotificationDeliveries(
 export function adminErrorMessage(error: unknown): string {
   if (error instanceof AdminApiError) return error.message;
   return '发生未知错误，请重试。';
+}
+
+export function finishedSuccessRate(metrics: UsageMetrics): number | null {
+  const finished = metrics.succeeded + metrics.failed + metrics.canceled;
+  return finished ? (metrics.succeeded * 100) / finished : null;
+}
+
+export type AuditOutcome = 'success' | 'failure' | 'denied';
+export interface AuditEntry {
+  id: number;
+  event: string;
+  actor: string;
+  outcome: AuditOutcome;
+  resource_type: string;
+  resource_id: string;
+  created_at: number;
+}
+
+export async function listAudit(before: number, outcome: AuditOutcome | '', signal: AbortSignal) {
+  const params = new URLSearchParams();
+  if (before) params.set('before', String(before));
+  if (outcome) params.set('outcome', outcome);
+  const page = await request('/api/admin/v1/audit-logs' + (params.size ? '?' + params : ''), {
+    method: 'GET',
+    cache: 'no-store',
+    signal,
+  });
+  if (
+    !isRecord(page) ||
+    !Array.isArray(page.items) ||
+    page.items.length > 50 ||
+    (page.next_before !== undefined && !Number.isSafeInteger(page.next_before))
+  )
+    throw new Error('审计日志格式无效');
+  const items = page.items.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      !Number.isSafeInteger(item.id) ||
+      !Number.isSafeInteger(item.created_at) ||
+      !['success', 'failure', 'denied'].includes(String(item.outcome)) ||
+      [item.event, item.actor, item.resource_type, item.resource_id].some(
+        (value) => typeof value !== 'string',
+      )
+    )
+      throw new Error('审计记录格式无效');
+    return item as unknown as AuditEntry;
+  });
+  return { items, next: Number(page.next_before ?? 0) };
+}
+
+export interface SchedulerSettings {
+  revision: number;
+  max_queued: number;
+  max_queue_work: number;
+}
+export async function schedulerSettings(input?: SchedulerSettings): Promise<SchedulerSettings> {
+  const body = await request(
+    '/api/admin/v1/settings/scheduler',
+    input
+      ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
+      : { method: 'GET', cache: 'no-store' },
+  );
+  if (
+    !isRecord(body) ||
+    !Number.isSafeInteger(body.revision) ||
+    !Number.isSafeInteger(body.max_queued) ||
+    !Number.isSafeInteger(body.max_queue_work)
+  )
+    throw new Error('调度设置格式无效');
+  return body as unknown as SchedulerSettings;
+}
+
+export interface HealthRule {
+  revision: number;
+  enabled: boolean;
+  failures: number;
+  successes: number;
+  duration_seconds: number;
+  cooldown_seconds: number;
+}
+export async function healthRule(input?: HealthRule): Promise<HealthRule> {
+  const body = await request(
+    '/api/admin/v1/notification-settings/health',
+    input
+      ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
+      : { method: 'GET', cache: 'no-store' },
+  );
+  if (
+    !isRecord(body) ||
+    typeof body.enabled !== 'boolean' ||
+    !['revision', 'failures', 'successes', 'duration_seconds', 'cooldown_seconds'].every((k) =>
+      Number.isSafeInteger(body[k]),
+    )
+  )
+    throw new Error('阈值响应无效');
+  return body as unknown as HealthRule;
+}
+
+export type MoneyBudget = {
+  api_key_id: string;
+  currency: string;
+  limit_micros: number | null;
+  revision: number;
+  spent_micros: number;
+  held_micros: number;
+};
+export async function moneyBudget(
+  key: string,
+  currency: string,
+  input?: { revision: number; limit_micros: number | null },
+): Promise<MoneyBudget> {
+  const body = await request(
+    `/api/admin/v1/money-budgets/${encodeURIComponent(key)}/${encodeURIComponent(currency)}`,
+    input
+      ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
+      : { method: 'GET', cache: 'no-store' },
+  );
+  if (
+    !isRecord(body) ||
+    body.api_key_id !== key ||
+    body.currency !== currency ||
+    !Number.isSafeInteger(body.revision) ||
+    (body.limit_micros !== null && !Number.isSafeInteger(body.limit_micros)) ||
+    !Number.isSafeInteger(body.spent_micros) ||
+    !Number.isSafeInteger(body.held_micros)
+  )
+    throw new Error('预算响应无效');
+  return body as unknown as MoneyBudget;
+}
+
+export type InvoiceAdjustment = {
+  operation_id: string;
+  sequence: number;
+  kind: 'adjust' | 'void';
+  amount_micros: number;
+  reason: string;
+  created_at: number;
+};
+export async function invoiceDetail(id: string) {
+  return parseInvoice(
+    await request(`/api/admin/v1/invoices/${encodeURIComponent(id)}`, {
+      method: 'GET',
+      cache: 'no-store',
+    }),
+  );
+}
+export async function adjustInvoice(
+  id: string,
+  input: {
+    operation_id: string;
+    expected_count: number;
+    kind: 'adjust' | 'void';
+    amount_micros: number;
+    reason: string;
+  },
+) {
+  return parseInvoice(
+    await request(`/api/admin/v1/invoices/${encodeURIComponent(id)}/adjustments`, {
+      method: 'POST',
+      headers: mutationHeaders(),
+      body: JSON.stringify(input),
+    }),
+  );
+}
+
+export async function statisticsRetention(input?: {
+  revision: number;
+  days: number;
+}): Promise<{ revision: number; days: number }> {
+  const body = await request(
+    '/api/admin/v1/settings/statistics-retention',
+    input
+      ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
+      : { method: 'GET', cache: 'no-store' },
+  );
+  if (!isRecord(body) || !Number.isSafeInteger(body.days) || !Number.isSafeInteger(body.revision))
+    throw new Error('保留期响应无效');
+  return body as { revision: number; days: number };
 }

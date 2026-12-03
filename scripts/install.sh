@@ -111,8 +111,8 @@ validate_port() {
 validate_port "管理端口" "$admin_port"
 validate_port "OpenAI 端口" "$openai_port"
 validate_port "Claude 端口" "$claude_port"
-if [[ "$admin_port" == "$openai_port" || "$admin_port" == "$claude_port" || "$openai_port" == "$claude_port" ]]; then
-  echo "三个监听端口必须互不相同" >&2
+if (( 10#$admin_port == 10#$openai_port || 10#$admin_port == 10#$claude_port )); then
+  echo "管理端口必须独立于推理端口" >&2
   exit 2
 fi
 if [[ "$systemd_mode" != "yes" && "$systemd_mode" != "no" ]]; then

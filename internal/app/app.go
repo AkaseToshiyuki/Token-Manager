@@ -40,6 +40,7 @@ var ErrServingInstanceActive = errors.New("another TokenManager service owns thi
 
 // App owns the database and all enabled HTTP listeners.
 type App struct {
+	stopRetention     func()
 	config            config.Config
 	logger            *slog.Logger
 	store             *store.Store
@@ -147,11 +148,17 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		return nil, errors.Join(fmt.Errorf("initialize alert worker: %w", err), database.Close())
 	}
 	schedulerBroker := scheduler.NewBroker()
+	settings, err := catalogRepository.GetSchedulerSettings(ctx)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("read scheduler settings: %w", err), database.Close())
+	}
+	schedulerBroker.ApplyQueueLimits(settings.Revision, settings.MaxQueued, settings.MaxQueueWork)
 	quotaLimiter := quota.NewLimiter(meteringRepository)
 	chatService, err := inference.NewService(catalogRepository, schedulerBroker, inference.Options{
 		AdditionalAllowedCIDRs: allowedPrefixes,
 		Meter:                  meteringRepository,
 		Limiter:                quotaLimiter,
+		OnHealthError:          func(err error) { logger.Error("record inference health signal", "component", "health", "error", err) },
 		OnMeteringError: func(err error) {
 			logger.Error("persist inference metering", "component", "metering", "error", err)
 		},
@@ -265,6 +272,13 @@ func (a *App) buildListeners() error {
 		{"admin", a.config.Listeners.Admin, server.NewAdminHandler(readiness, webui.Handler(), adminAPI)},
 		{"openai", a.config.Listeners.OpenAI, server.NewOpenAIHandler(a.apiKeys, a.catalog, a.chat)},
 		{"anthropic", a.config.Listeners.Anthropic, server.NewAnthropicHandler(a.apiKeys, a.chat)},
+	}
+	if a.config.SharedInferenceAddress() {
+		mux := http.NewServeMux()
+		mux.Handle("/v1/messages", definitions[2].handler)
+		mux.Handle("/", definitions[1].handler)
+		definitions[1].handler = mux
+		definitions = definitions[:2]
 	}
 	for _, definition := range definitions {
 		if !definition.config.Enabled {
@@ -426,6 +440,11 @@ func (a *App) Start(ctx context.Context) error {
 		a.stopped = true
 		return fmt.Errorf("start Backend health monitor: %w", err)
 	}
+	if err := a.metering.RecoverInterrupted(ctx); err != nil {
+		a.healthMonitor.Stop()
+		a.stopped = true
+		return fmt.Errorf("recover interrupted inference requests: %w", err)
+	}
 	if err := a.discoveryMonitor.Start(monitorContext); err != nil {
 		a.healthMonitor.Stop()
 		a.stopped = true
@@ -453,6 +472,7 @@ func (a *App) Start(ctx context.Context) error {
 		}
 		started = append(started, listener)
 	}
+	a.startRetention()
 	a.started = true
 	a.ready.Store(true)
 
@@ -509,6 +529,9 @@ func (a *App) Shutdown(ctx context.Context) error {
 	a.discoveryMonitor.Stop()
 	a.healthMonitor.Stop()
 	a.alertWorker.Stop()
+	if a.stopRetention != nil {
+		a.stopRetention()
+	}
 	if started {
 		results := make(chan error, len(a.listeners))
 		for _, listener := range a.listeners {
@@ -543,6 +566,9 @@ func (a *App) Close() error {
 	a.discoveryMonitor.Stop()
 	a.healthMonitor.Stop()
 	a.alertWorker.Stop()
+	if a.stopRetention != nil {
+		a.stopRetention()
+	}
 	var closeErrors []error
 	for _, listener := range a.listeners {
 		closeErrors = append(closeErrors, listener.Close())
@@ -593,6 +619,9 @@ func (a *App) Addresses() map[string]string {
 	for _, listener := range a.listeners {
 		addresses[listener.Name()] = listener.Address()
 	}
+	if a.config.SharedInferenceAddress() {
+		addresses["anthropic"] = addresses["openai"]
+	}
 	return addresses
 }
 
@@ -612,4 +641,31 @@ func NewLogger(output io.Writer, configuredLevel string) (*slog.Logger, error) {
 		return nil, fmt.Errorf("unsupported log level %q", configuredLevel)
 	}
 	return slog.New(slog.NewJSONHandler(output, &slog.HandlerOptions{Level: level})), nil
+}
+
+func (a *App) startRetention() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	a.stopRetention = func() { cancel(); <-done }
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(0)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				n, err := a.metering.PruneTiming(ctx, 256)
+				if err != nil && ctx.Err() == nil {
+					a.logger.Error("statistics retention", "error", err)
+				}
+				delay := time.Minute
+				if n == 256 {
+					delay = time.Second
+				}
+				timer.Reset(delay)
+			}
+		}
+	}()
 }
