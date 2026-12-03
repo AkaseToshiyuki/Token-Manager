@@ -426,6 +426,11 @@ func (a *App) Start(ctx context.Context) error {
 		a.stopped = true
 		return fmt.Errorf("start Backend health monitor: %w", err)
 	}
+	if err := a.metering.RecoverInterrupted(ctx); err != nil {
+		a.healthMonitor.Stop()
+		a.stopped = true
+		return fmt.Errorf("recover interrupted inference requests: %w", err)
+	}
 	if err := a.discoveryMonitor.Start(monitorContext); err != nil {
 		a.healthMonitor.Stop()
 		a.stopped = true

@@ -18,9 +18,9 @@
 2. 取得当前世代租约并再次通过 Catalog 复核后创建 backend attempt，同时把 logical request 标记为 dispatched。
 3. 协议层观察首个客户端字节、最终 usage、完成或错误；代理结束时单事务完成 attempt、logical request 和可用的 usage record。
 4. 终态为 `succeeded`、`failed` 或 `canceled`，不可回到活动状态。重复提交完全相同的终态结果是幂等操作；不同结果冲突必须拒绝。
-5. 进程异常退出留下的 `queued`、`dispatched` 或 `streaming` 记录由启动恢复任务标记为 failed（规划），不得伪造 usage。
+5. 进程异常退出留下的 `queued`、`dispatched` 或 `streaming` 记录由启动恢复任务在监听前标记为 failed/process_interrupted，不得伪造 usage。
 
-停机先停止新请求并等待优雅退出；超过 shutdown_timeout 后关闭连接，取消在途请求，再给 handler 独立 3 秒收尾窗口（覆盖终态计量的 2 秒预算）。只有所有 handler 退出后才关闭 SQLite。若收尾超时，停机返回错误，数据库保留至剩余 handler 实际退出后再关闭；不能把超时返回说成已全部结算。SIGKILL/宿主强制结束及数据库写入失败不在此保证内，恢复/outbox 仍为规划。
+停机先停止新请求并等待优雅退出；超过 shutdown_timeout 后关闭连接，取消在途请求，再给 handler 独立 3 秒收尾窗口（覆盖终态计量的 2 秒预算）。只有所有 handler 退出后才关闭 SQLite。若收尾超时，停机返回错误，数据库保留至剩余 handler 实际退出后再关闭；不能把超时返回说成已全部结算。SIGKILL/宿主强制结束及数据库写入失败不在此保证内，启动时将遗留请求标记为中断；终态 outbox 仍为规划。
 
 ## 3. Token 与精确度
 
@@ -63,9 +63,9 @@ output_tps_milli = round_half_up(output_tokens * 1_000_000_000 / generation_dura
 
 ## 6. 当前与规划
 
-当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态、不可删除约束，OpenAI/Claude JSON/SSE 代理的 request、attempt、终态、可信 usage 和时间精确度接线，以及 Owner 管理统计查询、实时调度压力快照与 Web 仪表盘。计量创建失败时请求在进入上游前失败关闭；终态持久化失败会生成脱敏服务日志，恢复/outbox 仍为规划。
+当前切片实现 SQLite schema、事务仓库、严格输入校验、幂等终态、不可删除约束，OpenAI/Claude JSON/SSE 代理的 request、attempt、终态、可信 usage 和时间精确度接线，以及 Owner 管理统计查询、实时调度压力快照与 Web 仪表盘。计量创建失败时请求在进入上游前失败关闭；终态持久化失败会生成脱敏服务日志，启动时将遗留请求标记为中断；终态 outbox 仍为规划。
 
-以下仍为规划：崩溃恢复、终态 outbox、1m/1h/1d 预计算 rollup、用量 CSV 与 adjustment。单进程 per-Key 并发/RPM/TPM/日月 Token 限额已实现；价格管理/Key 时段绑定 Web 和适用价格 usage 的 append-only ledger 已实现，ledger 可生成幂等 finalized 内部账单并通过 Web 导出账单 CSV，规则见定价与账单契约。
+以下仍为规划：终态 outbox、1m/1h/1d 预计算 rollup、用量 CSV 与 adjustment。单进程 per-Key 并发/RPM/TPM/日月 Token 限额已实现；价格管理/Key 时段绑定 Web 和适用价格 usage 的 append-only ledger 已实现，ledger 可生成幂等 finalized 内部账单并通过 Web 导出账单 CSV，规则见定价与账单契约。
 
 ## 7. 管理统计查询
 
@@ -95,3 +95,5 @@ GET /api/admin/v1/usage?from=<unix-ms>&to=<unix-ms>&bucket=minute|hour|day
 首个实现直接从不可变原始记录聚合，适合单实例 V1。Web 提供 1 小时、24 小时、7 天和 30 天窗口，Token 柱状图、计量覆盖率、成功率、queue/TTFT/TPS，以及 Key/LogicalModel/Backend 维度表；预计算 rollup、CSV 和保留策略仍为规划。
 
 精确流式用量取同一有效上游帧中同时出现的输入和输出计数。后续完整帧可更新该观测；单字段帧仅可用于协议进度显示。
+
+启动恢复逐请求事务收尾，可重入。未派发预算释放，有 attempt 而无可信 usage 时保留准入预算；原始 Token 与应收均保持未知，不补造用量。

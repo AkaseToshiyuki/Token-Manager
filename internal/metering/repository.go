@@ -379,7 +379,7 @@ func (repository *Repository) normalizeFinal(
 		completed = repository.now().UTC()
 	}
 	completedMS := completed.UnixMilli()
-	if completedMS < request.acceptedAt || completed.Sub(time.UnixMilli(request.acceptedAt)) > maximumLifecycleAge ||
+	if completedMS < request.acceptedAt || (input.ErrorCode != "process_interrupted" && completed.Sub(time.UnixMilli(request.acceptedAt)) > maximumLifecycleAge) ||
 		attempt != nil && completedMS < attempt.startedAt {
 		return normalizedFinal{}, ErrInvalidInput
 	}
