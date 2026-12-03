@@ -249,6 +249,25 @@ function ModelEditor({
           <div className="target-picker__heading">
             <div>
               <h3>选择物理模型</h3>
+              {Object.values(targets).some((t) => t.selected && t.maxConcurrency !== '') && (
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={saving}
+                  onClick={() =>
+                    setTargets((current) =>
+                      Object.fromEntries(
+                        Object.entries(current).map(([id, t]) => [
+                          id,
+                          t.selected ? { ...t, maxConcurrency: '' } : t,
+                        ]),
+                      ),
+                    )
+                  }
+                >
+                  全部使用自动并发
+                </button>
+              )}
             </div>
             <input
               aria-label="搜索物理模型"
