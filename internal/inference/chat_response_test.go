@@ -1,9 +1,12 @@
 package inference
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -118,7 +121,7 @@ func TestResponseChoicesWireCompatibility(t *testing.T) {
 			for _, tc := range []struct{ requireChoices, exposeUsage bool }{
 				{true, true}, {false, true}, {false, false},
 			} {
-				data, in, out, seen, skip, err := rewriteResponseDocument(raw, "logical", tc.requireChoices, tc.exposeUsage, nil)
+				data, in, out, seen, skip, err := rewriteResponseDocument(raw, []byte(`"logical"`), tc.requireChoices, tc.exposeUsage, nil)
 				if tt.invalid || (tc.requireChoices && tt.choices == "") {
 					if !errors.Is(err, errInvalidUpstreamResponse) || len(data) != 0 {
 						t.Fatalf("mode=%+v: expected rejection, got %q, %v", tc, data, err)
@@ -136,4 +139,54 @@ func TestResponseChoicesWireCompatibility(t *testing.T) {
 			}
 		})
 	}
+}
+
+func FuzzChatDeltaRewrite(f *testing.F) {
+	for _, frame := range []string{
+		`{"model":"old","choices":[{"delta":{"content":"text"}}]}`,
+		`{"a":[[],{}],"choices":[{"delta":{"refusal":"declined"}}],"model":"p\"h"}`,
+		`{"choices":[{"delta":{"function_call":{"arguments":"{"}}}],"model":"old"}`,
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"name":"read"}}]}}],"model":"old"}`,
+		`{"choices":[{"delta":{"role":"assistant"}}],"model":"old","usage":null}`,
+		`{"model":"one","\u006dodel":"two","choices":[]}`,
+		`{"model":"old","choices":[],"error":{}}`,
+		"{\n\"model\":\"old\",\"choices\":[]}",
+	} {
+		f.Add(frame, true)
+		f.Add(frame, false)
+	}
+	f.Fuzz(func(t *testing.T, frame string, expose bool) {
+		if len(frame) > 8192 {
+			t.Skip()
+		}
+		model := json.RawMessage(`"logical/model"`)
+		var content bool
+		got, i, o, seen, skip, err := rewriteResponseDocument([]byte(frame), model, false, expose, &content)
+		ref, ri, ro, rs, rskip, re := rewriteResponseDocument([]byte(frame), model, false, expose, nil)
+		if !errors.Is(err, re) || i != ri || o != ro || seen != rs || skip != rskip {
+			t.Fatal("different observations")
+		}
+		if err != nil {
+			return
+		}
+		decode := func(buf []byte) any {
+			d := json.NewDecoder(bytes.NewReader(buf))
+			d.UseNumber()
+			var v any
+			if err := d.Decode(&v); err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		if !reflect.DeepEqual(decode(got), decode(ref)) || bytes.ContainsAny(got, "\r\n") {
+			t.Fatal("different wire result")
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(frame), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if content != contentInChoices(doc["choices"]) {
+			t.Fatal("different content observation")
+		}
+	})
 }

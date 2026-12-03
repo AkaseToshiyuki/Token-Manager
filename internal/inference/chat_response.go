@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
@@ -88,7 +89,8 @@ func forwardChatJSON(
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
 	defer clear(raw)
-	document, inputTokens, outputTokens, usageObserved, _, err := rewriteResponseDocument(raw, logicalModel, true, true, nil)
+	encodedModel, _ := json.Marshal(logicalModel)
+	document, inputTokens, outputTokens, usageObserved, _, err := rewriteResponseDocument(raw, encodedModel, true, true, nil)
 	if err != nil {
 		return responseObservation{}, err
 	}
@@ -118,6 +120,7 @@ func forwardChatSSE(
 ) (responseObservation, error) {
 	observation := responseObservation{}
 	done := false
+	encodedModel, _ := json.Marshal(logicalModel)
 	err := readDataEvents(body, func(data []byte) error {
 		if bytes.Equal(data, []byte("[DONE]")) {
 			if done {
@@ -131,7 +134,7 @@ func forwardChatSSE(
 		}
 		var hasContent bool
 		rewritten, inputTokens, outputTokens, usageObserved, skip, err := rewriteResponseDocument(
-			data, logicalModel, false, exposeUsage, &hasContent,
+			data, encodedModel, false, exposeUsage, &hasContent,
 		)
 		if err != nil {
 			return err
@@ -189,13 +192,29 @@ func writeSSEData(
 
 func rewriteResponseDocument(
 	raw []byte,
-	logicalModel string,
+	encodedModel json.RawMessage,
 	requireChoices bool,
 	exposeUsage bool,
 	hasContent *bool,
 ) ([]byte, int64, int64, bool, bool, error) {
-	if err := uniqueWireJSON(raw); err != nil {
+	var offsets deltaOffsets
+	var inspect *deltaOffsets
+	if hasContent != nil {
+		inspect = &offsets
+	}
+	if err := inspectWireJSON(raw, inspect); err != nil {
 		return nil, 0, 0, false, false, errInvalidUpstreamResponse
+	}
+	// Preserve the wire representation when only the model string changes.
+	// Multiline data must be compacted before writing a single SSE data line.
+	if inspect != nil && !offsets.fallback && offsets.modelEnd > 0 && offsets.choicesEnd > 0 &&
+		bytes.IndexAny(raw, "\r\n<>&") < 0 && utf8.Valid(raw) {
+		*hasContent = contentInChoices(raw[offsets.choicesStart:offsets.choicesEnd])
+		rewritten := make([]byte, 0, len(raw)-(offsets.modelEnd-offsets.modelStart)+len(encodedModel))
+		rewritten = append(rewritten, raw[:offsets.modelStart]...)
+		rewritten = append(rewritten, encodedModel...)
+		rewritten = append(rewritten, raw[offsets.modelEnd:]...)
+		return rewritten, 0, 0, false, false, nil
 	}
 	var document map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &document); err != nil || len(document) == 0 {
@@ -225,8 +244,7 @@ func rewriteResponseDocument(
 	if hasContent != nil && !choicesEmpty {
 		*hasContent = contentInChoices(choices)
 	}
-	model, _ := json.Marshal(logicalModel)
-	document["model"] = model
+	document["model"] = encodedModel
 	usage, usageExists := document["usage"]
 	inputTokens, outputTokens, observed, err := responseUsageTokens(usage)
 	if err != nil {
@@ -248,6 +266,8 @@ func contentInChoices(raw json.RawMessage) bool {
 	var choices []struct {
 		Delta struct {
 			Content          string
+			Refusal          string
+			FunctionCall     struct{ Name, Arguments string } `json:"function_call"`
 			Reasoning        string
 			ReasoningContent string `json:"reasoning_content"`
 			ToolCalls        []struct {
@@ -260,7 +280,7 @@ func contentInChoices(raw json.RawMessage) bool {
 	}
 	for _, c := range choices {
 		d := c.Delta
-		if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" {
+		if d.Content != "" || d.Refusal != "" || d.FunctionCall.Name != "" || d.FunctionCall.Arguments != "" || d.Reasoning != "" || d.ReasoningContent != "" {
 			return true
 		}
 		for _, call := range d.ToolCalls {
