@@ -149,3 +149,11 @@ func TestClaudePartialUsageDoesNotReplaceOrCreateExactPair(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeRejectsUsageOnUnidentifiedFirstFrame(t *testing.T) {
+	body := wire(`{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2}}`, "[DONE]")
+	obs, err := forwardClaudeSSE(httptest.NewRecorder(), strings.NewReader(body), "chat", time.Now)
+	if !errors.Is(err, errInvalidUpstreamResponse) || obs.Started || obs.UsageObserved {
+		t.Fatalf("unexpected initial observation %+v, err %v", obs, err)
+	}
+}

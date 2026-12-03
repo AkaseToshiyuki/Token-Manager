@@ -181,7 +181,7 @@ func (state *claudeStreamState) consume(raw []byte) error {
 	if err := json.Unmarshal(raw, &chunk); err != nil || len(chunk.Error) != 0 || len(chunk.Choices) > 1 {
 		return errInvalidUpstreamResponse
 	}
-	if chunk.ID != "" && state.opened && chunk.ID != state.id {
+	if (!state.opened && chunk.ID == "") || (state.opened && chunk.ID != "" && chunk.ID != state.id) {
 		return errInvalidUpstreamResponse
 	}
 	input, output, err := claudeUsage(chunk.Usage, false)
@@ -204,9 +204,6 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		}
 	}
 	if !state.opened {
-		if chunk.ID == "" {
-			return errInvalidUpstreamResponse
-		}
 		state.id = chunk.ID
 		if err := state.write("message_start", map[string]any{
 			"type": "message_start",
