@@ -78,6 +78,10 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	if options.Alerts != nil {
 		handler.registerIncidentRoutes(mux)
 	}
+	if options.RuntimePressure != nil && options.Catalog != nil {
+		mux.HandleFunc("GET /api/admin/v1/settings/scheduler", handler.schedulerSettings)
+		mux.HandleFunc("PUT /api/admin/v1/settings/scheduler", handler.schedulerSettings)
+	}
 	if options.RuntimePressure != nil {
 		handler.registerPressureRoutes(mux)
 	}

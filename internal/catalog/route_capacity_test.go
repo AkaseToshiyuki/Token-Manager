@@ -46,3 +46,25 @@ func TestAutoRouteRefreshManualOverrideAndExpiredCapacity(t *testing.T) {
 	publish("vllm_kv_cache_max_concurrency", 0)
 	check(false, 3)
 }
+
+func TestSchedulerSettingsCASAndDurableRead(t *testing.T) {
+	repo, _, _, _ := newTestRepository(t)
+	ctx := context.Background()
+	s, err := repo.GetSchedulerSettings(ctx)
+	if err != nil || s.MaxQueued != 4096 || s.MaxQueueWork != 1048576 {
+		t.Fatal(s, err)
+	}
+	s.MaxQueued = 20
+	s.MaxQueueWork = 200
+	next, err := repo.SaveSchedulerSettings(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.SaveSchedulerSettings(ctx, s); err != ErrRevisionConflict {
+		t.Fatal("stale configuration", err)
+	}
+	got, err := repo.GetSchedulerSettings(ctx)
+	if err != nil || got != next {
+		t.Fatal(got, err)
+	}
+}

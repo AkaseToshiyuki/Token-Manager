@@ -69,6 +69,7 @@ type Broker struct {
 	physicalInflight map[string]int
 	cursor           uint64
 	waiters          []*waiter
+	settingsRevision int64
 	maxQueued        int
 	queuedWork       float64
 	maxQueueWork     float64
@@ -82,6 +83,18 @@ func NewBroker() *Broker {
 		physicalInflight: make(map[string]int), now: time.Now, rounds: make(map[queueClass]uint64), states: make(map[generationKey]*targetState), maxQueued: defaultMaximumQueued,
 		maxQueueWork: defaultMaximumQueueWork,
 	}
+}
+
+// ApplyQueueLimits ignores reordered notifications from concurrent saves.
+func (broker *Broker) ApplyQueueLimits(revision int64, maxQueued, maxWork int) {
+	broker.mu.Lock()
+	defer broker.mu.Unlock()
+	if revision <= broker.settingsRevision || maxQueued < 1 || maxQueued > defaultMaximumQueued || maxWork < 1 || maxWork > int(defaultMaximumQueueWork) {
+		return
+	}
+	broker.settingsRevision = revision
+	broker.maxQueued = maxQueued
+	broker.maxQueueWork = float64(maxWork)
 }
 
 type queueClass struct {
@@ -171,7 +184,7 @@ func (broker *Broker) Acquire(
 }
 
 func (broker *Broker) AcquireForKey(ctx context.Context, candidates []Candidate, estimatedWork float64, priority int, key string) (*Lease, error) {
-	if broker == nil || broker.states == nil || broker.maxQueued < 1 || !finitePositive(broker.maxQueueWork) || ctx == nil ||
+	if broker == nil || broker.states == nil || ctx == nil ||
 		!finitePositive(estimatedWork) || priority < 0 || priority > maximumPriority {
 		return nil, ErrInvalidInput
 	}

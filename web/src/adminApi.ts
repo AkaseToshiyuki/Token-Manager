@@ -1949,3 +1949,25 @@ export async function listAudit(before: number, outcome: AuditOutcome | '', sign
   });
   return { items, next: Number(page.next_before ?? 0) };
 }
+
+export interface SchedulerSettings {
+  revision: number;
+  max_queued: number;
+  max_queue_work: number;
+}
+export async function schedulerSettings(input?: SchedulerSettings): Promise<SchedulerSettings> {
+  const body = await request(
+    '/api/admin/v1/settings/scheduler',
+    input
+      ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
+      : { method: 'GET', cache: 'no-store' },
+  );
+  if (
+    !isRecord(body) ||
+    !Number.isSafeInteger(body.revision) ||
+    !Number.isSafeInteger(body.max_queued) ||
+    !Number.isSafeInteger(body.max_queue_work)
+  )
+    throw new Error('调度设置格式无效');
+  return body as unknown as SchedulerSettings;
+}

@@ -568,3 +568,21 @@ func TestAutoCapacitySharedByAliasesAndRevisions(t *testing.T) {
 		t.Fatal("released target retained in flight")
 	}
 }
+
+func TestRuntimeQueueLimitChangesIgnoreReorderedNotifications(t *testing.T) {
+	b := NewBroker()
+	b.ApplyQueueLimits(3, 30, 70)
+	b.ApplyQueueLimits(2, 20, 60)
+	if b.maxQueued != 30 || b.maxQueueWork != 70 {
+		t.Fatal("stale write replaced queue limits")
+	}
+	c := candidate("one", 1, 1)
+	l, err := b.TryAcquire([]Candidate{c}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	if _, err := b.Acquire(context.Background(), []Candidate{c}, 71, 5); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("work budget not applied: %v", err)
+	}
+}

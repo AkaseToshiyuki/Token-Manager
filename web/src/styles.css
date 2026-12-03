@@ -4726,3 +4726,23 @@ select:focus-visible {
     color: var(--muted);
   }
 }
+
+.settings-ports,
+.settings-form {
+  display: grid;
+  gap: 1rem;
+}
+.settings-ports {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+.settings-ports dt {
+  color: var(--muted);
+}
+.settings-ports dd {
+  margin: 0.3rem 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.settings-form {
+  max-width: 32rem;
+}

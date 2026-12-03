@@ -147,6 +147,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		return nil, errors.Join(fmt.Errorf("initialize alert worker: %w", err), database.Close())
 	}
 	schedulerBroker := scheduler.NewBroker()
+	settings, err := catalogRepository.GetSchedulerSettings(ctx)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("read scheduler settings: %w", err), database.Close())
+	}
+	schedulerBroker.ApplyQueueLimits(settings.Revision, settings.MaxQueued, settings.MaxQueueWork)
 	quotaLimiter := quota.NewLimiter(meteringRepository)
 	chatService, err := inference.NewService(catalogRepository, schedulerBroker, inference.Options{
 		AdditionalAllowedCIDRs: allowedPrefixes,

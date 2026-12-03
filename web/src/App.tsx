@@ -1,7 +1,7 @@
+import SettingsPage from './SettingsPage';
 import AuditPage from './AuditPage';
 import {
   AlertTriangle,
-  ArrowRight,
   BarChart3,
   Bell,
   Check,
@@ -249,7 +249,6 @@ function Sidebar({
           >
             <Settings size={18} strokeWidth={1.8} />
             <span>系统设置</span>
-            <span className="nav-link__phase">规划</span>
           </a>
         </div>
       </aside>
@@ -656,37 +655,16 @@ function StartupPage({ error, onRetry }: { error?: string; onRetry: () => void }
   );
 }
 
-function PlannedPage({ page }: { page: DashboardPage }) {
-  const meta = pageMeta[page];
-  const Icon = meta.icon;
-
-  return (
-    <div className="page page--planned">
-      <section className="planned-hero">
-        <span className="planned-hero__icon">
-          <Icon size={28} strokeWidth={1.6} />
-        </span>
-        <h2>{meta.title}</h2>
-        <p>规划中</p>
-      </section>
-      <a className="back-link" href={pageHref('overview')}>
-        返回运行总览
-        <ArrowRight size={16} />
-      </a>
-    </div>
-  );
-}
-
 function PageContent({ page }: { page: 'overview' | DashboardPage }) {
   if (page === 'overview') return <OverviewPage />;
   if (page === 'backends') return <BackendsPage />;
   if (page === 'models') return <ModelsPage />;
+  if (page === 'settings') return <SettingsPage />;
   if (page === 'audit') return <AuditPage />;
   if (page === 'keys') return <APIKeysPage />;
   if (page === 'usage') return <UsagePage />;
   if (page === 'billing') return <BillingPage />;
-  if (page === 'alerts') return <AlertsPage />;
-  return <PlannedPage page={page} />;
+  return <AlertsPage />;
 }
 
 export default function App() {
