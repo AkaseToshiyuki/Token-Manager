@@ -307,12 +307,14 @@ func (s *responseRelay) consume(raw []byte) error {
 	return nil
 }
 func (s *responseRelay) close() error {
-	if (s.finish == "tool_calls") != (len(s.calls) > 0) || s.required == "required" && len(s.calls) == 0 {
+	if s.finish != "length" && ((s.finish == "tool_calls") != (len(s.calls) > 0) || s.required == "required" && len(s.calls) == 0) {
 		return errInvalidUpstreamResponse
 	}
-	for _, t := range s.calls {
-		if _, ok := toolInput(t.arguments.String()); !ok {
-			return errInvalidUpstreamResponse
+	if s.finish != "length" {
+		for _, t := range s.calls {
+			if _, ok := toolInput(t.arguments.String()); !ok {
+				return errInvalidUpstreamResponse
+			}
 		}
 	}
 	status := "completed"
@@ -342,9 +344,11 @@ func (s *responseRelay) close() error {
 	}
 	for i, t := range s.calls {
 		args := t.arguments.String()
-		item := s.toolItem(i, "completed", args)
-		if e := s.event("response.function_call_arguments.done", responseMap{"output_index": len(output), "item_id": item["id"], "arguments": args}); e != nil {
-			return e
+		item := s.toolItem(i, status, args)
+		if status == "completed" {
+			if e := s.event("response.function_call_arguments.done", responseMap{"output_index": len(output), "item_id": item["id"], "arguments": args}); e != nil {
+				return e
+			}
 		}
 		if e := s.event("response.output_item.done", responseMap{"output_index": len(output), "item": item}); e != nil {
 			return e
