@@ -14,8 +14,7 @@ func TestResponsesMigrationPreservesAttemptsUsageAndReservations(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	old := testMigrationMap(t)
-	delete(old, "0018_responses_endpoint.sql")
+	old := testMigrationsThrough(t, 17)
 	if _, err = db.Exec("PRAGMA foreign_keys=ON"); err != nil {
 		t.Fatal(err)
 	}

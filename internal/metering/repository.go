@@ -133,7 +133,23 @@ func (repository *Repository) BeginAttempt(ctx context.Context, input BeginAttem
 		}
 		return Attempt{}, fmt.Errorf("read logical request: %w", err)
 	}
-	if status != "queued" {
+	if prev := input.Previous; prev != nil {
+		if count != 1 || status != "dispatched" || !validID(prev.ID) || prev.CompletedAt.IsZero() ||
+			prev.CompletedAt.After(started) || (prev.ErrorCode != "upstream_error" && prev.ErrorCode != "upstream_overloaded") {
+			return Attempt{}, ErrInvalidTransition
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE backend_attempts SET status='failed',completed_at=?,upstream_status=?,error_code=? WHERE request_id=? AND id=? AND attempt_index=1 AND status='started' AND backend_id<>? AND first_token_at IS NULL`, prev.CompletedAt.UnixMilli(), prev.UpstreamStatus, prev.ErrorCode, input.RequestID, prev.ID, input.BackendID)
+		if err != nil {
+			return Attempt{}, err
+		}
+		changed, err := res.RowsAffected()
+		if err != nil {
+			return Attempt{}, err
+		}
+		if changed != 1 {
+			return Attempt{}, ErrInvalidTransition
+		}
+	} else if status != "queued" || count != 0 {
 		return Attempt{}, ErrInvalidTransition
 	}
 	var physicalBackend string
@@ -159,8 +175,8 @@ INSERT INTO backend_attempts(
 	}
 	result, err := tx.ExecContext(ctx, `
 UPDATE logical_requests
-SET status = 'dispatched', dispatched_at = ?, attempt_count = ?
-WHERE id = ? AND status = 'queued'`, started.UnixMilli(), index, input.RequestID)
+SET status = 'dispatched', dispatched_at = COALESCE(dispatched_at,?), attempt_count = ?
+WHERE id = ? AND status = ?`, started.UnixMilli(), index, input.RequestID, status)
 	if err != nil {
 		return Attempt{}, fmt.Errorf("dispatch logical request: %w", err)
 	}

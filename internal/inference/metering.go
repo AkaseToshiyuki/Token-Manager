@@ -30,6 +30,7 @@ type meterResult struct {
 type meterSession struct {
 	service        *Service
 	requestID      string
+	previous       *metering.RetryAttempt
 	attemptID      string
 	stream         bool
 	result         meterResult
@@ -66,7 +67,7 @@ func (session *meterSession) beginAttempt(ctx context.Context, target catalog.Di
 		return nil
 	}
 	attempt, err := session.service.meter.BeginAttempt(ctx, metering.BeginAttemptInput{
-		RequestID: session.requestID, BackendID: target.BackendID,
+		Previous: session.previous, RequestID: session.requestID, BackendID: target.BackendID,
 		BackendRevision: target.BackendRevision, PhysicalModelID: target.PhysicalModelID,
 	})
 	if err != nil {
@@ -74,6 +75,8 @@ func (session *meterSession) beginAttempt(ctx context.Context, target catalog.Di
 		return err
 	}
 	session.attemptID = attempt.ID
+	session.previous = nil
+	session.upstreamStatus = nil
 	return nil
 }
 

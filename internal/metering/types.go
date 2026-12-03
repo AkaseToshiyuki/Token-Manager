@@ -67,7 +67,15 @@ type Request struct {
 	QueuedAt time.Time
 }
 
+type RetryAttempt struct {
+	ID             string
+	ErrorCode      string
+	UpstreamStatus *int
+	CompletedAt    time.Time
+}
+
 type BeginAttemptInput struct {
+	Previous        *RetryAttempt
 	RequestID       string
 	BackendID       string
 	BackendRevision int64

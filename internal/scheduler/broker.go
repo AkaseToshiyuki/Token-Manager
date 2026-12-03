@@ -154,7 +154,7 @@ func (broker *Broker) TryAcquire(candidates []Candidate, estimatedWork float64) 
 
 	broker.mu.Lock()
 	defer broker.mu.Unlock()
-	return broker.tryAcquireLocked(candidates, keys, estimatedWork)
+	return broker.tryAcquireLocked(candidates, keys, estimatedWork, "")
 }
 
 // Acquire joins the bounded process-local queue and waits for a capacity
@@ -183,7 +183,7 @@ func (broker *Broker) AcquireForKey(ctx context.Context, candidates []Candidate,
 	broker.mu.Lock()
 	hadWaiters := len(broker.waiters) > 0
 	if !hadWaiters {
-		lease, err := broker.tryAcquireLocked(candidates, keys, estimatedWork)
+		lease, err := broker.tryAcquireLocked(candidates, keys, estimatedWork, "")
 		if !errors.Is(err, ErrNoCapacity) {
 			broker.mu.Unlock()
 			if canceled := ctx.Err(); canceled != nil {
@@ -254,12 +254,13 @@ func (broker *Broker) tryAcquireLocked(
 	candidates []Candidate,
 	keys []generationKey,
 	estimatedWork float64,
+	excludedBackend string,
 ) (*Lease, error) {
 	active := make(map[generationKey]struct{}, len(keys))
 	predict := true
 	for i, key := range keys {
 		state := broker.states[key]
-		if state == nil || (state.inflight < candidates[i].MaxConcurrency && state.ewmaOutputTPS <= 0) {
+		if candidates[i].BackendID != excludedBackend && (state == nil || (state.inflight < candidates[i].MaxConcurrency && state.ewmaOutputTPS <= 0)) {
 			predict = false
 		}
 		active[key] = struct{}{}
@@ -285,7 +286,7 @@ func (broker *Broker) tryAcquireLocked(
 			state = &targetState{candidate: candidate}
 			broker.states[keys[index]] = state
 		}
-		if state.inflight >= candidate.MaxConcurrency {
+		if candidate.BackendID == excludedBackend || state.inflight >= candidate.MaxConcurrency {
 			continue
 		}
 		score := predictionScore(state, estimatedWork, predict)
@@ -331,7 +332,7 @@ func (broker *Broker) dispatchWaitersLocked() {
 	}
 	for index := 0; index < len(broker.waiters); {
 		waiting := broker.waiters[index]
-		lease, err := broker.tryAcquireLocked(waiting.candidates, waiting.keys, waiting.work)
+		lease, err := broker.tryAcquireLocked(waiting.candidates, waiting.keys, waiting.work, "")
 		if errors.Is(err, ErrNoCapacity) {
 			index++
 			continue
@@ -570,4 +571,21 @@ func durationSeconds(value float64) time.Duration {
 		return time.Duration(math.MaxInt64)
 	}
 	return time.Duration(value * float64(time.Second))
+}
+
+// TryAlternate checks immediately available capacity without overtaking queued requests.
+func (broker *Broker) TryAlternate(candidates []Candidate, work float64, failedBackend string) (*Lease, error) {
+	if broker == nil || !finitePositive(work) || failedBackend == "" {
+		return nil, ErrInvalidInput
+	}
+	keys, err := validateCandidates(candidates)
+	if err != nil {
+		return nil, err
+	}
+	broker.mu.Lock()
+	defer broker.mu.Unlock()
+	if len(broker.waiters) != 0 {
+		return nil, ErrNoCapacity
+	}
+	return broker.tryAcquireLocked(candidates, keys, work, failedBackend)
 }

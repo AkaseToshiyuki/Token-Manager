@@ -299,3 +299,14 @@ func nextMigrationVersion(t *testing.T, files fstest.MapFS) int64 {
 	}
 	return maximum + 1
 }
+
+func testMigrationsThrough(t *testing.T, version int) fstest.MapFS {
+	t.Helper()
+	files := testMigrationMap(t)
+	for name := range files {
+		if name[:4] > fmt.Sprintf("%04d", version) {
+			delete(files, name)
+		}
+	}
+	return files
+}

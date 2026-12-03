@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -117,5 +118,64 @@ func TestInvoiceWaitsForSettlement(t *testing.T) {
 	repeated, err := f.repository.GenerateInvoice(f.ctx, period)
 	if err != nil || repeated.ID != invoice.ID || invoice.TotalAmount != 9 || invoice.RequestCount != 1 {
 		t.Fatalf("invoice=%+v repeated=%+v err=%v", invoice, repeated, err)
+	}
+}
+
+type pairedCatalog struct {
+	localCatalog
+	alternate string
+}
+
+func (c pairedCatalog) GetDispatchModel(ctx context.Context, name string, grants []string) (catalog.DispatchModel, error) {
+	m, err := c.localCatalog.GetDispatchModel(ctx, name, grants)
+	b := m.Targets[0]
+	b.BackendID = "b2"
+	b.PhysicalModelID = "p2"
+	b.BaseURL = c.alternate
+	m.Targets = append(m.Targets, b)
+	return m, err
+}
+func TestFailoverSettlesOneLogicalRequest(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		t.Run(fmt.Sprintf("response_started_%t", started), func(t *testing.T) {
+			f := newBillingFixture(t)
+			assignStreamPrice(t, f)
+			_, err := f.database.DB().Exec(`INSERT INTO backends(id,name,base_url,configured_provider,enabled,revision,created_at,updated_at) VALUES('b2','Second','http://localhost:8001','auto',0,1,1,1);
+ INSERT INTO physical_models(id,backend_id,upstream_model_id,availability,first_seen_at,last_seen_at) VALUES('p2','b2','unit','available',1,1)`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !started {
+					w.WriteHeader(503)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n")
+			}))
+			defer first.Close()
+			second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"y\"}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n")
+			}))
+			defer second.Close()
+			m, err := metering.NewRepository(f.database.DB())
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc, err := inference.NewService(pairedCatalog{localCatalog{first.URL}, second.URL}, scheduler.NewBroker(), inference.Options{Meter: m})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"logical/chat","messages":[{"role":"user","content":"x"}],"stream":true}`))
+			request.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			svc.ServeChat(w, request, apikey.Principal{APIKeyID: "key-1", Revision: 1, ModelGrants: []string{"logical-1"}})
+			var count, attempts, failed, amount int
+			err = f.database.DB().QueryRow(`SELECT (SELECT count(*) FROM logical_requests),(SELECT count(*) FROM backend_attempts),(SELECT count(*) FROM backend_attempts WHERE status='failed'),COALESCE((SELECT sum(total_amount) FROM billing_ledger),0)`).Scan(&count, &attempts, &failed, &amount)
+			if err != nil || count != 1 || failed != 1 || (!started && (attempts != 2 || amount != 9 || !strings.Contains(w.Body.String(), "[DONE]"))) || (started && (attempts != 1 || amount != 0 || strings.Contains(w.Body.String(), "[DONE]"))) {
+				t.Fatalf("rows=%d attempts=%d failed=%d amount=%d code=%d err=%v", count, attempts, failed, amount, w.Code, err)
+			}
+		})
 	}
 }

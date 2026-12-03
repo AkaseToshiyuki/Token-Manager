@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -20,11 +21,7 @@ func TestProviderUpgradePreservesPopulatedReferencesAndGuards(t *testing.T) {
 	if _, err = db.Exec("PRAGMA foreign_keys=ON"); err != nil {
 		t.Fatal(err)
 	}
-	old := testMigrationMap(t)
-	delete(old, "0015_sglang_provider.sql")
-	delete(old, "0016_api_key_groups.sql")
-	delete(old, "0017_quota_budgets.sql")
-	delete(old, "0018_responses_endpoint.sql")
+	old := testMigrationsThrough(t, 14)
 	if err = Migrate(ctx, db, old); err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +63,12 @@ func TestProviderUpgradePreservesPopulatedReferencesAndGuards(t *testing.T) {
 		if name == "provider_evidence_canonical_insert_guard" {
 			if after[name] == "" {
 				t.Fatal("lost canonical guard")
+			}
+			continue
+		}
+		if name == "logical_requests_update_guard" {
+			if !strings.Contains(after[name], "OLD.attempt_count=1") || !strings.Contains(after[name], "OLD.status IN ('succeeded', 'failed', 'canceled')") {
+				t.Fatal("missing immutable terminal or retry guard")
 			}
 			continue
 		}
