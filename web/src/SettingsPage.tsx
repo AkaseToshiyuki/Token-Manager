@@ -61,7 +61,7 @@ export default function SettingsPage() {
     }
   }
   return (
-    <div className="page">
+    <div className="page settings-page">
       <section className="panel management-section">
         <div className="panel__heading">
           <h2>推理端口</h2>

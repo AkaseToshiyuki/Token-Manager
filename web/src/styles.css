@@ -4727,6 +4727,11 @@ select:focus-visible {
   }
 }
 
+.settings-page {
+  display: grid;
+  gap: 1rem;
+}
+
 .settings-ports,
 .settings-form {
   display: grid;
