@@ -89,3 +89,5 @@ GET  /api/admin/v1/invoices/{id}/csv
 - GET 只要求 Owner session；POST 同时要求 same-origin、Cookie-CSRF 和显式 Owner。所有成功写入与 `pricing_plan.create`、`pricing_plan.version`、`pricing_assignment.set` audit 位于同一事务。
 - 普通响应设置 `Cache-Control: no-store`，只返回内部资源 id、管理员名称、Key 安全 prefix、币种、整数费率/金额和时间，不返回任何完整凭据。
 - 生成账单请求包含 `api_key_id`、`currency`、`period_start` 和 `period_end`（UTC Unix 毫秒）。列表返回汇总，详情和 CSV 按 LogicalModel、价格版本、费率与 usage 精确度聚合行项目；CSV 金额从 microunits 格式化为固定 6 位十进制定点字符串，不使用浮点数。
+
+首个有效内容（文本或工具调用）成功写到下游前最终失败或取消时，应收为零。仍保存完整上游 usage 和配额消耗。角色、usage、终止和协议控制事件不证明内容已交付。成功请求沿用定价策略。

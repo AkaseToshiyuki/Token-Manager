@@ -30,10 +30,18 @@ var (
 type responseObservation struct {
 	Started       bool
 	Completed     bool
+	LastTokenAt   time.Time
 	FirstTokenAt  time.Time
 	InputTokens   int64
 	OutputTokens  int64
 	UsageObserved bool
+}
+
+func (o *responseObservation) delivered(at time.Time) {
+	if o.FirstTokenAt.IsZero() {
+		o.FirstTokenAt = at
+	}
+	o.LastTokenAt = at
 }
 
 func forwardChatResponse(
@@ -80,16 +88,15 @@ func forwardChatJSON(
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
 	defer clear(raw)
-	document, inputTokens, outputTokens, usageObserved, _, err := rewriteResponseDocument(raw, logicalModel, true, true)
+	document, inputTokens, outputTokens, usageObserved, _, err := rewriteResponseDocument(raw, logicalModel, true, true, nil)
 	if err != nil {
 		return responseObservation{}, err
 	}
 	response.Header().Set("Content-Type", "application/json")
 	response.Header().Set("Cache-Control", "no-store")
 	response.WriteHeader(http.StatusOK)
-	first := now()
 	observation := responseObservation{
-		Started: true, FirstTokenAt: first,
+		Started:     true,
 		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: usageObserved,
 	}
 	if _, err := response.Write(document); err != nil {
@@ -97,6 +104,7 @@ func forwardChatJSON(
 		return observation, err
 	}
 	clear(document)
+	observation.delivered(now())
 	observation.Completed = true
 	return observation, nil
 }
@@ -116,13 +124,14 @@ func forwardChatSSE(
 				return errInvalidUpstreamResponse
 			}
 			done = true
-			return writeSSEData(response, []byte("[DONE]"), &observation, now)
+			return writeSSEData(response, []byte("[DONE]"), &observation)
 		}
 		if done {
 			return errInvalidUpstreamResponse
 		}
+		var hasContent bool
 		rewritten, inputTokens, outputTokens, usageObserved, skip, err := rewriteResponseDocument(
-			data, logicalModel, false, exposeUsage,
+			data, logicalModel, false, exposeUsage, &hasContent,
 		)
 		if err != nil {
 			return err
@@ -139,7 +148,11 @@ func forwardChatSSE(
 		if skip {
 			return nil
 		}
-		return writeSSEData(response, rewritten, &observation, now)
+		err = writeSSEData(response, rewritten, &observation)
+		if err == nil && hasContent {
+			observation.delivered(now())
+		}
+		return err
 	})
 	if err != nil {
 		return observation, err
@@ -155,7 +168,6 @@ func writeSSEData(
 	response http.ResponseWriter,
 	data []byte,
 	observation *responseObservation,
-	now func() time.Time,
 ) error {
 	if !observation.Started {
 		response.Header().Set("Content-Type", "text/event-stream")
@@ -163,7 +175,6 @@ func writeSSEData(
 		response.Header().Set("X-Accel-Buffering", "no")
 		response.WriteHeader(http.StatusOK)
 		observation.Started = true
-		observation.FirstTokenAt = now()
 	}
 	payload := append(append([]byte("data: "), data...), '\n', '\n')
 	defer clear(payload)
@@ -181,6 +192,7 @@ func rewriteResponseDocument(
 	logicalModel string,
 	requireChoices bool,
 	exposeUsage bool,
+	hasContent *bool,
 ) ([]byte, int64, int64, bool, bool, error) {
 	if err := uniqueWireJSON(raw); err != nil {
 		return nil, 0, 0, false, false, errInvalidUpstreamResponse
@@ -210,6 +222,9 @@ func rewriteResponseDocument(
 			return nil, 0, 0, false, false, errInvalidUpstreamResponse
 		}
 	}
+	if hasContent != nil && !choicesEmpty {
+		*hasContent = contentInChoices(choices)
+	}
 	model, _ := json.Marshal(logicalModel)
 	document["model"] = model
 	usage, usageExists := document["usage"]
@@ -226,6 +241,35 @@ func rewriteResponseDocument(
 	}
 	skip := !exposeUsage && usageExists && choicesExist && choicesEmpty
 	return rewritten, inputTokens, outputTokens, observed, skip, nil
+}
+
+// A role, finish reason or empty argument fragment can precede the first model output.
+func contentInChoices(raw json.RawMessage) bool {
+	var choices []struct {
+		Delta struct {
+			Content          string
+			Reasoning        string
+			ReasoningContent string `json:"reasoning_content"`
+			ToolCalls        []struct {
+				Function struct{ Name, Arguments string }
+			} `json:"tool_calls"`
+		}
+	}
+	if json.Unmarshal(raw, &choices) != nil {
+		return false
+	}
+	for _, c := range choices {
+		d := c.Delta
+		if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" {
+			return true
+		}
+		for _, call := range d.ToolCalls {
+			if call.Function.Name != "" || call.Function.Arguments != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func responseUsageTokens(raw json.RawMessage) (int64, int64, bool, error) {

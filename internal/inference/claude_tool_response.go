@@ -57,8 +57,12 @@ func (s *claudeStreamState) closeBlock() error {
 	return err
 }
 func (s *claudeStreamState) openTool(t *streamTool) error {
-	return s.write("content_block_start", map[string]any{"type": "content_block_start", "index": s.blockIndex,
+	err := s.write("content_block_start", map[string]any{"type": "content_block_start", "index": s.blockIndex,
 		"content_block": claudeUse{Type: "tool_use", ID: t.id, Name: t.name, Input: json.RawMessage("{}")}})
+	if err == nil {
+		s.observation.delivered(s.now())
+	}
+	return err
 }
 func (s *claudeStreamState) argumentsDelta(part string) error {
 	return s.write("content_block_delta", map[string]any{"type": "content_block_delta", "index": s.blockIndex, "delta": map[string]string{"type": "input_json_delta", "partial_json": part}})

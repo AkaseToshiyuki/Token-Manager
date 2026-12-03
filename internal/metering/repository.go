@@ -342,10 +342,12 @@ INSERT INTO usage_records(
 		); err != nil {
 			return fmt.Errorf("insert usage record: %w", err)
 		}
-		if err := insertBillingLedger(
-			ctx, tx, input.RequestID, requestState, *normalized.Usage, normalized.CompletedAt,
-		); err != nil {
-			return err
+		if normalized.Status == StatusSucceeded || normalized.FirstTokenAt != nil {
+			if err := insertBillingLedger(
+				ctx, tx, input.RequestID, requestState, *normalized.Usage, normalized.CompletedAt,
+			); err != nil {
+				return err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

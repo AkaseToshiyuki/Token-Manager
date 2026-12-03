@@ -114,14 +114,14 @@ func forwardClaudeJSON(
 	response.Header().Set("Content-Type", "application/json")
 	response.Header().Set("Cache-Control", "no-store")
 	response.WriteHeader(http.StatusOK)
-	first := now()
 	observation := responseObservation{
-		Started: true, FirstTokenAt: first,
+		Started:     true,
 		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: true,
 	}
 	if _, err := response.Write(encoded); err != nil {
 		return observation, err
 	}
+	observation.delivered(now())
 	observation.Completed = true
 	return observation, nil
 }
@@ -319,7 +319,6 @@ func (state *claudeStreamState) write(event string, value any) error {
 		state.response.Header().Set("X-Accel-Buffering", "no")
 		state.response.WriteHeader(http.StatusOK)
 		state.observation.Started = true
-		state.observation.FirstTokenAt = state.now()
 	}
 	payload := append([]byte("event: "+event+"\ndata: "), data...)
 	payload = append(payload, '\n', '\n')
@@ -329,6 +328,9 @@ func (state *claudeStreamState) write(event string, value any) error {
 	}
 	if err := http.NewResponseController(state.response).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return err
+	}
+	if event == "content_block_delta" {
+		state.observation.delivered(state.now())
 	}
 	return nil
 }

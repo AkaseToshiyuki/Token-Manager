@@ -42,6 +42,7 @@ func TestStreamCustomerCharges(t *testing.T) {
 		amount     int64
 	}{
 		{"partial-after-complete", "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\ndata: {\"choices\":[],\"usage\":{\"completion_tokens\":7}}\n\ndata: [DONE]\n\n", 200, 9},
+		{"failure-before-content", "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\ndata: {\"error\":{\"type\":\"server_error\"}}\n\n", 502, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
