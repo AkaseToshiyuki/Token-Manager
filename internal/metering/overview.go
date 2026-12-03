@@ -32,7 +32,7 @@ func (repository *Repository) QueryOverview(ctx context.Context) (Overview, erro
 	  WHERE b.archived_at IS NULL AND b.enabled = 1 AND h.health_state = 'healthy'
 	    AND h.circuit_state = 'closed' AND h.backend_revision = b.revision),
 	 (SELECT COUNT(*) FROM logical_models WHERE archived_at IS NULL),
-	 (SELECT COUNT(*) FROM api_keys WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)),
+	 (SELECT COUNT(*) FROM api_keys WHERE status = 'active' AND paused=0 AND (expires_at IS NULL OR expires_at > ?)),
 	 (SELECT COUNT(*) FROM alert_incidents WHERE status IN ('open', 'acknowledged'))`, now.UnixMilli()).Scan(
 		&result.Backends, &result.HealthyBackends, &result.LogicalModels, &result.ActiveKeys, &result.UnresolvedIncidents,
 	)

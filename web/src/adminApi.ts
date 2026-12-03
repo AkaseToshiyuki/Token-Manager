@@ -218,6 +218,7 @@ export interface APIKeyLimits {
 }
 
 export interface APIKeyResource {
+  paused?: boolean;
   id: string;
   name: string;
   prefix: string;
@@ -1611,6 +1612,19 @@ export async function patchAPIKey(
     { method: 'PATCH', headers: mutationHeaders(), body: JSON.stringify(input) },
     fetcher,
   );
+  return parseAPIKey(body);
+}
+
+export async function setKeyPaused(
+  id: string,
+  revision: number,
+  paused: boolean,
+): Promise<APIKeyResource> {
+  const body = await request(`/api/admin/v1/api-keys/${encodeURIComponent(id)}/pause`, {
+    method: 'POST',
+    headers: mutationHeaders(),
+    body: JSON.stringify({ revision, paused }),
+  });
   return parseAPIKey(body);
 }
 

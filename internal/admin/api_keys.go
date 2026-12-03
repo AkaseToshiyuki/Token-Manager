@@ -111,6 +111,7 @@ type apiKeyResourceResponse struct {
 	Name        string               `json:"name"`
 	Prefix      string               `json:"prefix"`
 	Priority    int                  `json:"priority"`
+	Paused      bool                 `json:"paused"`
 	Status      apikey.Status        `json:"status"`
 	Scopes      []apikey.Scope       `json:"scopes"`
 	ModelGrants []string             `json:"model_grants"`
@@ -128,6 +129,8 @@ func (handler *handler) registerAPIKeyRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/v1/api-keys/{id}", handler.getAPIKey)
 	mux.HandleFunc("PATCH /api/admin/v1/api-keys/{id}", handler.patchAPIKey)
 	mux.HandleFunc("DELETE /api/admin/v1/api-keys/{id}", handler.deleteAPIKey)
+	mux.HandleFunc("POST /api/admin/v1/api-keys/{id}/pause", handler.pauseAPIKey)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/api-keys/{id}/pause", "POST", http.MethodPost)
 	mux.HandleFunc("POST /api/admin/v1/api-keys/{id}/rotate", handler.rotateAPIKey)
 	mux.HandleFunc("POST /api/admin/v1/api-keys/{id}/reveal", handler.revealAPIKey)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/api-keys", "GET, POST", http.MethodGet, http.MethodPost)
@@ -415,7 +418,7 @@ func (handler *handler) writeIssuedAPIKey(response http.ResponseWriter, status i
 func apiKeyResponse(resource apikey.Resource) apiKeyResourceResponse {
 	return apiKeyResourceResponse{
 		ID: resource.ID, Name: resource.Name, Prefix: resource.Prefix,
-		Priority: resource.Priority, Status: resource.Status,
+		Priority: resource.Priority, Status: resource.Status, Paused: resource.Paused,
 		Scopes:      append([]apikey.Scope(nil), resource.Scopes...),
 		ModelGrants: append([]string{}, resource.ModelGrants...),
 		ExpiresAt:   managementInteger(resource.ExpiresAt),
@@ -463,4 +466,34 @@ func apiKeyAuditContext(request *http.Request, user auth.User) (context.Context,
 	return apikey.WithAuditMetadata(request.Context(), apikey.AuditMetadata{
 		ActorAdminID: user.ID, RequestID: meta.RequestID, RemoteAddr: meta.RemoteAddr,
 	})
+}
+
+func (handler *handler) pauseAPIKey(response http.ResponseWriter, request *http.Request) {
+	user, err := handler.authorizeOwnerMutation(request)
+	if err != nil {
+		handler.writeAPIKeyAuthError(response, err)
+		return
+	}
+	var body struct {
+		Revision int64 `json:"revision"`
+		Paused   *bool `json:"paused"`
+	}
+	if !handler.decodeJSON(response, request, &body) {
+		return
+	}
+	if body.Paused == nil || len(request.URL.Query()) != 0 {
+		handler.writeAPIKeyError(response, apikey.ErrInvalidInput)
+		return
+	}
+	ctx, err := apiKeyAuditContext(request, user)
+	if err != nil {
+		handler.writeAPIKeyError(response, err)
+		return
+	}
+	next, err := handler.apiKeys.SetPaused(ctx, request.PathValue("id"), body.Revision, *body.Paused)
+	if err != nil {
+		handler.writeAPIKeyError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, apiKeyResponse(next))
 }

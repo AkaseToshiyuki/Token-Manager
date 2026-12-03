@@ -37,6 +37,7 @@ import {
   listAPIKeys,
   listLogicalModels,
   patchAPIKey,
+  setKeyPaused,
   revealAPIKey,
   revokeAPIKey,
   rotateAPIKey,
@@ -712,6 +713,21 @@ export default function APIKeysPage() {
     }
   };
 
+  const togglePause = async (resource: APIKeyResource) => {
+    setBusyID(resource.id);
+    setError('');
+    try {
+      const next = await setKeyPaused(resource.id, resource.revision, !resource.paused);
+      setItems((current) => current.map((item) => (item.id === next.id ? next : item)));
+      setNotice(next.paused ? 'Key 已暂停' : 'Key 已恢复');
+    } catch (cause) {
+      if (cause instanceof AdminApiError && cause.code === 'revision_conflict') await load();
+      setError(adminErrorMessage(cause));
+    } finally {
+      setBusyID('');
+    }
+  };
+
   const revoke = async (resource: APIKeyResource) => {
     if (!window.confirm(`确定撤销“${resource.name}”？撤销后新请求会立即失败，且 Key 不再可查看。`))
       return;
@@ -872,6 +888,7 @@ export default function APIKeysPage() {
                   </span>
                 </div>
                 <div className="key-card__scopes">
+                  {resource.paused && <span>已暂停</span>}
                   {resource.scopes.map((scope) => (
                     <span key={scope}>{scope === 'openai' ? 'OpenAI' : 'Claude'}</span>
                   ))}
@@ -920,6 +937,15 @@ export default function APIKeysPage() {
                     aria-label={`轮换 ${resource.name}`}
                   >
                     <RotateCw size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    className="button button--secondary"
+                    disabled={busyID !== '' || rotationPending}
+                    aria-label={`${resource.paused ? '恢复' : '暂停'} ${resource.name}`}
+                    onClick={() => void togglePause(resource)}
+                  >
+                    {resource.paused ? '恢复' : '暂停'}
                   </button>
                   <button
                     className="icon-button key-card__revoke"

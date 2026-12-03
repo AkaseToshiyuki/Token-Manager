@@ -508,7 +508,7 @@ SELECT
 FROM api_keys AS k
 JOIN api_key_credentials AS c ON c.api_key_id = k.id
 WHERE k.public_id = ?
-  AND k.status = 'active'
+  AND k.status = 'active' AND k.paused = 0
   AND (k.expires_at IS NULL OR ? < k.expires_at)
   AND c.valid_from <= ?
   AND c.revoked_at IS NULL
@@ -602,7 +602,7 @@ SELECT
     id, name, public_id, priority, status, expires_at,
     max_concurrency, requests_per_minute, tokens_per_minute,
     daily_token_limit, monthly_token_limit,
-    revision, created_at, updated_at, revoked_at
+    revision, created_at, updated_at, revoked_at, paused
 FROM api_keys
 `
 
@@ -636,7 +636,7 @@ func scanAPIKey(scanner keyRecordScanner) (Resource, string, error) {
 	if err := scanner.Scan(
 		&resource.ID, &resource.Name, &publicID, &resource.Priority, &resource.Status, &expiresAt,
 		&maxConcurrency, &rpm, &tpm, &daily, &monthly,
-		&resource.Revision, &resource.CreatedAt, &resource.UpdatedAt, &revokedAt,
+		&resource.Revision, &resource.CreatedAt, &resource.UpdatedAt, &revokedAt, &resource.Paused,
 	); err != nil {
 		return Resource{}, "", err
 	}
@@ -1026,4 +1026,47 @@ func contains(values []string, wanted string) bool {
 		}
 	}
 	return false
+}
+
+func (repository *Repository) SetPaused(ctx context.Context, id string, revision int64, paused bool) (Resource, error) {
+	if err := validateMutationIdentity(id, revision); err != nil {
+		return Resource{}, err
+	}
+	tx, err := repository.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Resource{}, err
+	}
+	defer tx.Rollback()
+	current, _, err := resourceByID(ctx, tx, id, true)
+	if err != nil {
+		return Resource{}, err
+	}
+	if current.Revision != revision {
+		return Resource{}, ErrRevisionConflict
+	}
+	if current.Paused == paused {
+		return current, nil
+	}
+	now := repository.now().UTC().UnixMilli()
+	result, err := tx.ExecContext(ctx, `UPDATE api_keys SET paused=?,revision=revision+1,updated_at=? WHERE id=? AND status='active' AND revision=?`, paused, now, id, revision)
+	if err != nil {
+		return Resource{}, err
+	}
+	if err := requireOneRow(result); err != nil {
+		return Resource{}, err
+	}
+	current.Revision++
+	current.Paused = paused
+	current.UpdatedAt = now
+	kind := "resume"
+	if paused {
+		kind = "pause"
+	}
+	if err := appendAudit(ctx, tx, id, "", kind, current.Revision, []string{"paused"}, now); err != nil {
+		return Resource{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Resource{}, err
+	}
+	return current, nil
 }

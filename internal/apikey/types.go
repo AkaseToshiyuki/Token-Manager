@@ -37,6 +37,7 @@ type Resource struct {
 	Prefix      string
 	Priority    int
 	Status      Status
+	Paused      bool
 	Scopes      []Scope
 	ModelGrants []string
 	ExpiresAt   *int64
