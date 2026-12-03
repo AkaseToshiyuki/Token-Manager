@@ -1,14 +1,19 @@
 package admin
 
 import (
+	"context"
+	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/billing"
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 )
 
 func TestInvoiceManagementAPIGeneratesListsAndExportsCSV(t *testing.T) {
@@ -126,5 +131,79 @@ func TestRevokedBillingSubjectRemainsReadOnlyAndCanSettleHistory(t *testing.T) {
 	denied := serve(t, fixture.handler, http.MethodPost, "/api/admin/v1/api-keys/key-1/pricing", `{"expected_assignment_id":null,"pricing_version_id":null}`, headers, fixture.session, fixture.csrf)
 	if denied.Code != http.StatusNotFound {
 		t.Fatalf("revoked pricing changed: %d %s", denied.Code, denied.Body.String())
+	}
+}
+
+func TestInvoiceAPIWaitsAndExportsSettledAmount(t *testing.T) {
+	f := newPricingHTTPFixture(t)
+	defer f.database.Close()
+	db := f.database.DB()
+	for _, statement := range []string{
+		`INSERT INTO backends(id,name,base_url,configured_provider,enabled,revision,created_at,updated_at) VALUES('b','Backend','http://127.0.0.1:8000','auto',0,1,1,1)`,
+		`INSERT INTO physical_models(id,backend_id,upstream_model_id,availability,first_seen_at,last_seen_at) VALUES('p','b','model','available',1,1)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var owner string
+	if err := db.QueryRow("SELECT id FROM admin_users WHERE role='owner'").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	ctx := billing.WithAuditMetadata(context.Background(), billing.AuditMetadata{ActorAdminID: owner, RequestID: "csv-test", RemoteAddr: "local"})
+	now := time.Now().UTC().Add(-time.Hour)
+	prices, err := billing.NewRepository(db, billing.WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := prices.CreatePlan(ctx, billing.CreatePlanInput{Name: "CSV fixture", Currency: "CNY", Version: billing.VersionInput{DefaultInputRate: 1000000, DefaultOutputRate: 2000000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = prices.SetAssignment(ctx, "key-1", "", plan.Versions[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	m, err := metering.NewRepository(db, metering.WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := now
+	now = now.Add(time.Second)
+	req, err := m.BeginRequest(ctx, metering.BeginRequestInput{APIKeyID: "key-1", APIKeyRevision: 1, Protocol: metering.ProtocolOpenAI, Endpoint: metering.EndpointChatCompletions, LogicalModelID: "logical-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := m.BeginAttempt(ctx, metering.BeginAttemptInput{RequestID: req.ID, BackendID: "b", BackendRevision: 1, PhysicalModelID: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Content-Type": "application/json", CSRFHeaderName: f.csrf.Value, "Origin": "http://tokenmanager.test", "Sec-Fetch-Site": "same-origin"}
+	body := fmt.Sprintf(`{"api_key_id":"key-1","currency":"CNY","period_start":%d,"period_end":%d}`, start.UnixMilli(), now.Add(time.Minute).UnixMilli())
+	issue := func() *httptest.ResponseRecorder {
+		return serve(t, f.handler, http.MethodPost, "/api/admin/v1/invoices", body, headers, f.session, f.csrf)
+	}
+	assertErrorCode(t, issue(), http.StatusConflict, "invoice_settlement_pending")
+	err = m.Finalize(ctx, metering.FinalizeInput{RequestID: req.ID, AttemptID: att.ID, Status: metering.StatusSucceeded, HTTPStatus: 200, CompletedAt: now, TimingAccuracy: metering.TimingUnknown, Usage: &metering.Usage{InputTokens: 5, OutputTokens: 2, Source: metering.UsageUpstream, Accuracy: metering.UsageExact}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := issue()
+	var invoice billing.Invoice
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &invoice) != nil || invoice.TotalAmount != 9 {
+		t.Fatalf("invoice %d: %s", res.Code, res.Body)
+	}
+	export := serve(t, f.handler, http.MethodGet, "/api/admin/v1/invoices/"+invoice.ID+"/csv", "", nil, f.session)
+	rows, err := csv.NewReader(export.Body).ReadAll()
+	if err != nil || export.Code != 200 || len(rows) != 2 || len(rows[1]) != len(rows[0]) {
+		t.Fatalf("csv %d rows=%v err=%v", export.Code, rows, err)
+	}
+	fields := map[string]string{}
+	for i, label := range rows[0] {
+		fields[label] = rows[1][i]
+	}
+	for label, want := range map[string]string{"invoice_id": invoice.ID, "request_count": "1", "input_tokens": "5", "output_tokens": "2", "total_amount_decimal": "0.000009"} {
+		if fields[label] != want {
+			t.Errorf("CSV %s=%q want %q", label, fields[label], want)
+		}
 	}
 }
