@@ -473,3 +473,17 @@ func TestColdTargetReceivesSamples(t *testing.T) {
 		t.Error("cold target never obtains first observation")
 	}
 }
+
+func BenchmarkAvailableAcquireRelease(b *testing.B) {
+	broker := NewBroker()
+	candidates := []Candidate{candidate("left", 100, 2), candidate("right", 100, 2)}
+	ctx := context.Background()
+	b.ReportAllocs()
+	for b.Loop() {
+		lease, err := broker.Acquire(ctx, candidates, 512, 3)
+		if err != nil {
+			b.Fatal(err)
+		}
+		lease.Release()
+	}
+}

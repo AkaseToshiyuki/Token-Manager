@@ -67,7 +67,6 @@ type Broker struct {
 	states       map[generationKey]*targetState
 	cursor       uint64
 	waiters      []*waiter
-	nextSequence uint64
 	maxQueued    int
 	queuedWork   float64
 	maxQueueWork float64
@@ -82,7 +81,6 @@ func NewBroker() *Broker {
 
 type waiter struct {
 	priority   int
-	sequence   uint64
 	candidates []Candidate
 	keys       []generationKey
 	work       float64
@@ -166,17 +164,35 @@ func (broker *Broker) Acquire(
 	if err != nil {
 		return nil, err
 	}
+	broker.mu.Lock()
+	hadWaiters := len(broker.waiters) > 0
+	if !hadWaiters {
+		lease, err := broker.tryAcquireLocked(candidates, keys, estimatedWork)
+		if !errors.Is(err, ErrNoCapacity) {
+			broker.mu.Unlock()
+			if canceled := ctx.Err(); canceled != nil {
+				if lease != nil {
+					lease.Release()
+				}
+				return nil, canceled
+			}
+			return lease, err
+		}
+	}
 	waiting := &waiter{
 		priority: priority, candidates: append([]Candidate(nil), candidates...),
-		keys: append([]generationKey(nil), keys...), work: estimatedWork,
+		keys: keys, work: estimatedWork,
 		result: make(chan acquireResult, 1),
 	}
-	broker.mu.Lock()
-	waiting.sequence = broker.nextSequence
-	broker.nextSequence++
-	broker.waiters = append(broker.waiters, waiting)
+	// Insert after existing requests of this priority to preserve FIFO.
+	index := sort.Search(len(broker.waiters), func(i int) bool { return broker.waiters[i].priority > priority })
+	broker.waiters = append(broker.waiters, nil)
+	copy(broker.waiters[index+1:], broker.waiters[index:])
+	broker.waiters[index] = waiting
 	broker.queuedWork += waiting.work
-	broker.dispatchWaitersLocked()
+	if hadWaiters {
+		broker.dispatchWaitersLocked()
+	}
 	if broker.containsWaiterLocked(waiting) &&
 		(len(broker.waiters) > broker.maxQueued || broker.queuedWork > broker.maxQueueWork) {
 		broker.removeWaiterLocked(waiting)
@@ -267,12 +283,6 @@ func (broker *Broker) tryAcquireLocked(
 }
 
 func (broker *Broker) dispatchWaitersLocked() {
-	sort.SliceStable(broker.waiters, func(left, right int) bool {
-		if broker.waiters[left].priority != broker.waiters[right].priority {
-			return broker.waiters[left].priority < broker.waiters[right].priority
-		}
-		return broker.waiters[left].sequence < broker.waiters[right].sequence
-	})
 	for index := 0; index < len(broker.waiters); {
 		waiting := broker.waiters[index]
 		lease, err := broker.tryAcquireLocked(waiting.candidates, waiting.keys, waiting.work)
@@ -297,7 +307,10 @@ func (broker *Broker) removeWaiterLocked(target *waiter) bool {
 
 func (broker *Broker) removeWaiterAtLocked(index int) {
 	broker.queuedWork = math.Max(0, broker.queuedWork-broker.waiters[index].work)
-	broker.waiters = append(broker.waiters[:index], broker.waiters[index+1:]...)
+	copy(broker.waiters[index:], broker.waiters[index+1:])
+	last := len(broker.waiters) - 1
+	broker.waiters[last] = nil
+	broker.waiters = broker.waiters[:last]
 }
 
 func (broker *Broker) containsWaiterLocked(target *waiter) bool {
