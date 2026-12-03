@@ -100,3 +100,65 @@ INSERT INTO backend_health_events(
 		t.Fatal(err)
 	}
 }
+
+func TestCustomThresholdDurabilityAndCooldown(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "threshold.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		`INSERT INTO admin_users(id,username,display_name,role,password_hash,active,password_changed_at,created_at,updated_at) VALUES('owner','owner','Owner','owner','hash',1,1,1,1)`,
+		`INSERT INTO backends(id,name,base_url,configured_provider,enabled,revision,created_at,updated_at) VALUES('b','Test','http://localhost:8000','auto',0,1,1,1)`,
+	} {
+		if _, err := db.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo, _ := NewRepository(db.DB())
+	s, err := repo.SaveThresholdRule(WithAuditMetadata(ctx, AuditMetadata{ActorAdminID: "owner"}), ThresholdRule{Revision: 1, Enabled: true, Failures: 2, Successes: 2, DurationSeconds: 2, CooldownSeconds: 5})
+	if err != nil || s.Revision != 2 {
+		t.Fatal(s, err)
+	}
+	observe := func(reason string, at int64) {
+		_, err := db.DB().Exec(`INSERT INTO backend_health_events(backend_id,previous_health_state,health_state,previous_circuit_state,circuit_state,reason_code,observed_at,backend_revision,alert_mode) VALUES('b','healthy','healthy','closed','closed',?,?,1,2)`, reason, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo, _ = NewRepository(db.DB())
+		if _, err = repo.ReconcileHealthEvents(ctx, 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(total, open int) {
+		t.Helper()
+		items, err := repo.ListIncidents(ctx)
+		if err != nil || len(items) != total {
+			t.Fatalf("total %v %v", items, err)
+		}
+		n := 0
+		for _, i := range items {
+			if i.Status == StatusOpen {
+				n++
+			}
+		}
+		if n != open {
+			t.Fatalf("open=%d want %d", n, open)
+		}
+	}
+	observe("timeout", 1000)
+	observe("timeout", 2000)
+	check(0, 0)
+	observe("timeout", 3000)
+	check(1, 1)
+	observe("probe_ok", 4000)
+	check(1, 1)
+	observe("probe_ok", 5000)
+	check(1, 0)
+	observe("timeout", 6000)
+	observe("timeout", 9000)
+	check(1, 0)
+	observe("timeout", 10000)
+	check(2, 1)
+}

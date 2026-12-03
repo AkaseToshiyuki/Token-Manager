@@ -1,3 +1,4 @@
+import HealthRuleEditor from './HealthRuleEditor';
 import { Bell, Check, Mail, RefreshCw, Save, Send } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import {
@@ -207,6 +208,7 @@ export default function AlertsPage() {
           刷新
         </button>
       </section>
+      <HealthRuleEditor />
       {error && (
         <div className="form-alert" role="alert">
           {error}

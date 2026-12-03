@@ -2023,3 +2023,29 @@ export async function schedulerSettings(input?: SchedulerSettings): Promise<Sche
     throw new Error('调度设置格式无效');
   return body as unknown as SchedulerSettings;
 }
+
+export interface HealthRule {
+  revision: number;
+  enabled: boolean;
+  failures: number;
+  successes: number;
+  duration_seconds: number;
+  cooldown_seconds: number;
+}
+export async function healthRule(input?: HealthRule): Promise<HealthRule> {
+  const body = await request(
+    '/api/admin/v1/notification-settings/health',
+    input
+      ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
+      : { method: 'GET', cache: 'no-store' },
+  );
+  if (
+    !isRecord(body) ||
+    typeof body.enabled !== 'boolean' ||
+    !['revision', 'failures', 'successes', 'duration_seconds', 'cooldown_seconds'].every((k) =>
+      Number.isSafeInteger(body[k]),
+    )
+  )
+    throw new Error('阈值响应无效');
+  return body as unknown as HealthRule;
+}

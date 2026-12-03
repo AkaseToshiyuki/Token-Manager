@@ -23,7 +23,7 @@ SELECT id, backend_id, previous_health_state, health_state,
        previous_circuit_state, circuit_state, reason_code,
        observed_at, backend_revision
 FROM backend_health_events
-WHERE backend_id = ?`
+WHERE backend_id = ? AND alert_mode<=0`
 	arguments := []any{backendID}
 	if beforeID > 0 {
 		query += ` AND id < ?`

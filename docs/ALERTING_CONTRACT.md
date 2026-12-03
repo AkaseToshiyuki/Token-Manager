@@ -43,3 +43,5 @@ GET  /api/admin/v1/notification-deliveries
 - worker 使用带过期时间的 SQLite lease 领取消息。成功写 sent 和 attempt；临时失败按 1m、5m、15m、1h、3h、6h、12h 退避，最多 8 次后进入 failed。进程在发送中退出时，lease 到期后可重试，因此 SMTP 接收方可能观察到极少量重复，邮件包含稳定 message id 便于去重。
 - 邮件正文仅包含 incident id、Backend 内部 id/名称、闭集 reason、状态和 UTC 时间；不包含 Backend URL/credential、Prompt、响应、完整 API Key、SMTP secret 或调用内容。
 - SMTP 故障不能回滚 incident、阻塞探测或推理；Owner 始终可从 delivery API 查看 pending/sending/sent/failed、attempt 数和脱敏错误码。
+
+Owner 可在告警中心启用独立的探测告警规则，设置连续异常、连续恢复次数、异常持续秒数与恢复后重开冷却秒数。默认沿用健康状态转换。自定义模式按已提交的主动探测和被动失败逐次计数；停用后端立即恢复事件。规则修订、连续计数和消费位置存入 SQLite，告警阈值不改变后端调度资格。

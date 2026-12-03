@@ -71,10 +71,11 @@ func NewRepository(database *sql.DB, options ...Option) (*Repository, error) {
 }
 
 type healthEvent struct {
-	id, observedAt            int64
-	backendID, backendName    string
-	healthState, circuitState string
-	reasonCode                string
+	ruleRevision, backendRevision int64
+	id, observedAt                int64
+	backendID, backendName        string
+	healthState, circuitState     string
+	reasonCode                    string
 }
 
 func (repository *Repository) ReconcileHealthEvents(ctx context.Context, limit int) (int, error) {
@@ -91,7 +92,7 @@ func (repository *Repository) ReconcileHealthEvents(ctx context.Context, limit i
 		return 0, fmt.Errorf("read alert cursor: %w", err)
 	}
 	rows, err := tx.QueryContext(ctx, `
-SELECT bhe.id, bhe.backend_id, b.name, bhe.health_state, bhe.circuit_state, bhe.reason_code, bhe.observed_at
+SELECT bhe.id, bhe.backend_id, b.name, bhe.health_state, bhe.circuit_state, bhe.reason_code, bhe.observed_at,bhe.alert_mode,bhe.backend_revision
 FROM backend_health_events bhe
 JOIN backends b ON b.id = bhe.backend_id
 WHERE bhe.id > ?
@@ -103,7 +104,7 @@ LIMIT ?`, cursor, limit)
 	events := make([]healthEvent, 0, limit)
 	for rows.Next() {
 		var event healthEvent
-		if err := rows.Scan(&event.id, &event.backendID, &event.backendName, &event.healthState, &event.circuitState, &event.reasonCode, &event.observedAt); err != nil {
+		if err := rows.Scan(&event.id, &event.backendID, &event.backendName, &event.healthState, &event.circuitState, &event.reasonCode, &event.observedAt, &event.ruleRevision, &event.backendRevision); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("scan health event for alerts: %w", err)
 		}
@@ -117,7 +118,16 @@ LIMIT ?`, cursor, limit)
 		return 0, fmt.Errorf("close health events for alerts: %w", err)
 	}
 	for _, event := range events {
-		if err := reconcileHealthEvent(ctx, tx, event); err != nil {
+		switch {
+		case event.ruleRevision == 0:
+			err = reconcileHealthEvent(ctx, tx, event)
+		case event.ruleRevision > 0:
+			err = applyObservation(ctx, tx, event)
+			if err == nil {
+				_, err = tx.ExecContext(ctx, `DELETE FROM backend_health_events WHERE id=? AND NOT EXISTS(SELECT 1 FROM alert_incident_events WHERE source_health_event_id=?)`, event.id, event.id)
+			}
+		}
+		if err != nil {
 			return 0, err
 		}
 		cursor = event.id
