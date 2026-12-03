@@ -190,3 +190,15 @@ func FuzzChatDeltaRewrite(f *testing.F) {
 		}
 	})
 }
+
+func TestMixedReasoningDetailsDoNotHideDeliveredOutput(t *testing.T) {
+	for _, frame := range []string{
+		`[{"delta":{"reasoning_details":{},"content":"x"}}]`,
+		`[{"delta":{"reasoning_details":[false,{"text":"x"}]}}]`,
+		`[{"delta":{"reasoning_details":"opaque","tool_calls":[{"function":{"arguments":"{}"}}]}}]`,
+	} {
+		if !contentInChoices([]byte(frame)) {
+			t.Errorf("ignored recognized output in %s", frame)
+		}
+	}
+}

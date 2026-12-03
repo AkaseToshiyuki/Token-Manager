@@ -296,9 +296,9 @@ func contentInChoices(raw json.RawMessage) bool {
 			Refusal          string
 			FunctionCall     struct{ Name, Arguments string } `json:"function_call"`
 			Reasoning        string
-			ReasoningContent string                  `json:"reasoning_content"`
-			ReasoningText    string                  `json:"reasoning_text"`
-			ReasoningDetails []struct{ Text string } `json:"reasoning_details"`
+			ReasoningContent string          `json:"reasoning_content"`
+			ReasoningText    string          `json:"reasoning_text"`
+			ReasoningDetails json.RawMessage `json:"reasoning_details"`
 			ToolCalls        []struct {
 				Function struct{ Name, Arguments string }
 			} `json:"tool_calls"`
@@ -312,14 +312,20 @@ func contentInChoices(raw json.RawMessage) bool {
 		if d.Content != "" || d.Refusal != "" || d.FunctionCall.Name != "" || d.FunctionCall.Arguments != "" || d.Reasoning != "" || d.ReasoningContent != "" || d.ReasoningText != "" {
 			return true
 		}
-		for _, detail := range d.ReasoningDetails {
-			if detail.Text != "" {
-				return true
-			}
-		}
 		for _, call := range d.ToolCalls {
 			if call.Function.Name != "" || call.Function.Arguments != "" {
 				return true
+			}
+		}
+		if len(d.ReasoningDetails) > 0 {
+			var details []json.RawMessage
+			if json.Unmarshal(d.ReasoningDetails, &details) == nil {
+				for _, detail := range details {
+					var part struct{ Text string }
+					if json.Unmarshal(detail, &part) == nil && part.Text != "" {
+						return true
+					}
+				}
 			}
 		}
 	}
