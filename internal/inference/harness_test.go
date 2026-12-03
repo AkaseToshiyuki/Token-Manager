@@ -64,7 +64,7 @@ func harnessFixture(t *testing.T) string {
 		w.Header().Set("Content-Type", "text/event-stream")
 		last := req.Messages[len(req.Messages)-1]
 		if last.Role != "tool" {
-			_, _ = io.WriteString(w, wire(toolHead, toolTail, toolUsage, "[DONE]"))
+			_, _ = io.WriteString(w, wire(toolHead, toolTail, toolUsage, `{"id":"stream","choices":[],"usage":{"completion_tokens":9}}`, "[DONE]"))
 			return
 		}
 		if len(req.Messages) < 2 {

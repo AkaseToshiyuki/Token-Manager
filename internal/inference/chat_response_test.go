@@ -40,7 +40,7 @@ func TestForwardChatSSERewritesEveryChunkAndRequiresDone(t *testing.T) {
 	if err != nil || !observation.Completed || observation.OutputTokens != 4 || observation.UsageObserved {
 		t.Fatalf("observation=%+v err=%v", observation, err)
 	}
-	if strings.Count(response.Body.String(), `"model":"logical/chat"`) != 2 ||
+	if strings.Count(response.Body.String(), `"model":"logical/chat"`) != 1 ||
 		strings.Contains(response.Body.String(), "physical-secret") || !strings.HasSuffix(response.Body.String(), "data: [DONE]\n\n") {
 		t.Fatalf("SSE response = %q", response.Body.String())
 	}

@@ -23,3 +23,5 @@ DSH 以自定义 OpenAI Chat Completions 提供方连接 TokenManager 时，Base
 ## 验证范围
 
 `TOKENMANAGER_DSH_MODULES` 指向 DSH 安装目录的 `node_modules` 后，运行 `go test ./internal/server -run '^TestInstalledDSHModelDiscovery$' -count=1 -v`。验收以本机 DSH 0.2.1-rc.5 和 Node 24 实测：回环上游 → 实际后端探测与 SQLite 逻辑模型路由 → 网关 HTTP 响应 → 实际插件的模型发现、采用后的 `resolveModel` → 实际压缩插件计算压力阈值。模拟计数 6,143 不触发、6,144 触发压力处理。测试不读取或修改用户的 DSH 配置，不生成模型摘要；不代表已经验证某台生产服务器或长对话的摘要质量。
+
+DSH 在 Chat 流中请求 include_usage。网关对外公布含完整输入和输出的 usage，保留上游的缓存分项。单字段更新不覆盖已公布的上下文和速度计数；工具及文本增量照常交付。DSH 0.2.1-rc.5 聊天界面按其会话的 decodeTokens/decodeMs 显示速度。

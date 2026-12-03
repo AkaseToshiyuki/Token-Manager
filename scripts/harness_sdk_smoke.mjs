@@ -23,6 +23,9 @@ async function turn() {
 }
 const [first, events] = await turn();
 assert.equal(first.stopReason,'toolUse', first.errorMessage);
+assert.equal(first.usage.input,7);
+assert.equal(first.usage.output,2);
+assert.equal(first.usage.totalTokens,9);
 assert.ok(events.includes('toolcall_delta'));
 const call=first.content.find(c=>c.type==='toolCall');
 assert.equal(call.name,'double');assert.deepEqual(call.arguments,{n:3});

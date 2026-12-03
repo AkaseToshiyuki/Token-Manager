@@ -276,14 +276,15 @@ func rewriteResponseDocument(
 	if err != nil {
 		return nil, 0, 0, false, false, err
 	}
-	if !exposeUsage {
+	hideUsage := !exposeUsage || (!requireChoices && usageExists && !observed && !bytes.Equal(usage, []byte("null")))
+	if hideUsage {
 		delete(document, "usage")
 	}
 	rewritten, err := json.Marshal(document)
 	if err != nil {
 		return nil, 0, 0, false, false, fmt.Errorf("%w: encode response", errInvalidUpstreamResponse)
 	}
-	skip := !exposeUsage && usageExists && choicesExist && choicesEmpty
+	skip := hideUsage && usageExists && choicesExist && choicesEmpty
 	return rewritten, inputTokens, outputTokens, observed, skip, nil
 }
 
@@ -295,7 +296,9 @@ func contentInChoices(raw json.RawMessage) bool {
 			Refusal          string
 			FunctionCall     struct{ Name, Arguments string } `json:"function_call"`
 			Reasoning        string
-			ReasoningContent string `json:"reasoning_content"`
+			ReasoningContent string                  `json:"reasoning_content"`
+			ReasoningText    string                  `json:"reasoning_text"`
+			ReasoningDetails []struct{ Text string } `json:"reasoning_details"`
 			ToolCalls        []struct {
 				Function struct{ Name, Arguments string }
 			} `json:"tool_calls"`
@@ -306,8 +309,13 @@ func contentInChoices(raw json.RawMessage) bool {
 	}
 	for _, c := range choices {
 		d := c.Delta
-		if d.Content != "" || d.Refusal != "" || d.FunctionCall.Name != "" || d.FunctionCall.Arguments != "" || d.Reasoning != "" || d.ReasoningContent != "" {
+		if d.Content != "" || d.Refusal != "" || d.FunctionCall.Name != "" || d.FunctionCall.Arguments != "" || d.Reasoning != "" || d.ReasoningContent != "" || d.ReasoningText != "" {
 			return true
+		}
+		for _, detail := range d.ReasoningDetails {
+			if detail.Text != "" {
+				return true
+			}
 		}
 		for _, call := range d.ToolCalls {
 			if call.Function.Name != "" || call.Function.Arguments != "" {
