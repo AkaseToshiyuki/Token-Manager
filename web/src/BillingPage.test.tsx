@@ -79,7 +79,7 @@ describe('billing management page', () => {
       }),
     );
     render(<BillingPage />);
-    const option = await screen.findByRole('option', { name: 'Agent Team（已撤销，仅历史结算）' });
+    const option = await screen.findByRole('option', { name: 'Agent Team（已撤销）' });
     expect(option).toBeTruthy();
     expect(screen.queryByRole('combobox', { name: 'Agent Team 价格版本' })).toBeNull();
     await userEvent.setup().click(screen.getByRole('button', { name: '生成账单' }));

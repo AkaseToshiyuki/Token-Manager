@@ -216,7 +216,6 @@ function ModelEditor({
             />
             <span>
               <strong>启用该逻辑模型</strong>
-              <small>只有启用且存在可用目标时才会对推理面可见</small>
             </span>
           </label>
         </div>
@@ -226,7 +225,7 @@ function ModelEditor({
             id="logical-model-description"
             value={description}
             onChange={(event) => setDescription(event.target.value)}
-            placeholder="说明用途与语义等价范围"
+            placeholder="模型用途"
             disabled={saving}
           />
         </div>
@@ -404,8 +403,7 @@ export default function ModelsPage() {
           ),
         );
         setPhysicalReady(missing.length === 0);
-        if (missing.length)
-          setCatalogIssue('物理目录未完整加载：' + missing.join('、') + '。刷新成功后可编辑路由。');
+        if (missing.length) setCatalogIssue('物理目录加载失败：' + missing.join('、') + '。');
       })
       .catch((cause) => {
         if (active()) {
@@ -419,9 +417,10 @@ export default function ModelsPage() {
 
   useEffect(() => {
     void load();
-    return () => {
+    const invalidate = () => {
       generation.current++;
     };
+    return invalidate;
   }, [load]);
 
   const replace = (resource: LogicalModelResource) => {
@@ -513,7 +512,7 @@ export default function ModelsPage() {
           <Layers3 size={18} />
           <span>
             逻辑模型<strong>{logicalState === 'ready' ? items.length : '—'}</strong>
-            <small>{logicalState === 'ready' ? enabledCount + ' 个已启用' : '等待目录数据'}</small>
+            <small>{logicalState === 'ready' ? enabledCount + ' 个已启用' : '—'}</small>
           </span>
         </article>
         <article>
@@ -538,7 +537,6 @@ export default function ModelsPage() {
                 ? items.reduce((total, item) => total + item.targets.length, 0)
                 : '—'}
             </strong>
-            <small>管理员明确确认语义等价</small>
           </span>
         </article>
       </section>
@@ -583,7 +581,6 @@ export default function ModelsPage() {
               <Layers3 size={23} />
             </span>
             <h3>尚未创建逻辑模型</h3>
-            <p>选择语义等价的物理模型，创建对外模型入口。</p>
           </div>
         ) : (
           <div className="model-grid">

@@ -231,7 +231,7 @@ function PricingEditor({
         )}
         <button className="button button--primary" type="submit" disabled={saving}>
           <Save size={16} />
-          {saving ? '保存中…' : plan ? '创建不可变版本' : '创建方案与版本 1'}
+          {saving ? '保存中…' : plan ? '创建新版本' : '创建方案与版本 1'}
         </button>
       </form>
     </section>
@@ -345,7 +345,6 @@ export default function BillingPage() {
       <section className="management-heading">
         <div>
           <h2>计费与账单</h2>
-          <p>调价仅影响新版本，不改写历史账单。</p>
         </div>
         <div>
           <button
@@ -474,7 +473,7 @@ export default function BillingPage() {
               {subjects.map((key) => (
                 <option key={key.id} value={key.id}>
                   {key.name}
-                  {key.status === 'revoked' ? '（已撤销，仅历史结算）' : ''}
+                  {key.status === 'revoked' ? '（已撤销）' : ''}
                 </option>
               ))}
             </select>

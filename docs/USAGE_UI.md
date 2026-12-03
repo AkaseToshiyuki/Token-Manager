@@ -21,3 +21,5 @@
 运行 `npm --prefix web run build` 后，使用已安装 Chromium 的 Playwright 运行 `node web/usage-browser-smoke.mjs`；若 Playwright 不在当前模块路径下，设置 `TOKENMANAGER_PLAYWRIGHT_MODULE` 为本机 Playwright 或 playwright-core 的 ESM 入口绝对路径。脚本仅在回环地址提供前端产物、在浏览器内拦截 API 并返回合成数据，不连接真实管理服务。它检查 390px 视口、键盘打开时间桶表、切换筛选后真实 CSV 下载、文件内容及公式防护、无额外 API 请求、失败重试和空状态。
 
 成功率分母为成功、失败及取消请求之和，尚无终态时显示未知。模型页独立显示逻辑模型和各后端的物理目录。物理目录加载不完整时提示故障范围，修改绑定须等待目录完整。
+
+管理页文案保留字段、操作、状态与纠错提示。协议边界、计量公式、导出范围及操作原理放在相应契约或部署文档中。

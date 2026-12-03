@@ -152,7 +152,7 @@ export default function AlertsPage() {
       const saved = await updateSMTPSettings(input);
       setSettings(saved);
       setForm(formFromSettings(saved));
-      setNotice('SMTP 设置已保存为新的不可变版本。');
+      setNotice('SMTP 设置已保存。');
     } catch (cause) {
       setError(adminErrorMessage(cause));
     } finally {

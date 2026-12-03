@@ -438,10 +438,6 @@ function SetupPage({
             <UserRoundCog size={29} aria-hidden="true" />
           </span>
           <h1 id="setup-title">创建系统唯一的初始 Owner</h1>
-          <p>
-            TokenManager 不提供默认账户。输入部署时生成的一次性 setup
-            token，成功后初始化入口会永久关闭。
-          </p>
         </section>
 
         <section className="panel auth-card" aria-label="Owner 初始化表单">
@@ -464,7 +460,7 @@ function SetupPage({
                 required
                 aria-describedby="setup-token-help"
               />
-              <small id="setup-token-help">从部署终端或权限为 0600 的 token 文件中获取。</small>
+              <small id="setup-token-help">见部署目录中的 setup-token 文件。</small>
             </div>
             <div className="form-row">
               <div className="form-field">
@@ -506,7 +502,7 @@ function SetupPage({
                 minLength={12}
                 aria-describedby="setup-password-help"
               />
-              <small id="setup-password-help">至少 12 个字符，建议使用密码管理器生成。</small>
+              <small id="setup-password-help">至少 12 个字符。</small>
             </div>
             <div className="form-field">
               <label htmlFor="setup-password-confirmation">确认密码</label>
@@ -580,7 +576,6 @@ function LoginPage({
             <LogIn size={29} aria-hidden="true" />
           </span>
           <h1 id="login-title">登录 TokenManager</h1>
-          <p>使用管理员账户登录，不支持推理 API Key。</p>
         </section>
 
         <section className="panel auth-card" aria-label="管理员登录表单">
@@ -672,7 +667,7 @@ function PlannedPage({ page }: { page: DashboardPage }) {
           <Icon size={28} strokeWidth={1.6} />
         </span>
         <h2>{meta.title}</h2>
-        <p>规划中，暂未开放。</p>
+        <p>规划中</p>
       </section>
       <a className="back-link" href={pageHref('overview')}>
         返回运行总览
@@ -713,9 +708,9 @@ export default function App() {
           status: 'anonymous',
           notice:
             reason === 'csrf_missing'
-              ? '安全令牌缺失，请重新登录；原会话尚未撤销。'
+              ? '退出未完成，请重新登录。'
               : reason === 'logout'
-                ? '你已安全退出管理控制台。'
+                ? '已退出登录。'
                 : '管理会话已结束，请重新登录。',
         });
         replacePage('login');
@@ -824,7 +819,7 @@ export default function App() {
     return (
       <SetupPage
         onComplete={(session) => {
-          setAuth({ status: 'authenticated', session, notice: 'Owner 已创建并安全登录。' });
+          setAuth({ status: 'authenticated', session, notice: 'Owner 已创建。' });
           replacePage('overview');
         }}
         onRecheck={() => void bootstrap()}

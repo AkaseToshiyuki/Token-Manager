@@ -314,7 +314,6 @@ function KeyEditor({
         </fieldset>
         <fieldset className="key-model-field">
           <legend>逻辑模型权限</legend>
-          <p>仅可访问勾选的模型；不勾选则无模型权限。</p>
           {logicalModels.length === 0 && unavailableGrants.length === 0 ? (
             <div className="key-model-field__empty">尚无可授权的逻辑模型，请先建立模型路由池。</div>
           ) : (
@@ -361,7 +360,7 @@ function KeyEditor({
             onChange={(event) => set('expiresAt', event.target.value)}
             disabled={saving}
           />
-          <small>留空表示永不过期；撤销仍会立即生效。</small>
+          <small>留空表示长期有效。</small>
         </div>
         <div className="key-limit-grid">
           {limitFields.map(([field, label, placeholder]) => (
@@ -452,9 +451,8 @@ export function SecretDialog({
         <div className="secret-dialog__icon">
           <KeyRound size={24} />
         </div>
-        <span className="eyebrow">敏感凭据 · 60 秒后自动关闭</span>
+        <span className="eyebrow">60 秒后关闭</span>
         <h2 id="secret-title">{title}</h2>
-        <p>请勿将完整 Key 分享给无关人员。</p>
         <code className="secret-value">{value}</code>
         {children}
         <div className="secret-dialog__actions">
@@ -522,7 +520,7 @@ function RotationDialog({
           <RotateCw size={24} />
         </div>
         <h2 id="rotate-title">轮换 {resource.name}</h2>
-        <p>新 Key 会立即生效，旧 Key 仅在下方重叠窗口内继续可用。</p>
+        <p>选择旧 Key 的有效时长。</p>
         {error && (
           <div className="form-alert" role="alert">
             <AlertTriangle size={16} />
@@ -777,7 +775,6 @@ export default function APIKeysPage() {
           <KeyRound size={18} />
           <span>
             活动 Key<strong>{keysReady ? items.length : '—'}</strong>
-            <small>撤销后立即移出</small>
           </span>
         </article>
         <article>
@@ -853,7 +850,6 @@ export default function APIKeysPage() {
               <KeyRound size={23} />
             </span>
             <h3>尚未创建 API Key</h3>
-            <p>创建 Key 并分配模型权限后即可调用。</p>
           </div>
         ) : (
           <div className="key-grid">

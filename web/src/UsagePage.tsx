@@ -301,7 +301,7 @@ function RuntimePressurePanel({
             <Gauge size={16} />
             实时路由压力
           </h2>
-          <small>全局状态，不受用量筛选影响</small>
+          <small>全部后端</small>
         </div>
         <div className="runtime-pressure__queue">
           <strong>{pressure.queue.waiting}</strong>
@@ -319,7 +319,7 @@ function RuntimePressurePanel({
         </div>
       )}
       {pressure.targets.length === 0 ? (
-        <p className="usage-dimension__empty">进程启动后尚未产生调度目标状态。</p>
+        <p className="usage-dimension__empty">暂无调度记录。</p>
       ) : (
         <div className="usage-table-wrap">
           <table className="usage-table runtime-pressure__table">
@@ -367,8 +367,7 @@ function RuntimePressurePanel({
         </div>
       )}
       <small className="runtime-pressure__updated">
-        快照时间 {new Date(pressure.generated_at).toLocaleString('zh-CN')} ·
-        刷新页面数据可获取新状态
+        更新于 {new Date(pressure.generated_at).toLocaleString('zh-CN')}
       </small>
     </section>
   );
@@ -496,7 +495,6 @@ export default function UsagePage() {
       <section className="usage-heading">
         <div>
           <h2>用量分析</h2>
-          <p>CSV 包含当前筛选的汇总、时间桶与维度统计，不含实时压力或逐请求明细。</p>
         </div>
         <div className="usage-actions">
           <button

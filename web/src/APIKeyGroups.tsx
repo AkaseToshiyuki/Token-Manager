@@ -59,7 +59,7 @@ function GroupEditor({
     }
     if (
       window.confirm(
-        `将修改“${group.name}”中 ${group.member_ids.length} 个 Key 的所选限额；未选字段保持原值。确认应用？`,
+        `将修改“${group.name}”中 ${group.member_ids.length} 个 Key 的所选限额。确认应用？`,
       )
     ) {
       setError('');
@@ -95,15 +95,13 @@ function GroupEditor({
           className="text-button"
           type="button"
           onClick={() => {
-            if (window.confirm('仅删除分组，不撤销 Key，也不改变现有限额。确认删除？'))
-              void onChange({ delete: true });
+            if (window.confirm(`删除分组“${group.name}”？`)) void onChange({ delete: true });
           }}
         >
           删除分组
         </button>
       </form>
       <h3>分组成员</h3>
-      <p>一个 Key 只能属于一个分组；加入分组不会自动覆盖限额。</p>
       <div className="key-group-members">
         {keys.map((key) => (
           <label key={key.id}>
@@ -133,7 +131,7 @@ function GroupEditor({
         保存成员
       </button>
       <h3>批量修改限额</h3>
-      <p>以下操作仅应用于已保存的成员，每个 Key 独立计数，不共享配额。</p>
+      <p>按成员分别设置限额。</p>
       <div className="key-group-limits">
         {fields.map(([field, label]) => {
           const input = limits[field] ?? { action: 'keep', value: '' };

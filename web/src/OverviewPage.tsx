@@ -116,10 +116,7 @@ export default function OverviewPage() {
           <div>
             <strong>部分数据暂不可用</strong>
             <p>
-              {error}{' '}
-              {report || pressure
-                ? '已保留上次数据；这些数值可能已过期。'
-                : '未知指标以 — 显示，请稍后刷新。'}
+              {error} {report || pressure ? '显示上次数据。' : '请稍后刷新。'}
             </p>
           </div>
         </div>
@@ -177,7 +174,6 @@ export default function OverviewPage() {
               </dd>
             </div>
           </dl>
-          <p className="overview-footnote">仅统计已收到的完整 usage；— 表示暂无数据。</p>
         </section>
 
         <section className="panel overview-links" aria-label="运营快捷入口">

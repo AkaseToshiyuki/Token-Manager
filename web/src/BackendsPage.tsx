@@ -104,7 +104,6 @@ function BackendSummary({ items }: { items: BackendResource[] }) {
         <ShieldCheck size={18} />
         <span>
           健康后端<strong>{healthy}</strong>
-          <small>已启用且健康</small>
         </span>
       </article>
       <article>
@@ -117,7 +116,6 @@ function BackendSummary({ items }: { items: BackendResource[] }) {
         <AlertTriangle size={18} />
         <span>
           需要关注<strong>{attention}</strong>
-          <small>已启用且状态异常</small>
         </span>
       </article>
     </section>
@@ -313,10 +311,7 @@ function BackendForm({
             placeholder="http://localhost:8000"
             required
           />
-          <small>
-            填写网关可达的 HTTP(S) 地址，可带 /v1。Ollama 和 LM Studio 选通用模式； 常见端口分别为
-            11434 和 1234，不要填写 /api/chat 或 /chat/completions。
-          </small>
+          <small>填写服务根地址或 /v1 地址。</small>
         </div>
         <div className="form-row">
           <div className="form-field">
@@ -341,13 +336,8 @@ function BackendForm({
               value={form.secret}
               onChange={(event) => set('secret', event.target.value)}
               disabled={saving || testing || form.credential !== 'bearer'}
-              placeholder="不会回显或持久化在浏览器"
             />
-            <small>
-              {editing?.credential.configured
-                ? '已保存加密凭据。更改协议、主机或端口时，请为新地址重新输入 Bearer Token 或选择无鉴权。'
-                : '提交或测试后立即从表单清除。'}
-            </small>
+            <small>{editing?.credential.configured ? '更换服务地址时请重新填写凭据。' : ''}</small>
           </div>
         </div>
         <label className="backend-toggle">
@@ -359,7 +349,7 @@ function BackendForm({
           />
           <span>
             <strong>{editing ? '启用此后端' : '创建后启用'}</strong>
-            <small>启用会要求连接探测成功；停用草稿不会访问上游。</small>
+            <small>启用时测试连接。</small>
           </span>
         </label>
         <div className="backend-form__actions">
@@ -517,11 +507,7 @@ export default function BackendsPage() {
     setItems((current) => current.map((item) => (item.id === backend.id ? backend : item)));
 
   const mutate = async (backend: BackendResource, operation: 'probe' | 'toggle' | 'archive') => {
-    if (
-      operation === 'archive' &&
-      !window.confirm(`归档“${backend.name}”？归档后不会继续参与监测。`)
-    )
-      return;
+    if (operation === 'archive' && !window.confirm(`归档“${backend.name}”并停止监测？`)) return;
     setBusyID(backend.id);
     setError('');
     setNotice('');
@@ -637,9 +623,6 @@ export default function BackendsPage() {
               <Server size={25} />
             </span>
             <h3>尚未登记推理后端</h3>
-            <p>
-              添加 llama.cpp、vLLM、SGLang，或通过 OpenAI 兼容模式接入 Ollama、LM Studio 等服务。
-            </p>
             <button
               className="button button--primary"
               type="button"

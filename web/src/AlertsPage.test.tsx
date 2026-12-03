@@ -130,7 +130,7 @@ describe('alert and SMTP management page', () => {
     await user.type(screen.getByLabelText('发件地址'), 'mailer@example.test');
     await user.type(screen.getByLabelText('收件人（每行一个，最多 20 个）'), 'owner@example.test');
     await user.click(screen.getByRole('button', { name: '保存新版本' }));
-    expect(await screen.findByText('SMTP 设置已保存为新的不可变版本。')).toBeTruthy();
+    expect(await screen.findByText('SMTP 设置已保存。')).toBeTruthy();
     expect((screen.getByLabelText('SMTP 密码') as HTMLInputElement).value).toBe('');
     expect(document.body.textContent).not.toContain('smtp-secret-value');
     await user.click(screen.getByRole('button', { name: '发送测试' }));

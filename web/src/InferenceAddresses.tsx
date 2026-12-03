@@ -10,11 +10,6 @@ export default function InferenceAddresses({
   return (
     <section className="inference-addresses" aria-label="模型调用地址">
       <h3>模型调用地址</h3>
-      {listeners && (
-        <p>
-          下列为网关原生 HTTP 直连地址，不加密传输。远程客户端请使用部署者确认的 HTTPS 推理入口。
-        </p>
-      )}
       {listeners ? (
         (['openai', 'claude'] as const).map((scope) => {
           const ep = listeners[scope];
@@ -36,17 +31,7 @@ export default function InferenceAddresses({
               {scopes && (
                 <small> · {scopes.includes(scope) ? '此 Key 已开通' : '此 Key 未开通'}</small>
               )}
-              {!ep.host && (
-                <p>
-                  按当前管理页主机名和推理监听端口推导，未验证可达性。经反向代理时应以部署者确认的
-                  TLS Base URL 为准。
-                </p>
-              )}
-              {loopback && (
-                <p>
-                  仅在网关本机或已配置的本地隧道使用；在另一台机器上，此回环地址指向那台机器自身。
-                </p>
-              )}
+              {loopback && <small>本机地址</small>}
               <div>
                 Base URL：<code>{base}</code>
               </div>

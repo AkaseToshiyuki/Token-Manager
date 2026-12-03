@@ -78,7 +78,7 @@ describe('API Key management page', () => {
       />,
     );
     expect(screen.getByText('http://127.0.0.1:9091/v1')).toBeTruthy();
-    expect(screen.getByText(/此回环地址指向那台机器自身/)).toBeTruthy();
+    expect(screen.getByText(/本机地址/)).toBeTruthy();
     expect(screen.queryByText(/未验证可达性/)).toBeNull();
     expect(fetcher).not.toHaveBeenCalled();
   });
@@ -297,9 +297,9 @@ describe('API Key management page', () => {
       'http://' + window.location.hostname + ':19091/v1/chat/completions',
     );
     expect(dialog.textContent).toContain('http://[::1]:19092/v1/messages');
-    expect(dialog.textContent).toContain('未验证可达性');
-    expect(dialog.textContent).toContain('此回环地址指向那台机器自身');
-    expect(dialog.textContent).toContain('HTTPS 推理入口');
+    expect(dialog.textContent).toContain('Base URL');
+    expect(dialog.textContent).toContain('本机地址');
+    expect(dialog.textContent).toContain('POST');
     expect(dialog.textContent).toContain('此 Key 已开通');
     expect(dialog.textContent).toContain('此 Key 未开通');
     expect(await screen.findByText(initialRaw)).toBeTruthy();
