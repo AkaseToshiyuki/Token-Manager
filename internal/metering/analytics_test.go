@@ -28,10 +28,11 @@ func TestQueryUsageAggregatesAndFillsBuckets(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := fixture.clock.Add(20 * time.Millisecond)
+	last := first.Add(10 * time.Millisecond)
 	*fixture.clock = fixture.clock.Add(60 * time.Millisecond)
 	if err := fixture.repository.Finalize(ctx, FinalizeInput{
 		RequestID: request.ID, AttemptID: attempt.ID, Status: StatusSucceeded, HTTPStatus: 200,
-		FirstTokenAt: &first, CompletedAt: *fixture.clock,
+		FirstTokenAt: &first, LastTokenAt: &last, CompletedAt: *fixture.clock,
 		Usage:          &Usage{InputTokens: 8, OutputTokens: 2, Source: UsageUpstream, Accuracy: UsageExact},
 		TimingAccuracy: TimingExact,
 	}); err != nil {
@@ -76,6 +77,12 @@ func TestQueryUsageAggregatesAndFillsBuckets(t *testing.T) {
 		len(report.ByBackend) != 1 || report.ByBackend[0].Name != "Backend One" ||
 		report.ByBackend[0].Requests != 1 || report.ByBackend[0].TotalTokens != 10 {
 		t.Fatalf("dimensions=%+v/%+v/%+v", report.ByAPIKey, report.ByModel, report.ByBackend)
+	}
+
+	for _, metric := range []*int64{report.Summary.AverageOutputTPSM, report.ByBackend[0].AverageOutputTPSM} {
+		if metric == nil || *metric != 200000 {
+			t.Fatalf("expected 200 tokens/s over 10ms, got %v", metric)
+		}
 	}
 
 	backendReport, err := fixture.repository.QueryUsage(ctx, UsageQuery{

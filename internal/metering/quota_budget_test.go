@@ -132,9 +132,10 @@ func TestRecoverInterruptedOldAttemptPreservesReservation(t *testing.T) {
 		}
 	}
 	var charge, count int
+	var missingDuration bool
 	var status, reason string
-	err = f.database.DB().QueryRow(`SELECT quota_charge_tokens,(SELECT count(*) FROM usage_records),ba.status,lr.error_code FROM logical_requests lr JOIN backend_attempts ba ON ba.request_id=lr.id`).Scan(&charge, &count, &status, &reason)
-	if err != nil || charge != 512 || count != 0 || status != "failed" || reason != "process_interrupted" {
+	err = f.database.DB().QueryRow(`SELECT quota_charge_tokens,(SELECT count(*) FROM usage_records),ba.status,lr.error_code,lr.generation_duration_us IS NULL FROM logical_requests lr JOIN backend_attempts ba ON ba.request_id=lr.id`).Scan(&charge, &count, &status, &reason, &missingDuration)
+	if err != nil || charge != 512 || count != 0 || status != "failed" || reason != "process_interrupted" || !missingDuration {
 		t.Fatalf("recovered=%d/%d/%s/%s err=%v", charge, count, status, reason, err)
 	}
 }
