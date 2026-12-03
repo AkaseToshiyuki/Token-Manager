@@ -105,6 +105,7 @@ type Lease struct {
 
 // Observation is the bounded result used to update prediction history.
 type Observation struct {
+	SkipTiming         bool
 	Success            bool
 	TimeToFirstToken   time.Duration
 	OutputTokens       int64
@@ -216,7 +217,12 @@ func (broker *Broker) tryAcquireLocked(
 	estimatedWork float64,
 ) (*Lease, error) {
 	active := make(map[generationKey]struct{}, len(keys))
-	for _, key := range keys {
+	predict := true
+	for i, key := range keys {
+		state := broker.states[key]
+		if state == nil || (state.inflight < candidates[i].MaxConcurrency && state.ewmaOutputTPS <= 0) {
+			predict = false
+		}
 		active[key] = struct{}{}
 	}
 	logicalModelID := candidates[0].LogicalModelID
@@ -243,7 +249,7 @@ func (broker *Broker) tryAcquireLocked(
 		if state.inflight >= candidate.MaxConcurrency {
 			continue
 		}
-		score := predictionScore(state, estimatedWork)
+		score := predictionScore(state, estimatedWork, predict)
 		if score+scoreEpsilon < selectedScore {
 			selected = index
 			selectedScore = score
@@ -303,9 +309,9 @@ func (broker *Broker) containsWaiterLocked(target *waiter) bool {
 	return false
 }
 
-func predictionScore(state *targetState, estimatedWork float64) float64 {
+func predictionScore(state *targetState, estimatedWork float64, predict bool) float64 {
 	weight := float64(state.candidate.Weight)
-	if state.samples == 0 || !finitePositive(state.ewmaOutputTPS) {
+	if !predict {
 		return (float64(state.inflight+1) + state.errorPenalty) / weight
 	}
 	return (state.ewmaTTFT + (state.inflightWork+estimatedWork)/state.ewmaOutputTPS + state.errorPenalty) / weight
@@ -360,6 +366,10 @@ func (broker *Broker) complete(key generationKey, work float64, observation Obse
 		state.errorPenalty = math.Min(maximumErrorPenalty, state.errorPenalty+1)
 		return
 	}
+	state.errorPenalty *= 0.5
+	if observation.SkipTiming {
+		return
+	}
 	ttft := observation.TimeToFirstToken.Seconds()
 	if state.samples == 0 {
 		state.ewmaTTFT = ttft
@@ -375,7 +385,6 @@ func (broker *Broker) complete(key generationKey, work float64, observation Obse
 		}
 	}
 	state.samples++
-	state.errorPenalty *= 0.5
 }
 
 func ewma(previous, observation float64) float64 {

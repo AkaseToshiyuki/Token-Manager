@@ -94,6 +94,7 @@ type FinalizeInput struct {
 	HTTPStatus     int
 	UpstreamStatus *int
 	ErrorCode      string
+	LastTokenAt    *time.Time
 	FirstTokenAt   *time.Time
 	CompletedAt    time.Time
 	Usage          *Usage

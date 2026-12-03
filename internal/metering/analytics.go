@@ -191,7 +191,7 @@ SELECT COUNT(*),
        COALESCE(SUM(lr.total_tokens), 0),
        COALESCE(SUM(CASE WHEN lr.usage_accuracy = 'exact' THEN lr.total_tokens ELSE 0 END), 0),
        COALESCE(SUM(CASE WHEN lr.usage_accuracy = 'estimated' THEN lr.total_tokens ELSE 0 END), 0),
-       AVG(lr.queue_duration_us), AVG(lr.ttft_us), AVG(lr.output_tps_milli)
+       AVG(lr.queue_duration_us), AVG(CASE WHEN lr.timing_accuracy='exact' THEN lr.ttft_us END), AVG(CASE WHEN lr.timing_accuracy='exact' THEN lr.output_tps_milli END)
 `
 
 func queryLogicalUsageMetrics(ctx context.Context, db *sql.DB, where string, arguments ...any) (UsageMetrics, error) {
@@ -248,7 +248,7 @@ SELECT (lr.accepted_at / ?) * ? AS bucket_start,
        COALESCE(SUM(lr.total_tokens), 0),
        COALESCE(SUM(CASE WHEN lr.usage_accuracy = 'exact' THEN lr.total_tokens ELSE 0 END), 0),
        COALESCE(SUM(CASE WHEN lr.usage_accuracy = 'estimated' THEN lr.total_tokens ELSE 0 END), 0),
-       AVG(lr.queue_duration_us), AVG(lr.ttft_us), AVG(lr.output_tps_milli)
+       AVG(lr.queue_duration_us), AVG(CASE WHEN lr.timing_accuracy='exact' THEN lr.ttft_us END), AVG(CASE WHEN lr.timing_accuracy='exact' THEN lr.output_tps_milli END)
 `+logicalUsageWhere+`
 GROUP BY bucket_start ORDER BY bucket_start`, append([]any{bucketMS, bucketMS}, arguments...)...)
 	if err != nil {
@@ -316,7 +316,7 @@ SELECT dimension.id, dimension.name,
 	   COALESCE(SUM(lr.total_tokens), 0) AS total_tokens,
        COALESCE(SUM(CASE WHEN lr.usage_accuracy = 'exact' THEN lr.total_tokens ELSE 0 END), 0),
        COALESCE(SUM(CASE WHEN lr.usage_accuracy = 'estimated' THEN lr.total_tokens ELSE 0 END), 0),
-       AVG(lr.queue_duration_us), AVG(lr.ttft_us), AVG(lr.output_tps_milli)
+       AVG(lr.queue_duration_us), AVG(CASE WHEN lr.timing_accuracy='exact' THEN lr.ttft_us END), AVG(CASE WHEN lr.timing_accuracy='exact' THEN lr.output_tps_milli END)
 FROM filtered lr
 JOIN ` + table + ` dimension ON dimension.id = lr.` + foreignKey + `
 GROUP BY dimension.id, dimension.name
@@ -373,10 +373,8 @@ SELECT b.id, b.name,
        COALESCE(SUM(CASE WHEN ba.usage_accuracy = 'exact' THEN ba.total_tokens ELSE 0 END), 0),
        COALESCE(SUM(CASE WHEN ba.usage_accuracy = 'estimated' THEN ba.total_tokens ELSE 0 END), 0),
        NULL,
-       AVG(CASE WHEN ba.first_token_at IS NOT NULL THEN (ba.first_token_at - ba.started_at) * 1000 END),
-       AVG(CASE WHEN ba.first_token_at IS NOT NULL AND ba.completed_at > ba.first_token_at
-                AND ba.output_tokens IS NOT NULL
-                THEN ba.output_tokens * 1000000000.0 / ((ba.completed_at - ba.first_token_at) * 1000) END)
+       AVG(CASE WHEN lr.timing_accuracy='exact' AND ba.first_token_at IS NOT NULL THEN (ba.first_token_at - ba.started_at) * 1000 END),
+       AVG(CASE WHEN lr.timing_accuracy='exact' AND lr.attempt_count=1 THEN lr.output_tps_milli END)
 FROM backend_attempts ba
 JOIN logical_requests lr ON lr.id = ba.request_id
 JOIN backends b ON b.id = ba.backend_id

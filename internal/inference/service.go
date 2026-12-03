@@ -277,21 +277,20 @@ func (service *Service) proxyInference(
 		operationErr = credentialErr
 	}
 
-	observation := scheduler.Observation{Success: operationErr == nil && forwarded.Completed}
-	if !forwarded.FirstTokenAt.IsZero() {
-		observation.TimeToFirstToken = forwarded.FirstTokenAt.Sub(startedAt)
-		if observation.TimeToFirstToken < 0 {
-			observation.TimeToFirstToken = 0
+	if request.Context().Err() != nil {
+		lease.Release()
+	} else {
+		obs := scheduler.Observation{Success: operationErr == nil && forwarded.Completed,
+			SkipTiming: !stream || forwarded.FirstTokenAt.IsZero()}
+		if !obs.SkipTiming {
+			obs.TimeToFirstToken = max(0, forwarded.FirstTokenAt.Sub(startedAt))
+			if duration := forwarded.LastTokenAt.Sub(forwarded.FirstTokenAt); duration > 0 && forwarded.UsageObserved {
+				obs.OutputTokens = forwarded.OutputTokens
+				obs.GenerationDuration = duration
+			}
 		}
+		_ = lease.Complete(obs)
 	}
-	observation.OutputTokens = forwarded.OutputTokens
-	if observation.OutputTokens > 0 {
-		observation.GenerationDuration = service.now().Sub(forwarded.FirstTokenAt)
-		if observation.GenerationDuration <= 0 {
-			observation.GenerationDuration = time.Nanosecond
-		}
-	}
-	_ = lease.Complete(observation)
 	if operationErr == nil {
 		return
 	}

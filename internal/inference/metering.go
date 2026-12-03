@@ -116,6 +116,7 @@ func (session *meterSession) finalize(
 	if !forwarded.FirstTokenAt.IsZero() {
 		first := forwarded.FirstTokenAt
 		input.FirstTokenAt = &first
+		input.LastTokenAt = &forwarded.LastTokenAt
 		if session.stream {
 			input.TimingAccuracy = metering.TimingExact
 		} else {

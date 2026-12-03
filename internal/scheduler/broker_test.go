@@ -70,18 +70,21 @@ func TestBrokerPredictionUsesTTFTTPSAndRecentErrors(t *testing.T) {
 	fast := candidate("fast", 100, 1)
 	slow := candidate("slow", 100, 1)
 
-	fastTraining, err := broker.TryAcquire([]Candidate{fast}, 10)
+	pool := []Candidate{fast, slow}
+	fastTraining, err := broker.TryAcquire(pool, 10)
 	if err != nil {
 		t.Fatal(err)
+	}
+	slowTraining, err := broker.TryAcquire(pool, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fastTraining.Candidate() != fast || slowTraining.Candidate() != slow {
+		t.Fatal("training leases selected wrong targets")
 	}
 	if err := fastTraining.Complete(Observation{
-		Success: true, TimeToFirstToken: 100 * time.Millisecond,
-		OutputTokens: 100, GenerationDuration: time.Second,
+		Success: true, TimeToFirstToken: 100 * time.Millisecond, OutputTokens: 100, GenerationDuration: time.Second,
 	}); err != nil {
-		t.Fatal(err)
-	}
-	slowTraining, err := broker.TryAcquire([]Candidate{slow}, 10)
-	if err != nil {
 		t.Fatal(err)
 	}
 	if err := slowTraining.Complete(Observation{
@@ -95,9 +98,13 @@ func TestBrokerPredictionUsesTTFTTPSAndRecentErrors(t *testing.T) {
 	if err != nil || selected.Candidate().TargetID != fast.TargetID {
 		t.Fatalf("predicted selection = %+v, %v", selected, err)
 	}
+	busySlow, err := broker.TryAcquire(pool, 10)
+	if err != nil || busySlow.Candidate() != slow {
+		t.Fatal("expected slow target while fast is busy")
+	}
 	selected.Release()
 	for range 6 {
-		failure, err := broker.TryAcquire([]Candidate{fast}, 1)
+		failure, err := broker.TryAcquire(pool, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,6 +112,7 @@ func TestBrokerPredictionUsesTTFTTPSAndRecentErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	busySlow.Release()
 	selected, err = broker.TryAcquire([]Candidate{fast, slow}, 100)
 	if err != nil || selected.Candidate().TargetID != slow.TargetID {
 		t.Fatalf("error-penalized selection = %+v, %v", selected, err)
@@ -436,4 +444,32 @@ func waitForQueued(t *testing.T, broker *Broker, expected int) {
 		runtime.Gosched()
 	}
 	t.Fatalf("queue did not reach %d: %+v", expected, broker.QueueSnapshot())
+}
+
+func TestColdTargetReceivesSamples(t *testing.T) {
+	b := NewBroker()
+	a, c := candidate("warm", 100, 1), candidate("cold", 100, 1)
+	obs := Observation{Success: true, TimeToFirstToken: 50 * time.Millisecond, OutputTokens: 100, GenerationDuration: time.Second}
+	l, e := b.TryAcquire([]Candidate{a}, 32)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = l.Complete(obs); e != nil {
+		t.Fatal(e)
+	}
+	counts := map[string]int{}
+	for i := 0; i < 20; i++ {
+		l, e := b.TryAcquire([]Candidate{a, c}, 32)
+		if e != nil {
+			t.Fatal(e)
+		}
+		counts[l.Candidate().TargetID]++
+		if e = l.Complete(obs); e != nil {
+			t.Fatal(e)
+		}
+	}
+	t.Logf("same weight and idle capacity, 20 sequential requests: warm=%d cold=%d", counts["warm"], counts["cold"])
+	if counts["cold"] == 0 {
+		t.Error("cold target never obtains first observation")
+	}
 }

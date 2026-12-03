@@ -417,7 +417,14 @@ func (repository *Repository) normalizeFinal(
 	}
 	if first != nil {
 		ttft := (*first - request.acceptedAt) * 1000
-		generation := (completedMS - *first) * 1000
+		last := completedMS
+		if input.LastTokenAt != nil {
+			last = input.LastTokenAt.UnixMilli()
+			if last < *first || last > completedMS {
+				return normalizedFinal{}, ErrInvalidInput
+			}
+		}
+		generation := (last - *first) * 1000
 		normalized.TTFTUS = &ttft
 		normalized.GenerationDurationUS = &generation
 		if input.Usage != nil && generation > 0 {
