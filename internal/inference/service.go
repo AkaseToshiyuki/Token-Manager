@@ -262,7 +262,7 @@ func (service *Service) proxyInference(
 				if meterSession != nil {
 					meterSession.upstreamStatus = &status
 				}
-				forwarded, forwardErr = forward(response, upstream, dispatch.Name, service.now)
+				forwarded, forwardErr = forward(clientResponseWriter{response}, upstream, dispatch.Name, service.now)
 				return forwardErr
 			})
 			if forwardErr != nil {
@@ -277,7 +277,7 @@ func (service *Service) proxyInference(
 		operationErr = credentialErr
 	}
 
-	if request.Context().Err() != nil {
+	if !dispatched || request.Context().Err() != nil || errors.Is(operationErr, errClientWrite) {
 		lease.Release()
 	} else {
 		obs := scheduler.Observation{Success: operationErr == nil && forwarded.Completed,

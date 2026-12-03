@@ -46,6 +46,9 @@ func TestCompletedUpstreamUsageSurvivesClientWriteFailure(t *testing.T) {
 			if len(meter.finals) != 1 {
 				t.Fatalf("finalizations: %d", len(meter.finals))
 			}
+			if targets := service.broker.Snapshot(); len(targets) != 1 || targets[0].ErrorPenalty != 0 || targets[0].Inflight != 0 {
+				t.Fatalf("downstream failure changed target health or capacity: %+v", targets)
+			}
 			final := meter.finals[0]
 			if final.Status != metering.StatusFailed || final.Usage == nil || final.Usage.InputTokens != 5 || final.Usage.OutputTokens != 2 {
 				t.Fatalf("lost usage or incorrect success: %+v", final)

@@ -26,7 +26,33 @@ var (
 	errUpstreamOverloaded      = errors.New("upstream overloaded")
 	errUpstreamRejected        = errors.New("upstream rejected request")
 	errUpstreamFailed          = errors.New("upstream failed")
+	errClientWrite             = errors.New("client response write failed")
 )
+
+// Classify downstream failures at the writer, independently of when the
+// server receives the client cancellation signal.
+type clientResponseWriter struct{ http.ResponseWriter }
+
+func (w clientResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w clientResponseWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		err = errors.Join(errClientWrite, err)
+	}
+	return n, err
+}
+
+func (w clientResponseWriter) FlushError() error {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return errors.Join(errClientWrite, err)
+	}
+	return err
+}
 
 type responseObservation struct {
 	Started       bool
