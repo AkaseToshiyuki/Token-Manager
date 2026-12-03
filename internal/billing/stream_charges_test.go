@@ -1,0 +1,82 @@
+package billing
+
+import (
+	"context"
+	"database/sql"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/inference"
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
+	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
+)
+
+type localCatalog struct{ url string }
+
+func (c localCatalog) GetDispatchModel(context.Context, string, []string) (catalog.DispatchModel, error) {
+	return catalog.DispatchModel{ID: "logical-1", Name: "logical/chat", Revision: 1, Targets: []catalog.DispatchTarget{
+		{PhysicalModelID: "physical-1", BackendID: "backend-1", BackendRevision: 1, BaseURL: c.url, UpstreamModelID: "unit", Weight: 1, MaxConcurrency: 1}}}, nil
+}
+func (c localCatalog) WithEnabledCredentialAtRevision(_ context.Context, _ string, _ int64, f func(catalog.CredentialType, []byte) error) error {
+	return f(catalog.CredentialNone, nil)
+}
+func assignStreamPrice(t *testing.T, f billingFixture) {
+	t.Helper()
+	plan, err := f.repository.CreatePlan(f.ctx, CreatePlanInput{Name: "Audit", Currency: "CNY", Version: VersionInput{DefaultInputRate: 1000000, DefaultOutputRate: 2000000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.repository.SetAssignment(f.ctx, "key-1", "", plan.Versions[0].ID); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestStreamCustomerCharges(t *testing.T) {
+	cases := []struct {
+		name, wire string
+		code       int
+		amount     int64
+	}{
+		{"partial-after-complete", "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\ndata: {\"choices\":[],\"usage\":{\"completion_tokens\":7}}\n\ndata: [DONE]\n\n", 200, 9},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBillingFixture(t)
+			assignStreamPrice(t, f)
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, tc.wire)
+			}))
+			defer up.Close()
+			meter, err := metering.NewRepository(f.database.DB())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := inference.NewService(localCatalog{up.URL}, scheduler.NewBroker(), inference.Options{Meter: meter})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"logical/chat","messages":[{"role":"user","content":"x"}],"stream":true}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			s.ServeChat(w, req, apikey.Principal{APIKeyID: "key-1", Revision: 1, ModelGrants: []string{"logical-1"}})
+			var status string
+			var first sql.NullInt64
+			var amount int64
+			var n int64
+			var in, out sql.NullInt64
+			err = f.database.DB().QueryRow("SELECT status, first_token_at, (SELECT COUNT(*) FROM billing_ledger), COALESCE((SELECT SUM(total_amount) FROM billing_ledger),0),input_tokens,output_tokens FROM logical_requests").Scan(&status, &first, &n, &amount, &in, &out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("http=%d status=%s first_token=%t persisted_usage=(%d,%d) ledger_rows=%d ledger_amount=%d expected=%d", w.Code, status, first.Valid, in.Int64, out.Int64, n, amount, tc.amount)
+			if w.Code != tc.code || amount != tc.amount {
+				t.Error("client outcome and customer charge do not satisfy priced stream contract")
+			}
+		})
+	}
+}

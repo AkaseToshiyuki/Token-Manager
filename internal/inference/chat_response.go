@@ -128,7 +128,7 @@ func forwardChatSSE(
 			return err
 		}
 		defer clear(rewritten)
-		if outputTokens > observation.OutputTokens {
+		if !observation.UsageObserved && outputTokens > observation.OutputTokens {
 			observation.OutputTokens = outputTokens
 		}
 		if usageObserved {

@@ -93,3 +93,5 @@ GET /api/admin/v1/usage?from=<unix-ms>&to=<unix-ms>&bucket=minute|hour|day
 - 端点只接受有效 Owner 管理会话，不接受推理 API Key；响应设置 `Cache-Control: no-store`。
 
 首个实现直接从不可变原始记录聚合，适合单实例 V1。Web 提供 1 小时、24 小时、7 天和 30 天窗口，Token 柱状图、计量覆盖率、成功率、queue/TTFT/TPS，以及 Key/LogicalModel/Backend 维度表；预计算 rollup、CSV 和保留策略仍为规划。
+
+精确流式用量取同一有效上游帧中同时出现的输入和输出计数。后续完整帧可更新该观测；单字段帧仅可用于协议进度显示。

@@ -130,3 +130,19 @@ func TestStreamUsageSurvivesInterruptedResponse(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudePartialUsageDoesNotReplaceOrCreateExactPair(t *testing.T) {
+	for _, tc := range []struct {
+		first string
+		exact bool
+	}{
+		{`{"prompt_tokens":5,"completion_tokens":2}`, true},
+		{`{"prompt_tokens":5}`, false},
+	} {
+		stream := wire(`{"id":"x","choices":[{"delta":{"content":"x"}}],"usage":`+tc.first+`}`, `{"id":"x","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":7}}`, "[DONE]")
+		obs, err := forwardClaudeSSE(httptest.NewRecorder(), strings.NewReader(stream), "chat", time.Now)
+		if err != nil || obs.UsageObserved != tc.exact || tc.exact && (obs.InputTokens != 5 || obs.OutputTokens != 2) {
+			t.Fatalf("observation=%+v err=%v", obs, err)
+		}
+	}
+}
