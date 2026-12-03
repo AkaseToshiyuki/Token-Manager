@@ -139,15 +139,16 @@ function UsageSummary({ metrics }: { metrics: UsageMetrics }) {
 
 function UsageChart({ report }: { report: UsageReport }) {
   const maximum = Math.max(1, ...report.series.map((item) => item.total_tokens));
+  const showDate = report.bucket === 'day' || report.to - report.from > 24 * 60 * 60_000;
   const dateFormatter = useMemo(
     () =>
       new Intl.DateTimeFormat('zh-CN', {
-        month: report.bucket === 'day' ? '2-digit' : undefined,
-        day: report.bucket === 'day' ? '2-digit' : undefined,
+        month: showDate ? '2-digit' : undefined,
+        day: showDate ? '2-digit' : undefined,
         hour: report.bucket === 'day' ? undefined : '2-digit',
         minute: report.bucket === 'minute' ? '2-digit' : undefined,
       }),
-    [report.bucket],
+    [report.bucket, showDate],
   );
   const labelEvery = Math.max(1, Math.ceil(report.series.length / 5));
   return (

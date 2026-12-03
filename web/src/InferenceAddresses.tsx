@@ -26,18 +26,24 @@ export default function InferenceAddresses({
           const base = scope === 'openai' ? origin + '/v1' : origin;
           const path = scope === 'openai' ? '/v1/chat/completions' : '/v1/messages';
           return (
-            <div key={scope}>
-              <strong>{name}</strong>
-              {scopes && (
-                <small> · {scopes.includes(scope) ? '此 Key 已开通' : '此 Key 未开通'}</small>
-              )}
-              {loopback && <small>本机地址</small>}
-              <div>
-                Base URL：<code>{base}</code>
-              </div>
-              <div>
-                POST：<code>{origin + path}</code>
-              </div>
+            <div className="inference-address" key={scope}>
+              <header>
+                <strong>{name}</strong>
+                {scopes && (
+                  <small>{scopes.includes(scope) ? '此 Key 已开通' : '此 Key 未开通'}</small>
+                )}
+                {loopback && <small>本机地址</small>}
+              </header>
+              <dl>
+                <dt>Base URL</dt>
+                <dd>
+                  <code>{base}</code>
+                </dd>
+                <dt>POST</dt>
+                <dd>
+                  <code>{origin + path}</code>
+                </dd>
+              </dl>
             </div>
           );
         })

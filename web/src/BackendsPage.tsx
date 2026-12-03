@@ -175,7 +175,7 @@ function BackendForm({
       return;
     }
     if (form.credential === 'preserve') {
-      setError('编辑时无法读取已保存凭据；如需连接测试，请重新输入 Bearer Token 或选择无鉴权。');
+      setError('测试连接前，请输入 Bearer Token 或选择无鉴权。');
       return;
     }
     setError('');

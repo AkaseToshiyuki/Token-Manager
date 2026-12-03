@@ -4624,3 +4624,48 @@ select:focus-visible {
 .inference-addresses p {
   margin: 0;
 }
+
+.inference-addresses {
+  background: var(--paper);
+}
+.inference-addresses h3 {
+  font-size: 14px;
+}
+.inference-address {
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+.inference-address header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+.inference-address small,
+.inference-address dt {
+  color: var(--muted);
+}
+.inference-address dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 10px;
+  row-gap: 3px;
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.inference-address dd {
+  min-width: 0;
+  margin: 0;
+}
+.usage-chart__column small {
+  justify-self: center;
+}
+.usage-chart__column:first-child:not(:only-child) small {
+  justify-self: start;
+}
+.usage-chart__column:last-child:not(:only-child) small {
+  justify-self: end;
+}
