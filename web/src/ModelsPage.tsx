@@ -206,7 +206,6 @@ function ModelEditor({
               placeholder="例如：chat/default"
               disabled={saving}
             />
-            <small>调用 API 时使用的 model 值。</small>
           </div>
           <label className="backend-toggle model-toggle">
             <input

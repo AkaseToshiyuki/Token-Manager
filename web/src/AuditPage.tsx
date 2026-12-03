@@ -72,11 +72,15 @@ export default function AuditPage() {
               <tbody>
                 {result.items.map((e) => (
                   <tr key={e.id}>
-                    <td>{new Date(e.created_at).toLocaleString('zh-CN', { hour12: false })}</td>
-                    <td>{e.event}</td>
-                    <td>{e.actor || '—'}</td>
-                    <td>{outcomes[e.outcome]}</td>
-                    <td>{[e.resource_type, e.resource_id].filter(Boolean).join(' / ') || '—'}</td>
+                    <td data-label="时间">
+                      {new Date(e.created_at).toLocaleString('zh-CN', { hour12: false })}
+                    </td>
+                    <td data-label="操作">{e.event}</td>
+                    <td data-label="操作人">{e.actor || '—'}</td>
+                    <td data-label="结果">{outcomes[e.outcome]}</td>
+                    <td data-label="资源">
+                      {[e.resource_type, e.resource_id].filter(Boolean).join(' / ') || '—'}
+                    </td>
                   </tr>
                 ))}
               </tbody>

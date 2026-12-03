@@ -4688,3 +4688,41 @@ select:focus-visible {
 .audit-table td {
   overflow-wrap: anywhere;
 }
+
+.audit-heading select {
+  padding: 0.35rem 0.55rem;
+  color: inherit;
+  background: white;
+  border: 1px solid var(--line-soft);
+  border-radius: 0.35rem;
+}
+
+@media (max-width: 640px) {
+  .audit-table,
+  .audit-table tbody {
+    display: block;
+  }
+  .audit-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .audit-table tr {
+    display: block;
+    padding-block: 0.65rem;
+    border-top: 1px solid var(--line-soft);
+  }
+  .audit-table td {
+    display: grid;
+    grid-template-columns: 3.25rem minmax(0, 1fr);
+    gap: 0.5rem;
+    padding: 0.22rem 0;
+    border: 0;
+  }
+  .audit-table td::before {
+    content: attr(data-label);
+    color: var(--muted);
+  }
+}
