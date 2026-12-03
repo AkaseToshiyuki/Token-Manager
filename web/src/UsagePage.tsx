@@ -22,6 +22,7 @@ import {
   type UsageMetrics,
   type UsageReport,
   adminErrorMessage,
+  finishedSuccessRate,
   getRuntimePressure,
   getUsageReport,
   listAPIKeys,
@@ -60,9 +61,8 @@ function formatTPS(value: number | null): string {
 }
 
 function successRate(metrics: UsageMetrics): string {
-  return metrics.requests === 0
-    ? '—'
-    : `${numberFormatter.format((metrics.succeeded / metrics.requests) * 100)}%`;
+  const rate = finishedSuccessRate(metrics);
+  return rate === null ? '—' : numberFormatter.format(rate) + '%';
 }
 
 function coverage(metrics: UsageMetrics): string {
@@ -105,7 +105,7 @@ function UsageSummary({ metrics }: { metrics: UsageMetrics }) {
       tone: 'blue',
     },
     {
-      label: '成功率',
+      label: '已结束请求成功率',
       value: successRate(metrics),
       detail: `${formatNumber(metrics.failed)} 失败 · ${formatNumber(metrics.canceled)} 取消`,
       icon: ShieldCheck,
@@ -247,7 +247,7 @@ function DimensionTable({
                 <th>名称</th>
                 <th>{requestLabel}</th>
                 <th>Token</th>
-                <th>成功率</th>
+                <th>已结束请求成功率</th>
                 <th>TTFT</th>
                 <th>TPS</th>
               </tr>

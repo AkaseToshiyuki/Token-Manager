@@ -339,3 +339,28 @@ describe('usage analytics page', () => {
     expect(screen.queryByText(/没有匹配的用量记录/)).toBeNull();
   });
 });
+
+it('unfinished requests leave the terminal success rate intact', async () => {
+  try {
+    usageFixture((url) =>
+      response({
+        ...report(url),
+        summary: metrics({
+          requests: 2,
+          succeeded: 1,
+          failed: 0,
+          canceled: 0,
+          metered_requests: 1,
+        }),
+      }),
+    );
+    render(<UsagePage />);
+    const grid = await screen.findByRole('region', { name: '用量关键指标' });
+    const card = within(grid).getByText('已结束请求成功率').closest('article')!;
+    expect(card.querySelector('strong')?.textContent).toBe('100%');
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  }
+});

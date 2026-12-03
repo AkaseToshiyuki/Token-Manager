@@ -1852,3 +1852,8 @@ export function adminErrorMessage(error: unknown): string {
   if (error instanceof AdminApiError) return error.message;
   return '发生未知错误，请重试。';
 }
+
+export function finishedSuccessRate(metrics: UsageMetrics): number | null {
+  const finished = metrics.succeeded + metrics.failed + metrics.canceled;
+  return finished ? (metrics.succeeded * 100) / finished : null;
+}

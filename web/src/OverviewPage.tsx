@@ -10,6 +10,7 @@ import {
 import { useEffect, useState } from 'react';
 import {
   adminErrorMessage,
+  finishedSuccessRate,
   getOverview,
   getRuntimePressure,
   type OverviewReport,
@@ -65,9 +66,8 @@ export default function OverviewPage() {
 
   const usage = report?.usage;
   const inflight = pressure?.targets.reduce((sum, target) => sum + target.inflight, 0);
-  const finalized = usage ? usage.succeeded + usage.failed + usage.canceled : 0;
-  const success =
-    usage && finalized > 0 ? `${((usage.succeeded / finalized) * 100).toFixed(1)}%` : '—';
+  const rate = usage ? finishedSuccessRate(usage) : null;
+  const success = rate === null ? '—' : rate.toFixed(1) + '%';
   const coverage =
     usage && usage.requests > 0
       ? `${((usage.metered_requests / usage.requests) * 100).toFixed(1)}%`

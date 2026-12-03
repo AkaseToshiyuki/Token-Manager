@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AdminApiError,
   type BackendResource,
@@ -355,32 +355,74 @@ export default function ModelsPage() {
   const [editing, setEditing] = useState<LogicalModelResource | null>(null);
   const [busyID, setBusyID] = useState('');
 
+  const generation = useRef(0);
+  const [logicalState, setLogicalState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [physicalReady, setPhysicalReady] = useState(false);
+  const [catalogIssue, setCatalogIssue] = useState('');
+
   const load = useCallback(async () => {
+    const current = ++generation.current;
+    const active = () => current === generation.current;
     setLoading(true);
+    setLogicalState('loading');
+    setPhysicalReady(false);
+    setCatalogIssue('');
     setError('');
-    try {
-      const [logical, backends] = await Promise.all([listLogicalModels(), listBackends()]);
-      const modelPages = await Promise.all(
-        backends.map(async (backend) => ({ backend, models: await listBackendModels(backend.id) })),
-      );
-      setItems(logical);
-      setPhysical(
-        modelPages
-          .flatMap(({ backend, models }) => models.map((model) => ({ backend, model })))
-          .sort((left, right) =>
-            `${left.backend.name}/${left.model.upstream_model_id}`.localeCompare(
-              `${right.backend.name}/${right.model.upstream_model_id}`,
+    const logical = listLogicalModels()
+      .then((models) => {
+        if (active()) {
+          setItems(models);
+          setLogicalState('ready');
+        }
+      })
+      .catch((cause) => {
+        if (active()) {
+          setLogicalState('error');
+          setError(adminErrorMessage(cause));
+        }
+      });
+    const catalog = listBackends()
+      .then(async (backends) => {
+        const pages = await Promise.allSettled(
+          backends.map((backend) => listBackendModels(backend.id)),
+        );
+        if (!active()) return;
+        const missing: string[] = [];
+        const options = pages.flatMap((result, index) => {
+          const backend = backends[index];
+          if (result.status === 'rejected') {
+            missing.push(backend.name);
+            return [];
+          }
+          return result.value.map((model) => ({ backend, model }));
+        });
+        setPhysical(
+          options.sort((l, r) =>
+            (l.backend.name + '/' + l.model.upstream_model_id).localeCompare(
+              r.backend.name + '/' + r.model.upstream_model_id,
             ),
           ),
-      );
-    } catch (cause) {
-      setError(adminErrorMessage(cause));
-    } finally {
-      setLoading(false);
-    }
+        );
+        setPhysicalReady(missing.length === 0);
+        if (missing.length)
+          setCatalogIssue('物理目录未完整加载：' + missing.join('、') + '。刷新成功后可编辑路由。');
+      })
+      .catch((cause) => {
+        if (active()) {
+          setPhysical([]);
+          setCatalogIssue('后端目录加载失败：' + adminErrorMessage(cause));
+        }
+      });
+    await Promise.all([logical, catalog]);
+    if (active()) setLoading(false);
   }, []);
 
-  useEffect(() => void load(), [load]);
+  useEffect(() => {
+    void load();
+    return () => {
+      generation.current++;
+    };
+  }, [load]);
 
   const replace = (resource: LogicalModelResource) => {
     setItems((current) => {
@@ -435,7 +477,7 @@ export default function ModelsPage() {
             setEditing(null);
             setEditorOpen(true);
           }}
-          disabled={physical.length === 0}
+          disabled={!physicalReady || logicalState !== 'ready' || physical.length === 0}
         >
           <Plus size={17} />
           创建逻辑模型
@@ -460,25 +502,42 @@ export default function ModelsPage() {
           </button>
         </div>
       )}
+      {catalogIssue && (
+        <div className="backend-feedback backend-feedback--error" role="alert">
+          <AlertTriangle size={17} />
+          <span>{catalogIssue}</span>
+        </div>
+      )}
       <section className="model-summary" aria-label="模型路由概况">
         <article>
           <Layers3 size={18} />
           <span>
-            逻辑模型<strong>{items.length}</strong>
-            <small>{enabledCount} 个已启用</small>
+            逻辑模型<strong>{logicalState === 'ready' ? items.length : '—'}</strong>
+            <small>{logicalState === 'ready' ? enabledCount + ' 个已启用' : '等待目录数据'}</small>
           </span>
         </article>
         <article>
           <Server size={18} />
           <span>
-            物理模型<strong>{physical.length}</strong>
-            <small>{availableTargets} 个当前可用</small>
+            物理模型<strong>{physicalReady ? physical.length : '—'}</strong>
+            <small>
+              {physicalReady
+                ? availableTargets + ' 个当前可用'
+                : loading
+                  ? '正在读取目录'
+                  : '已读取 ' + physical.length + ' 个'}
+            </small>
           </span>
         </article>
         <article>
           <Route size={18} />
           <span>
-            路由目标<strong>{items.reduce((total, item) => total + item.targets.length, 0)}</strong>
+            路由目标
+            <strong>
+              {logicalState === 'ready'
+                ? items.reduce((total, item) => total + item.targets.length, 0)
+                : '—'}
+            </strong>
             <small>管理员明确确认语义等价</small>
           </span>
         </article>
@@ -505,17 +564,19 @@ export default function ModelsPage() {
             className="text-button"
             type="button"
             onClick={() => void load()}
-            disabled={loading}
+            disabled={loading || editorOpen || !!busyID}
           >
             <RefreshCw size={14} />
             刷新
           </button>
         </div>
-        {loading ? (
+        {logicalState === 'loading' ? (
           <div className="backend-loading" role="status">
             <RefreshCw size={20} className="spin" />
             <span>正在组装模型目录…</span>
           </div>
+        ) : logicalState === 'error' ? (
+          <p className="management-empty">逻辑模型目录未能加载。请刷新重试。</p>
         ) : items.length === 0 ? (
           <div className="backend-empty">
             <span>
@@ -576,7 +637,7 @@ export default function ModelsPage() {
                         setEditing(resource);
                         setEditorOpen(true);
                       }}
-                      disabled={busyID === resource.id}
+                      disabled={!physicalReady || busyID === resource.id}
                     >
                       <Pencil size={15} />
                       编辑

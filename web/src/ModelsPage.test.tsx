@@ -107,6 +107,19 @@ function logical(overrides: Record<string, unknown> = {}) {
 }
 
 describe('logical model management page', () => {
+  it('keeps logical models visible when a backend catalog fails', async () => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = requestURL(input);
+      if (url.endsWith('/logical-models')) return response({ items: [logical()] });
+      if (url.endsWith('/backends')) return response({ items: [backend()] });
+      return response({ error: { code: 'unavailable', message: 'fixture unavailable' } }, 503);
+    });
+    render(<ModelsPage />);
+    await waitFor(() => expect(screen.queryByText('正在组装模型目录…')).toBeNull());
+    expect(await screen.findByRole('heading', { name: 'chat/default' })).toBeTruthy();
+    expect((screen.getByRole('button', { name: '编辑' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByText('尚未创建逻辑模型')).toBeNull();
+  });
   beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
