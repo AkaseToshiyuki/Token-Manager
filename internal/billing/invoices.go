@@ -97,10 +97,11 @@ func (repository *Repository) GenerateInvoice(ctx context.Context, input Generat
 	}
 	// Finalize prices by completed_at but selects the assignment at accepted_at.
 	// A request accepted before the period starts can finish inside it.
+	// The active-status index keeps finalized history out of this write transaction.
 	var pending bool
 	if err := tx.QueryRowContext(ctx, `
 SELECT EXISTS (
- SELECT 1 FROM logical_requests lr
+ SELECT 1 FROM logical_requests lr INDEXED BY logical_requests_status_time_idx
  JOIN price_assignments pa ON pa.api_key_id = lr.api_key_id
    AND pa.valid_from <= lr.accepted_at AND (pa.valid_until IS NULL OR lr.accepted_at < pa.valid_until)
  JOIN pricing_versions pv ON pv.id = pa.pricing_version_id
