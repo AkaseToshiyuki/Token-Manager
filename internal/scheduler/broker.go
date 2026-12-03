@@ -52,7 +52,15 @@ type generationKey struct {
 	backendRevision      int64
 }
 
+// One counter is shared by every logical route and revision that can reach
+// the same physical model. Its lifetime follows retained target states.
+type physicalCapacity struct {
+	inflight   int
+	references int
+}
+
 type targetState struct {
+	capacity      *physicalCapacity
 	candidate     Candidate
 	inflight      int
 	inflightWork  float64
@@ -66,7 +74,7 @@ type targetState struct {
 type Broker struct {
 	mu               sync.Mutex
 	states           map[generationKey]*targetState
-	physicalInflight map[string]int
+	physical         map[string]*physicalCapacity
 	cursor           uint64
 	waiters          []*waiter
 	settingsRevision int64
@@ -80,7 +88,7 @@ type Broker struct {
 
 func NewBroker() *Broker {
 	return &Broker{
-		physicalInflight: make(map[string]int), now: time.Now, rounds: make(map[queueClass]uint64), states: make(map[generationKey]*targetState), maxQueued: defaultMaximumQueued,
+		physical: make(map[string]*physicalCapacity), now: time.Now, rounds: make(map[queueClass]uint64), states: make(map[generationKey]*targetState), maxQueued: defaultMaximumQueued,
 		maxQueueWork: defaultMaximumQueueWork,
 	}
 }
@@ -285,6 +293,10 @@ func (broker *Broker) tryAcquireLocked(
 		if key.logicalModelID == logicalModelID && state.inflight == 0 {
 			if _, current := active[key]; !current {
 				delete(broker.states, key)
+				state.capacity.references--
+				if state.capacity.references == 0 {
+					delete(broker.physical, key.targetID)
+				}
 			}
 		}
 	}
@@ -298,7 +310,13 @@ func (broker *Broker) tryAcquireLocked(
 		candidate := candidates[index]
 		state := broker.states[keys[index]]
 		if state == nil {
-			state = &targetState{candidate: candidate}
+			capacity := broker.physical[candidate.TargetID]
+			if capacity == nil {
+				capacity = &physicalCapacity{}
+				broker.physical[candidate.TargetID] = capacity
+			}
+			capacity.references++
+			state = &targetState{candidate: candidate, capacity: capacity}
 			broker.states[keys[index]] = state
 		}
 		if candidate.BackendID == excludedBackend || !broker.hasCapacity(candidate, state) {
@@ -314,8 +332,8 @@ func (broker *Broker) tryAcquireLocked(
 		return nil, ErrNoCapacity
 	}
 	state := broker.states[keys[selected]]
-	state.candidate = candidates[selected]
-	broker.physicalInflight[candidates[selected].TargetID]++
+	state.candidate.MaxConcurrency = candidates[selected].MaxConcurrency
+	state.capacity.inflight++
 	state.inflight++
 	state.inflightWork += estimatedWork
 	return &Lease{
@@ -324,8 +342,16 @@ func (broker *Broker) tryAcquireLocked(
 }
 
 func (broker *Broker) hasCapacity(candidate Candidate, state *targetState) bool {
-	if candidate.AutoConcurrency && broker.physicalInflight[candidate.TargetID] >= candidate.MaxConcurrency {
-		return false
+	if candidate.AutoConcurrency {
+		var capacity *physicalCapacity
+		if state != nil {
+			capacity = state.capacity
+		} else {
+			capacity = broker.physical[candidate.TargetID]
+		}
+		if capacity != nil && capacity.inflight >= candidate.MaxConcurrency {
+			return false
+		}
 	}
 	return state == nil || state.inflight < candidate.MaxConcurrency
 }
@@ -451,10 +477,7 @@ func (broker *Broker) complete(key generationKey, work float64, observation Obse
 	defer broker.dispatchWaitersLocked()
 	if state.inflight > 0 {
 		state.inflight--
-		broker.physicalInflight[key.targetID]--
-		if broker.physicalInflight[key.targetID] == 0 {
-			delete(broker.physicalInflight, key.targetID)
-		}
+		state.capacity.inflight--
 	}
 	state.inflightWork = math.Max(0, state.inflightWork-work)
 	if !record {

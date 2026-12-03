@@ -564,7 +564,7 @@ func TestAutoCapacitySharedByAliasesAndRevisions(t *testing.T) {
 		t.Fatalf("new revision double-counted capacity: %v", err)
 	}
 	lease.Release()
-	if len(b.physicalInflight) != 0 {
+	if b.physical[alias.TargetID].inflight != 0 {
 		t.Fatal("released target retained in flight")
 	}
 }
