@@ -85,6 +85,15 @@ func TestQueryUsageAggregatesAndFillsBuckets(t *testing.T) {
 		}
 	}
 
+	for _, tt := range []struct {
+		key, model string
+		count      int64
+	}{{"key-1", "logical-1", 1}, {"other", "logical-1", 0}, {"key-1", "other", 0}} {
+		stats, err := fixture.repository.ModelStats(ctx, tt.key, tt.model)
+		if err != nil || stats.Requests != tt.count || stats.SpeedSamples != tt.count || (tt.count == 1 && (stats.AverageOutputTPSMilli == nil || *stats.AverageOutputTPSMilli != 200000)) || (tt.count == 0 && stats.AverageOutputTPSMilli != nil) {
+			t.Fatalf("key/model stats %+v err=%v", stats, err)
+		}
+	}
 	backendReport, err := fixture.repository.QueryUsage(ctx, UsageQuery{
 		From: from, To: from.Add(3 * time.Minute), Bucket: BucketMinute, BackendID: "backend-1",
 	})

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"net/http"
 	"strings"
 
@@ -87,6 +88,47 @@ func NewOpenAIHandler(
 			return
 		}
 		handler.ServeResponses(w, r, p)
+	})))
+	mux.Handle("GET /v1/stats", requireOpenAIPrincipal(authenticator, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal := r.Context().Value(inferencePrincipalKey{}).(apikey.Principal)
+		query := r.URL.Query()
+		name := query.Get("model")
+		if len(query) != 1 || len(query["model"]) != 1 || len(name) == 0 || len(name) > 128 {
+			writeOpenAIError(w, 400, "validation_failed", "Provide one logical model.")
+			return
+		}
+		reader, ok := chats.(interface {
+			ModelStats(context.Context, string, string) (metering.ModelStats, error)
+		})
+		if !ok || models == nil {
+			writeOpenAIError(w, 503, "stats_unavailable", "Statistics are unavailable.")
+			return
+		}
+		list, err := models.ListRoutableLogicalModels(r.Context(), principal.ModelGrants)
+		if err == nil {
+			for _, m := range list {
+				if m.Name != name {
+					continue
+				}
+				var stats metering.ModelStats
+				stats, err = reader.ModelStats(r.Context(), principal.APIKeyID, m.ID)
+				if err != nil {
+					break
+				}
+				w.Header().Set("Cache-Control", "no-store")
+				writeJSON(w, 200, struct {
+					Model         string `json:"model"`
+					ContextLength int64  `json:"context_length,omitempty"`
+					metering.ModelStats
+				}{m.Name, m.ContextLength, stats})
+				return
+			}
+			if err == nil {
+				writeOpenAIError(w, 404, "model_not_found", "Model not found.")
+				return
+			}
+		}
+		writeOpenAIError(w, 503, "stats_unavailable", "Statistics are unavailable.")
 	})))
 	return mux
 }

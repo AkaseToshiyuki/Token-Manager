@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -291,3 +292,37 @@ func assertOpenAIError(t *testing.T, response *httptest.ResponseRecorder, status
 }
 
 var _ io.ReadCloser = (*trackingReadCloser)(nil)
+
+type statsStub struct {
+	stubOpenAIChatHandler
+	key, model string
+}
+
+func (s *statsStub) ModelStats(_ context.Context, key, model string) (metering.ModelStats, error) {
+	s.key, s.model = key, model
+	return metering.ModelStats{}, nil
+}
+func TestModelSpeedAccess(t *testing.T) {
+	auth := &stubOpenAIAuthenticator{principal: apikey.Principal{APIKeyID: "self", Scopes: []apikey.Scope{apikey.ScopeOpenAI}, ModelGrants: []string{"id"}}}
+	catalogStub := &stubOpenAIModelCatalog{models: []catalog.RoutableLogicalModel{{Name: "known", ID: "id", ContextLength: 8192}}}
+	s := &statsStub{}
+	h := NewOpenAIHandler(auth, catalogStub, s)
+	for _, tt := range []struct {
+		path, key string
+		status    int
+	}{{"known", "", 401}, {"hidden", "key", 404}, {"known&api_key_id=other", "key", 400}, {"known", "key", 200}} {
+		r := httptest.NewRequest("GET", "/v1/stats?model="+tt.path, nil)
+		r.AddCookie(&http.Cookie{Name: "tm_admin_session", Value: "test"})
+		if tt.key != "" {
+			r.Header.Set("Authorization", "Bearer "+tt.key)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tt.status {
+			t.Fatalf("code %d", w.Code)
+		}
+		if tt.status == 200 && (s.key != "self" || s.model != "id" || !strings.Contains(w.Body.String(), `"context_length":8192`) || !strings.Contains(w.Body.String(), `"average_output_tps_milli":null`)) {
+			t.Fatal("incorrect scoped statistics")
+		}
+	}
+}

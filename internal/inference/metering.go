@@ -168,3 +168,13 @@ func (service *Service) reportMeteringError(err error) {
 		service.onMeteringError(err)
 	}
 }
+
+func (service *Service) ModelStats(ctx context.Context, key, model string) (metering.ModelStats, error) {
+	reader, ok := service.meter.(interface {
+		ModelStats(context.Context, string, string) (metering.ModelStats, error)
+	})
+	if !ok {
+		return metering.ModelStats{}, errors.New("statistics unavailable")
+	}
+	return reader.ModelStats(ctx, key, model)
+}

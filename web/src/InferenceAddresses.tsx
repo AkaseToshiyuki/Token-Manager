@@ -43,6 +43,16 @@ export default function InferenceAddresses({
                 <dd>
                   <code>{origin + path}</code>
                 </dd>
+                {scope === 'openai' && (
+                  <>
+                    <dt>速度统计</dt>
+                    <dd>
+                      <code>
+                        {base}/stats?model={'{模型 ID}'}
+                      </code>
+                    </dd>
+                  </>
+                )}
               </dl>
             </div>
           );
