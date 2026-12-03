@@ -54,6 +54,10 @@ func TestProviderUpgradePreservesPopulatedReferencesAndGuards(t *testing.T) {
 		}
 		return result
 	}
+	var legacyLimit int
+	if err := db.QueryRow("SELECT max_concurrency FROM route_targets WHERE logical_model_id='logical'").Scan(&legacyLimit); err != nil {
+		t.Fatal(err)
+	}
 	before := inventory()
 	if err = Migrate(ctx, db, testMigrationMap(t)); err != nil {
 		t.Fatal(err)
@@ -75,6 +79,10 @@ func TestProviderUpgradePreservesPopulatedReferencesAndGuards(t *testing.T) {
 		if after[name] != definition {
 			t.Fatalf("changed or lost trigger %s", name)
 		}
+	}
+	var oldLimit, automatic int
+	if err := db.QueryRow("SELECT max_concurrency,auto_concurrency FROM route_targets WHERE logical_model_id='logical'").Scan(&oldLimit, &automatic); err != nil || oldLimit != legacyLimit || automatic != 0 {
+		t.Fatalf("migrated route capacity = %d auto=%d: %v", oldLimit, automatic, err)
 	}
 	for _, table := range []string{"backends", "backend_credentials", "physical_models", "logical_models", "route_targets"} {
 		var count int
