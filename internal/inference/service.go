@@ -111,7 +111,7 @@ func (service *Service) ServeChat(
 	defer clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedChatTokens(parsed, len(raw)), acceptedAt,
-		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream,
+		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, len(parsed.Tools) > 0,
 		func(upstreamModel string) ([]byte, error) { return rewriteChatUpstreamRequest(parsed, upstreamModel) },
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
 			exposeUsage := parsed.StreamOptions != nil && parsed.StreamOptions.IncludeUsage
@@ -133,7 +133,7 @@ func (service *Service) proxyInference(
 	acceptedAt time.Time,
 	protocol metering.Protocol,
 	endpoint metering.Endpoint,
-	stream bool,
+	stream bool, tools bool,
 	buildBody upstreamBodyBuilder,
 	forward upstreamResponseForwarder,
 	writeError protocolErrorWriter,
@@ -154,12 +154,19 @@ func (service *Service) proxyInference(
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
 		protocolError(w, r, status, code, message)
 	}
+	caps := []string{"chat_completions"}
+	if stream {
+		caps = append(caps, "streaming")
+	}
+	if tools {
+		caps = append(caps, "tool_calling")
+	}
 	resolve := func() (catalog.DispatchModel, error) {
 		model, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
 		if err != nil {
 			return model, err
 		}
-		model, _, err = model.ResolveRules(catalog.RouteRequest{KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimatedTokens})
+		model, _, err = model.ResolveRules(catalog.RouteRequest{KeyGroup: principal.GroupID, Capabilities: caps, KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimatedTokens})
 		return model, err
 	}
 	dispatch, err := resolve()

@@ -47,6 +47,11 @@ func (h *handler) explainRouting(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, result)
 		return
 	}
+	input.KeyGroup, err = h.apiKeys.KeyGroup(r.Context(), input.KeyID)
+	if err != nil {
+		h.writeAPIKeyError(w, err)
+		return
+	}
 	dispatch, err := h.catalog.GetDispatchModel(r.Context(), model.Name, key.ModelGrants)
 	if err == nil {
 		dispatch, result.Rule, err = dispatch.ResolveRules(input)

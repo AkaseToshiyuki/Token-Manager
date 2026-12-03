@@ -8,19 +8,25 @@ import (
 )
 
 type RouteRule struct {
-	KeyID     string   `json:"key_id,omitempty"`
-	Protocol  string   `json:"protocol,omitempty"`
-	Endpoint  string   `json:"endpoint,omitempty"`
-	MinTokens int64    `json:"min_tokens,omitempty"`
-	MaxTokens int64    `json:"max_tokens,omitempty"`
-	TargetIDs []string `json:"target_ids"`
+	RequiredCapabilities []string `json:"required_capabilities,omitempty"`
+	KeyGroup             string   `json:"key_group,omitempty"`
+	Capabilities         []string `json:"capabilities,omitempty"`
+	TargetTags           []string `json:"target_tags,omitempty"`
+	KeyID                string   `json:"key_id,omitempty"`
+	Protocol             string   `json:"protocol,omitempty"`
+	Endpoint             string   `json:"endpoint,omitempty"`
+	MinTokens            int64    `json:"min_tokens,omitempty"`
+	MaxTokens            int64    `json:"max_tokens,omitempty"`
+	TargetIDs            []string `json:"target_ids"`
 }
 
 type RouteRequest struct {
-	KeyID           string `json:"key_id"`
-	Protocol        string `json:"protocol"`
-	Endpoint        string `json:"endpoint"`
-	EstimatedTokens int64  `json:"estimated_tokens"`
+	KeyGroup        string   `json:"-"`
+	Capabilities    []string `json:"capabilities,omitempty"`
+	KeyID           string   `json:"key_id"`
+	Protocol        string   `json:"protocol"`
+	Endpoint        string   `json:"endpoint"`
+	EstimatedTokens int64    `json:"estimated_tokens"`
 }
 
 func ValidRouteProtocol(protocol, endpoint string) bool {
@@ -47,9 +53,9 @@ func encodeRules(rules []RouteRule, targets []RouteTargetInput) (string, error) 
 		pool[t.PhysicalModelID] = true
 	}
 	for i, r := range rules {
-		if !ValidRouteProtocol(r.Protocol, r.Endpoint) || len(r.KeyID) > 128 || strings.TrimSpace(r.KeyID) != r.KeyID ||
-			r.MinTokens < 0 || r.MaxTokens < 0 || r.MaxTokens > 0 && r.MinTokens > r.MaxTokens || len(r.TargetIDs) == 0 ||
-			i < len(rules)-1 && r.Protocol == "" && r.Endpoint == "" && r.KeyID == "" && r.MinTokens == 0 && r.MaxTokens == 0 {
+		if !validTags(r.TargetTags) || !validCapabilities(r.Capabilities) || !validCapabilities(r.RequiredCapabilities) || len(r.KeyGroup) > 128 || strings.TrimSpace(r.KeyGroup) != r.KeyGroup || !ValidRouteProtocol(r.Protocol, r.Endpoint) || len(r.KeyID) > 128 || strings.TrimSpace(r.KeyID) != r.KeyID ||
+			r.MinTokens < 0 || r.MaxTokens < 0 || r.MaxTokens > 0 && r.MinTokens > r.MaxTokens || (len(r.TargetIDs) == 0 && len(r.TargetTags) == 0 && len(r.Capabilities) == 0 && len(r.RequiredCapabilities) == 0) ||
+			i < len(rules)-1 && r.Protocol == "" && r.Endpoint == "" && r.KeyID == "" && r.KeyGroup == "" && len(r.Capabilities) == 0 && r.MinTokens == 0 && r.MaxTokens == 0 {
 			return "", fmt.Errorf("%w: invalid routing rule %d", ErrInvalidInput, i+1)
 		}
 		seen := map[string]bool{}
@@ -71,13 +77,13 @@ func encodeRules(rules []RouteRule, targets []RouteTargetInput) (string, error) 
 // empty pool stays unavailable even when another unmatched target is healthy.
 func (model DispatchModel) ResolveRules(input RouteRequest) (DispatchModel, int, error) {
 	for i, r := range model.Rules {
-		if r.KeyID != "" && r.KeyID != input.KeyID || r.Protocol != "" && r.Protocol != input.Protocol || r.Endpoint != "" && r.Endpoint != input.Endpoint ||
+		if r.KeyGroup != "" && r.KeyGroup != input.KeyGroup || !includesPolicyValues(input.Capabilities, r.Capabilities) || r.KeyID != "" && r.KeyID != input.KeyID || r.Protocol != "" && r.Protocol != input.Protocol || r.Endpoint != "" && r.Endpoint != input.Endpoint ||
 			input.EstimatedTokens < r.MinTokens || r.MaxTokens > 0 && input.EstimatedTokens > r.MaxTokens {
 			continue
 		}
 		eligible := make([]DispatchTarget, 0, len(model.Targets))
 		for _, t := range model.Targets {
-			if slices.Contains(r.TargetIDs, t.PhysicalModelID) {
+			if (len(r.TargetIDs) == 0 || slices.Contains(r.TargetIDs, t.PhysicalModelID)) && eligibleByPolicy(t, r) {
 				eligible = append(eligible, t)
 			}
 		}

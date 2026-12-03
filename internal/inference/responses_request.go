@@ -287,7 +287,7 @@ func (s *Service) ServeResponses(w http.ResponseWriter, r *http.Request, p apike
 		bad()
 		return
 	}
-	s.proxyInference(w, r, p, c.Model, estimatedChatWork(c, len(raw)), estimatedChatTokens(c, len(raw)), at, metering.ProtocolOpenAI, metering.EndpointResponses, stream,
+	s.proxyInference(w, r, p, c.Model, estimatedChatWork(c, len(raw)), estimatedChatTokens(c, len(raw)), at, metering.ProtocolOpenAI, metering.EndpointResponses, stream, len(c.Tools) > 0,
 		func(model string) ([]byte, error) { return rewriteChatUpstreamRequest(c, model) },
 		func(w http.ResponseWriter, u upstreamhttp.StreamingResponse, model string, now func() time.Time) (responseObservation, error) {
 			return forwardResponses(w, u, model, stream, c, now)

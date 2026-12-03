@@ -504,7 +504,7 @@ SELECT
     k.id, k.revision, k.priority,
     k.max_concurrency, k.requests_per_minute, k.tokens_per_minute,
     k.daily_token_limit, k.monthly_token_limit,
-    c.secret_digest
+    c.secret_digest, COALESCE((SELECT group_id FROM api_key_group_members WHERE api_key_id=k.id),'')
 FROM api_keys AS k
 JOIN api_key_credentials AS c ON c.api_key_id = k.id
 WHERE k.public_id = ?
@@ -529,7 +529,7 @@ LIMIT 3`, publicID, now, now, now)
 		var maxConcurrency, rpm, tpm, daily, monthly sql.NullInt64
 		if err := rows.Scan(
 			&item.principal.APIKeyID, &item.principal.Revision, &item.principal.Priority,
-			&maxConcurrency, &rpm, &tpm, &daily, &monthly, &digest,
+			&maxConcurrency, &rpm, &tpm, &daily, &monthly, &digest, &item.principal.GroupID,
 		); err != nil {
 			rows.Close()
 			return Principal{}, fmt.Errorf("scan API Key authentication candidate: %w", err)

@@ -327,3 +327,9 @@ func appendGroupAudit(ctx context.Context, tx *sql.Tx, g Group, kind string, fie
 	}
 	return nil
 }
+
+func (r *Repository) KeyGroup(ctx context.Context, keyID string) (string, error) {
+	var id string
+	err := r.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT group_id FROM api_key_group_members WHERE api_key_id=?),'')`, keyID).Scan(&id)
+	return id, err
+}

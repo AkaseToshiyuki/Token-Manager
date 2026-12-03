@@ -140,6 +140,7 @@ export interface PhysicalModelMetadata {
 }
 
 export interface LogicalModelTarget {
+  policy?: { tags?: string[]; capabilities?: Record<string, boolean> };
   auto_concurrency?: boolean;
   physical_model_id: string;
   backend_id: string;
@@ -154,6 +155,10 @@ export interface LogicalModelTarget {
 }
 
 export interface RouteRule {
+  key_group?: string;
+  capabilities?: string[];
+  required_capabilities?: string[];
+  target_tags?: string[];
   key_id?: string;
   protocol?: string;
   endpoint?: string;
@@ -175,6 +180,7 @@ export interface LogicalModelResource {
 }
 
 export interface LogicalModelTargetInput {
+  policy?: { tags?: string[]; capabilities?: Record<string, boolean> };
   auto_concurrency?: boolean;
   physical_model_id: string;
   enabled: boolean;
@@ -1442,7 +1448,13 @@ export async function listBackendModels(
   return result;
 }
 
-export async function explainRouting(id: string, key: string, endpoint: string, tokens: number) {
+export async function explainRouting(
+  id: string,
+  key: string,
+  endpoint: string,
+  tokens: number,
+  capabilities: string[] = [],
+) {
   const body = await request(`/api/admin/v1/logical-models/${encodeURIComponent(id)}/explain`, {
     method: 'POST',
     headers: mutationHeaders(),
@@ -1451,6 +1463,7 @@ export async function explainRouting(id: string, key: string, endpoint: string, 
       protocol: endpoint === 'messages' ? 'claude' : 'openai',
       endpoint,
       estimated_tokens: tokens,
+      capabilities: ['chat_completions', ...capabilities],
     }),
   });
   if (

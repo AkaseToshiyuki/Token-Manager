@@ -11,11 +11,12 @@ import (
 )
 
 type routeTargetRequest struct {
-	PhysicalModelID string `json:"physical_model_id"`
-	Enabled         bool   `json:"enabled"`
-	Weight          int    `json:"weight"`
-	AutoConcurrency bool   `json:"auto_concurrency"`
-	MaxConcurrency  int    `json:"max_concurrency"`
+	Policy          catalog.TargetPolicy `json:"policy,omitempty"`
+	PhysicalModelID string               `json:"physical_model_id"`
+	Enabled         bool                 `json:"enabled"`
+	Weight          int                  `json:"weight"`
+	AutoConcurrency bool                 `json:"auto_concurrency"`
+	MaxConcurrency  int                  `json:"max_concurrency"`
 }
 
 type createLogicalModelRequest struct {
@@ -76,6 +77,7 @@ func (request patchLogicalModelRequest) hasMutation() bool {
 }
 
 type routeTargetResponse struct {
+	Policy          catalog.TargetPolicy      `json:"policy,omitempty"`
 	PhysicalModelID string                    `json:"physical_model_id"`
 	BackendID       string                    `json:"backend_id"`
 	BackendName     string                    `json:"backend_name"`
@@ -209,7 +211,7 @@ func (handler *handler) patchLogicalModel(response http.ResponseWriter, request 
 	for index, target := range current.Targets {
 		input.Targets[index] = catalog.RouteTargetInput{
 			PhysicalModelID: target.PhysicalModelID, Enabled: target.Enabled,
-			Weight: target.Weight, MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
+			Policy: target.Policy, Weight: target.Weight, MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
 		}
 	}
 	if body.Name != nil {
@@ -272,7 +274,7 @@ func logicalModelTargetInputs(targets []routeTargetRequest) []catalog.RouteTarge
 	for index, target := range targets {
 		result[index] = catalog.RouteTargetInput{
 			PhysicalModelID: target.PhysicalModelID, Enabled: target.Enabled,
-			Weight: target.Weight, MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
+			Policy: target.Policy, Weight: target.Weight, MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
 		}
 	}
 	return result
@@ -285,7 +287,7 @@ func logicalModelResource(model catalog.LogicalModel) logicalModelResponse {
 			PhysicalModelID: target.PhysicalModelID, BackendID: target.BackendID,
 			BackendName: target.BackendName, UpstreamModelID: target.UpstreamModelID,
 			Availability: target.Availability, Enabled: target.Enabled,
-			Weight: target.Weight, MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
+			Policy: target.Policy, Weight: target.Weight, MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
 			CreatedAt: target.CreatedAt, UpdatedAt: target.UpdatedAt,
 		}
 	}

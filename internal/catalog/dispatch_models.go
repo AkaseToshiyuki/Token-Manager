@@ -70,7 +70,7 @@ WHERE name = ? AND id IN (`+placeholders+`)
 	rows, err := tx.QueryContext(ctx, `
 SELECT
     p.id, b.id, b.revision, b.base_url, p.upstream_model_id,
-    rt.weight, rt.auto_concurrency, `+effectiveConcurrencySQL+`
+    CASE WHEN ? THEN rt.policy ELSE '' END, CASE WHEN ? THEN p.metadata_json ELSE '' END, rt.weight, rt.auto_concurrency, `+effectiveConcurrencySQL+`
 FROM route_targets AS rt
 JOIN physical_models AS p ON p.id = rt.physical_model_id
 JOIN backends AS b ON b.id = p.backend_id
@@ -84,7 +84,7 @@ WHERE rt.logical_model_id = ?
   AND h.backend_revision = b.revision
   AND h.health_state IN ('healthy', 'degraded')
   AND h.circuit_state = 'closed'
-ORDER BY p.id COLLATE BINARY`, model.ID)
+ORDER BY p.id COLLATE BINARY`, len(model.Rules) > 0, len(model.Rules) > 0, model.ID)
 	if err != nil {
 		return DispatchModel{}, fmt.Errorf("list dispatch targets: %w", err)
 	}
@@ -94,7 +94,7 @@ ORDER BY p.id COLLATE BINARY`, model.ID)
 		var target DispatchTarget
 		if err := rows.Scan(
 			&target.PhysicalModelID, &target.BackendID, &target.BackendRevision,
-			&target.BaseURL, &target.UpstreamModelID, &target.Weight, &target.AutoConcurrency, &target.MaxConcurrency,
+			&target.BaseURL, &target.UpstreamModelID, &target.PolicyJSON, &target.MetadataJSON, &target.Weight, &target.AutoConcurrency, &target.MaxConcurrency,
 		); err != nil {
 			return DispatchModel{}, fmt.Errorf("scan dispatch target: %w", err)
 		}

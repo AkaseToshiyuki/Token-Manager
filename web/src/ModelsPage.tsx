@@ -29,7 +29,14 @@ import {
 } from './adminApi';
 
 type PhysicalOption = { backend: BackendResource; model: PhysicalModelResource };
-type TargetDraft = { selected: boolean; enabled: boolean; weight: string; maxConcurrency: string };
+type TargetDraft = {
+  selected: boolean;
+  enabled: boolean;
+  weight: string;
+  maxConcurrency: string;
+  tags: string;
+  capabilities: Record<string, boolean>;
+};
 type TargetDrafts = Record<string, TargetDraft>;
 
 function capabilitySummary(model: PhysicalModelResource): string {
@@ -61,6 +68,8 @@ function targetDrafts(
         model.id,
         {
           selected: Boolean(target),
+          tags: target?.policy?.tags?.join(', ') ?? '',
+          capabilities: target?.policy?.capabilities ?? {},
           enabled: target?.enabled ?? true,
           weight: String(target?.weight ?? 100),
           maxConcurrency: target && !target.auto_concurrency ? String(target.max_concurrency) : '',
@@ -122,6 +131,17 @@ function ModelEditor({
       const draft = targets[model.id];
       return {
         physical_model_id: model.id,
+        ...(draft.tags.trim() || Object.keys(draft.capabilities).length
+          ? {
+              policy: {
+                tags: draft.tags
+                  .split(/[,，]/)
+                  .map((t) => t.trim())
+                  .filter(Boolean),
+                capabilities: draft.capabilities,
+              },
+            }
+          : {}),
         enabled: draft.enabled,
         weight: Number(draft.weight),
         max_concurrency: Number(draft.maxConcurrency),
@@ -144,7 +164,10 @@ function ModelEditor({
     if (
       rules.some(
         (rule) =>
-          !rule.target_ids.length ||
+          (!rule.target_ids.length &&
+            !rule.target_tags?.length &&
+            !rule.capabilities?.length &&
+            !rule.required_capabilities?.length) ||
           rule.target_ids.some(
             (id) => !normalized.some((target) => target.physical_model_id === id),
           ),
@@ -357,6 +380,46 @@ function ModelEditor({
                         disabled={!draft.selected || saving}
                       />
                     </label>
+                    <details className="target-policy">
+                      <summary>标签与能力</summary>
+                      <label>
+                        目标标签
+                        <input
+                          placeholder="gpu, long-context"
+                          disabled={!draft.selected || saving}
+                          value={draft.tags}
+                          onChange={(e) => setTarget(model.id, { tags: e.target.value })}
+                        />
+                      </label>
+                      {Object.entries({
+                        streaming: '流式',
+                        tool_calling: '工具',
+                        vision: '视觉',
+                        chat_completions: '对话',
+                      }).map(([k, label]) => (
+                        <label key={k}>
+                          {label}
+                          <select
+                            disabled={!draft.selected || saving}
+                            value={
+                              draft.capabilities[k] === undefined
+                                ? 'auto'
+                                : String(draft.capabilities[k])
+                            }
+                            onChange={(e) => {
+                              const caps = { ...draft.capabilities };
+                              if (e.target.value === 'auto') delete caps[k];
+                              else caps[k] = e.target.value === 'true';
+                              setTarget(model.id, { capabilities: caps });
+                            }}
+                          >
+                            <option value="auto">自动</option>
+                            <option value="true">支持</option>
+                            <option value="false">不支持</option>
+                          </select>
+                        </label>
+                      ))}
+                    </details>
                   </article>
                 );
               })}

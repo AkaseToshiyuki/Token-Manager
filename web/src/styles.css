@@ -4791,3 +4791,21 @@ select:focus-visible {
   gap: 0.5rem;
   align-items: center;
 }
+
+.target-policy {
+  grid-column: 1 / -1;
+}
+.target-policy summary {
+  cursor: pointer;
+}
+.target-policy[open] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+.target-policy summary {
+  width: 100%;
+}
+.target-policy label {
+  min-width: 0;
+}

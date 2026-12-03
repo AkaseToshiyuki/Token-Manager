@@ -337,6 +337,8 @@ type DispatchModel struct {
 }
 
 type DispatchTarget struct {
+	PolicyJSON      string
+	MetadataJSON    string
 	PhysicalModelID string
 	BackendID       string
 	BackendRevision int64
@@ -348,6 +350,7 @@ type DispatchTarget struct {
 }
 
 type RouteTarget struct {
+	Policy          TargetPolicy
 	PhysicalModelID string
 	BackendID       string
 	BackendName     string
@@ -362,6 +365,7 @@ type RouteTarget struct {
 }
 
 type RouteTargetInput struct {
+	Policy          TargetPolicy
 	PhysicalModelID string
 	Enabled         bool
 	Weight          int

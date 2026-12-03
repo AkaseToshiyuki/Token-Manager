@@ -3,6 +3,8 @@ import {
   type RouteRule,
   type APIKeyResource,
   listAPIKeys,
+  listAPIKeyGroups,
+  type APIKeyGroup,
   explainRouting,
   adminErrorMessage,
 } from './adminApi';
@@ -26,6 +28,8 @@ export default function RouteRulesEditor({
   savedID?: string;
   disabled: boolean;
 }) {
+  const [groups, setGroups] = useState<APIKeyGroup[]>([]);
+  const [trialCaps, setTrialCaps] = useState<string[]>([]);
   const [keys, setKeys] = useState<APIKeyResource[]>([]),
     [error, setError] = useState('');
   const [key, setKey] = useState(''),
@@ -35,6 +39,13 @@ export default function RouteRulesEditor({
     [busy, setBusy] = useState(false);
   useEffect(() => {
     let live = true;
+    listAPIKeyGroups()
+      .then((items) => {
+        if (live) setGroups(items);
+      })
+      .catch((e) => {
+        if (live) setError(adminErrorMessage(e));
+      });
     listAPIKeys()
       .then((items) => {
         if (live) {
@@ -66,7 +77,7 @@ export default function RouteRulesEditor({
     setError('');
     setTrial(null);
     try {
-      setTrial(await explainRouting(savedID!, key, endpoint, Number(tokens)));
+      setTrial(await explainRouting(savedID!, key, endpoint, Number(tokens), trialCaps));
     } catch (e) {
       setError(adminErrorMessage(e));
     } finally {
@@ -133,6 +144,49 @@ export default function RouteRulesEditor({
               onChange={(e) => update(i, { max_tokens: Number(e.target.value) })}
             />
           </label>
+          <label className="form-field">
+            Key 分组
+            <select
+              value={r.key_group ?? ''}
+              onChange={(e) => update(i, { key_group: e.target.value })}
+            >
+              <option value="">全部</option>
+              {r.key_group && !groups.some((g) => g.id === r.key_group) && (
+                <option value={r.key_group}>{r.key_group}</option>
+              )}
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="form-field">
+            目标标签
+            <input
+              defaultValue={r.target_tags?.join(', ')}
+              placeholder="gpu, long-context"
+              onChange={(e) =>
+                update(i, {
+                  target_tags: e.target.value
+                    .split(/[,，]/)
+                    .map((v) => v.trim())
+                    .filter(Boolean),
+                })
+              }
+            />
+          </label>
+          <Caps
+            label="请求包含"
+            values={r.capabilities ?? []}
+            change={(v) => update(i, { capabilities: v })}
+          />
+          <Caps
+            label="目标须支持"
+            values={r.required_capabilities ?? []}
+            change={(v) => update(i, { required_capabilities: v })}
+            target
+          />
           <div className="rule-targets">
             {targets.map((t) => (
               <label key={t.id}>
@@ -187,6 +241,14 @@ export default function RouteRulesEditor({
       {savedID && (
         <fieldset disabled={busy || disabled} className="route-rule">
           <legend>试算已保存规则</legend>
+          <Caps
+            label="请求能力"
+            values={trialCaps}
+            change={(v) => {
+              setTrialCaps(v);
+              setTrial(null);
+            }}
+          />
           <label className="form-field">
             Key
             <select
@@ -253,5 +315,38 @@ export default function RouteRulesEditor({
       )}
       {error && <p role="alert">{error}</p>}
     </div>
+  );
+}
+
+function Caps({
+  label,
+  values,
+  change,
+  target = false,
+}: {
+  label: string;
+  values: string[];
+  change: (v: string[]) => void;
+  target?: boolean;
+}) {
+  const choices = target
+    ? { streaming: '流式', tool_calling: '工具', vision: '视觉', chat_completions: '对话' }
+    : { streaming: '流式', tool_calling: '工具' };
+  return (
+    <fieldset className="rule-targets">
+      <legend>{label}</legend>
+      {Object.entries(choices).map(([k, name]) => (
+        <label key={k}>
+          <input
+            type="checkbox"
+            checked={values.includes(k)}
+            onChange={(e) =>
+              change(e.target.checked ? [...values, k] : values.filter((v) => v !== k))
+            }
+          />
+          {name}
+        </label>
+      ))}
+    </fieldset>
   );
 }

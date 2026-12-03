@@ -71,6 +71,7 @@ type Issued struct {
 // Principal is the immutable inference authorization snapshot. It contains
 // no raw key, public id, digest, or encrypted credential material.
 type Principal struct {
+	GroupID         string
 	APIKeyID        string
 	Revision        int64
 	Priority        int

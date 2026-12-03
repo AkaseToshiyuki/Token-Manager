@@ -102,3 +102,24 @@ func TestDeclarativeRouteSelectsOnlyMatchingAuthorizedTargets(t *testing.T) {
 		t.Fatal("accepted absent target")
 	}
 }
+
+func TestGroupTagAndCapabilityRouting(t *testing.T) {
+	pool := DispatchModel{Targets: []DispatchTarget{{PhysicalModelID: "A", PolicyJSON: `{"tags":["long"],"capabilities":{"tool_calling":true}}`, MetadataJSON: `{"capabilities":{"streaming":{"state":"supported"}}}`}, {PhysicalModelID: "B", PolicyJSON: `{"tags":["long"],"capabilities":{"streaming":false,"tool_calling":true}}`, MetadataJSON: `{"capabilities":{"streaming":{"state":"supported"}}}`}}}
+	pool.Rules = []RouteRule{{KeyGroup: "g", TargetTags: []string{"long"}, Capabilities: []string{"tool_calling"}, RequiredCapabilities: []string{"streaming"}}}
+	req := RouteRequest{KeyGroup: "g", Capabilities: []string{"tool_calling"}}
+	got, matched, err := pool.ResolveRules(req)
+	if err != nil || matched != 1 || len(got.Targets) != 1 || got.Targets[0].PhysicalModelID != "A" {
+		t.Fatalf("group/capability: %+v %d %v", got, matched, err)
+	}
+	req.KeyGroup = "other"
+	got, matched, err = pool.ResolveRules(req)
+	if err != nil || matched != 0 || len(got.Targets) != 2 {
+		t.Fatal("unmatched group")
+	}
+	req.KeyGroup = "g"
+	pool.Rules[0].TargetTags = []string{"missing"}
+	_, matched, err = pool.ResolveRules(req)
+	if err != ErrLogicalModelUnavailable || matched != 1 {
+		t.Fatal("empty matched pool fell through")
+	}
+}

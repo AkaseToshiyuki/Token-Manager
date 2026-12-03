@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -311,6 +313,10 @@ func normalizeRouteTargets(input []RouteTargetInput) ([]RouteTargetInput, error)
 			return nil, fmt.Errorf("%w: duplicate RouteTarget", ErrInvalidInput)
 		}
 		seen[targets[index].PhysicalModelID] = struct{}{}
+		if _, err := targets[index].Policy.encode(); err != nil {
+			return nil, err
+		}
+		slices.Sort(targets[index].Policy.Tags)
 		if targets[index].Weight == 0 {
 			targets[index].Weight = 100
 		}
@@ -360,19 +366,23 @@ func upsertRouteTargets(
 	wanted := make(map[string]struct{}, len(targets))
 	for _, target := range targets {
 		wanted[target.PhysicalModelID] = struct{}{}
-		_, err := tx.ExecContext(ctx, `
+		policy, err := target.Policy.encode()
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
 INSERT INTO route_targets (
     logical_model_id, physical_model_id, enabled, weight,
-    max_concurrency, auto_concurrency, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    max_concurrency, auto_concurrency, created_at, updated_at, policy
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(logical_model_id, physical_model_id) DO UPDATE SET
     enabled = excluded.enabled,
     weight = excluded.weight,
     max_concurrency = excluded.max_concurrency,
-    auto_concurrency = excluded.auto_concurrency,
+    auto_concurrency = excluded.auto_concurrency, policy = excluded.policy,
     updated_at = excluded.updated_at`,
 			logicalModelID, target.PhysicalModelID, boolInteger(target.Enabled),
-			target.Weight, target.MaxConcurrency, target.AutoConcurrency, now, now)
+			target.Weight, target.MaxConcurrency, target.AutoConcurrency, now, now, policy)
 		if err != nil {
 			return fmt.Errorf("upsert RouteTarget: %w", err)
 		}
@@ -412,7 +422,7 @@ func routeTargetsEqual(current []RouteTarget, replacement []RouteTargetInput) bo
 		return false
 	}
 	for index := range current {
-		if current[index].PhysicalModelID != replacement[index].PhysicalModelID ||
+		if !slices.Equal(current[index].Policy.Tags, replacement[index].Policy.Tags) || !maps.Equal(current[index].Policy.Capabilities, replacement[index].Policy.Capabilities) || current[index].PhysicalModelID != replacement[index].PhysicalModelID ||
 			current[index].Enabled != replacement[index].Enabled ||
 			current[index].Weight != replacement[index].Weight ||
 			current[index].AutoConcurrency != replacement[index].AutoConcurrency ||
@@ -527,7 +537,7 @@ func routeTargetsForLogicalModel(ctx context.Context, query any, logicalModelID 
 SELECT
     rt.physical_model_id, p.backend_id, b.name, p.upstream_model_id,
     p.availability, rt.enabled, rt.weight, rt.auto_concurrency, `+effectiveConcurrencySQL+`,
-    rt.created_at, rt.updated_at
+    rt.created_at, rt.updated_at, rt.policy
 FROM route_targets AS rt
 JOIN physical_models AS p ON p.id = rt.physical_model_id
 JOIN backends AS b ON b.id = p.backend_id
@@ -541,12 +551,16 @@ ORDER BY rt.physical_model_id COLLATE BINARY`, logicalModelID)
 	for rows.Next() {
 		var target RouteTarget
 		var enabled int
+		var policy string
 		if err := rows.Scan(
 			&target.PhysicalModelID, &target.BackendID, &target.BackendName,
 			&target.UpstreamModelID, &target.Availability, &enabled,
-			&target.Weight, &target.AutoConcurrency, &target.MaxConcurrency, &target.CreatedAt, &target.UpdatedAt,
+			&target.Weight, &target.AutoConcurrency, &target.MaxConcurrency, &target.CreatedAt, &target.UpdatedAt, &policy,
 		); err != nil {
 			return nil, fmt.Errorf("scan RouteTarget: %w", err)
+		}
+		if err := json.Unmarshal([]byte(policy), &target.Policy); err != nil {
+			return nil, err
 		}
 		target.Enabled = enabled == 1
 		targets = append(targets, target)
