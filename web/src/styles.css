@@ -3482,6 +3482,7 @@ select:focus-visible {
   display: grid;
   min-width: 2px;
   flex: 1 1 0;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 175px 24px;
   gap: 5px;
 }

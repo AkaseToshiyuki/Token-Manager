@@ -113,6 +113,13 @@ try {
     () => document.querySelectorAll('.usage-chart__column').length === 168,
   );
   assert.ok(await plot.evaluate((e) => e.scrollWidth > e.clientWidth), 'dense plot scrolls');
+  const widths = await plot
+    .locator('.usage-chart__bar')
+    .evaluateAll((bars) => bars.map((bar) => bar.getBoundingClientRect().width));
+  assert.ok(
+    Math.max(...widths) - Math.min(...widths) <= 1,
+    'axis labels preserve equal time bucket widths',
+  );
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   mode = 'error';
   await page.getByRole('button', { name: '刷新' }).click();
