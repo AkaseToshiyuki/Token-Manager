@@ -27,6 +27,19 @@ describe('alert and SMTP management page', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps incident results when SMTP settings are unavailable', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        urlOf(input).endsWith('/smtp') ? response({}, 503) : response({ items: [] }),
+      ),
+    );
+    render(<AlertsPage />);
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'SMTP 设置加载失败。');
+    expect(screen.getByText('暂无后端故障。')).toBeTruthy();
+    expect(screen.queryByLabelText('SMTP 主机')).toBeNull();
+  });
+
   it('acknowledges incidents and configures encrypted SMTP without retaining the password', async () => {
     let incidents: Incident[] = [
       {

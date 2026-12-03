@@ -83,7 +83,7 @@ function formatProbeTime(value: number | null): string {
   }).format(new Date(milliseconds));
 }
 
-function BackendSummary({ items }: { items: BackendResource[] }) {
+function BackendSummary({ items, ready }: { items: BackendResource[]; ready: boolean }) {
   const healthy = items.filter((item) => item.enabled && item.health.state === 'healthy').length;
   const enabled = items.filter((item) => item.enabled).length;
   const models = items.reduce((total, item) => total + item.model_summary.available, 0);
@@ -96,26 +96,26 @@ function BackendSummary({ items }: { items: BackendResource[] }) {
       <article>
         <Server size={18} />
         <span>
-          已登记<strong>{items.length}</strong>
-          <small>{enabled} 个已启用</small>
+          已登记<strong>{ready ? items.length : '—'}</strong>
+          {ready && <small>{enabled} 个已启用</small>}
         </span>
       </article>
       <article>
         <ShieldCheck size={18} />
         <span>
-          健康后端<strong>{healthy}</strong>
+          健康后端<strong>{ready ? healthy : '—'}</strong>
         </span>
       </article>
       <article>
         <Zap size={18} />
         <span>
-          可用模型<strong>{models}</strong>
+          可用模型<strong>{ready ? models : '—'}</strong>
         </span>
       </article>
       <article className={attention ? 'backend-summary__attention' : ''}>
         <AlertTriangle size={18} />
         <span>
-          需要关注<strong>{attention}</strong>
+          需要关注<strong>{ready ? attention : '—'}</strong>
         </span>
       </article>
     </section>
@@ -476,6 +476,7 @@ function BackendCard({
 export default function BackendsPage() {
   const [items, setItems] = useState<BackendResource[]>([]);
   const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [editorOpen, setEditorOpen] = useState(false);
@@ -487,9 +488,11 @@ export default function BackendsPage() {
     setError('');
     try {
       setItems(await listBackends());
+      setReady(true);
       return true;
     } catch (cause) {
       setError(adminErrorMessage(cause));
+      setReady(false);
       return false;
     } finally {
       setLoading(false);
@@ -572,7 +575,7 @@ export default function BackendsPage() {
           </button>
         </div>
       )}
-      <BackendSummary items={items} />
+      <BackendSummary items={items} ready={ready && !loading} />
       {editorOpen && (
         <BackendForm
           editing={editing}
@@ -617,7 +620,7 @@ export default function BackendsPage() {
             <RefreshCw className="spin" size={22} />
             正在读取后端目录…
           </div>
-        ) : sorted.length === 0 ? (
+        ) : !ready ? null : sorted.length === 0 ? (
           <div className="panel backend-empty">
             <span>
               <Server size={25} />

@@ -56,6 +56,17 @@ describe('backend management page', () => {
     document.cookie = 'tm_admin_csrf=; Max-Age=0; Path=/';
   });
 
+  it('does not show an empty pool after the backend directory fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({}, 503)),
+    );
+    render(<BackendsPage />);
+    await screen.findByRole('alert');
+    expect(screen.queryByText('尚未登记推理后端')).toBeNull();
+    expect(screen.getByLabelText('后端概况').textContent).not.toContain('0');
+  });
+
   it('loads safe backend resources and probes with revision and CSRF protection', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = requestURL(input);
