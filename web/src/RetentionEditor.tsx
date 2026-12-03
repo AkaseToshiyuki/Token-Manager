@@ -21,7 +21,7 @@ export default function RetentionEditor() {
   }
   return (
     <details
-      className="panel management-section"
+      className="panel management-section policy-panel"
       onToggle={(e) => {
         if (e.currentTarget.open && !settings && !busy) void load();
       }}
@@ -29,7 +29,7 @@ export default function RetentionEditor() {
       <summary>性能明细保留期</summary>
       {settings && (
         <form
-          className="invoice-form"
+          className="policy-form"
           onSubmit={async (e) => {
             e.preventDefault();
             setBusy(true);
@@ -47,7 +47,7 @@ export default function RetentionEditor() {
             }
           }}
         >
-          <label>
+          <label className="form-field">
             逐请求耗时（天）
             <input
               type="number"

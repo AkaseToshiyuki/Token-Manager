@@ -18,7 +18,7 @@ export default function HealthRuleEditor() {
   }
   return (
     <details
-      className="panel"
+      className="panel management-section policy-panel"
       onToggle={(e) => {
         if (e.currentTarget.open && !rule && !busy) void load();
       }}
@@ -27,7 +27,7 @@ export default function HealthRuleEditor() {
       {message && <p role="status">{message}</p>}
       {rule && (
         <form
-          className="management-form"
+          className="policy-form"
           onSubmit={async (e) => {
             e.preventDefault();
             setBusy(true);
@@ -41,7 +41,7 @@ export default function HealthRuleEditor() {
             }
           }}
         >
-          <label>
+          <label className="management-check policy-toggle">
             <input
               type="checkbox"
               checked={rule.enabled}

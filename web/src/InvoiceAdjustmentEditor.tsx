@@ -17,6 +17,10 @@ export default function InvoiceAdjustmentEditor({
     [amount, setAmount] = useState(''),
     [reason, setReason] = useState(''),
     [busy, setBusy] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    heading.current?.focus();
+  }, [id]);
   const op = useRef({ fingerprint: '', id: '' });
   useEffect(() => {
     let live = true;
@@ -32,9 +36,11 @@ export default function InvoiceAdjustmentEditor({
     };
   }, [id]);
   return (
-    <section className="panel management-section" aria-label="账单调整">
-      <div className="section-heading">
-        <h2>账单调整</h2>
+    <section className="panel management-section policy-panel" aria-label="账单调整">
+      <div className="panel__heading">
+        <h2 ref={heading} tabIndex={-1}>
+          账单调整
+        </h2>
         <button type="button" className="text-button" disabled={busy} onClick={close}>
           关闭
         </button>
@@ -54,7 +60,7 @@ export default function InvoiceAdjustmentEditor({
           ))}
           {!invoice.voided && (
             <form
-              className="invoice-form"
+              className="policy-form"
               onSubmit={async (e) => {
                 e.preventDefault();
                 setBusy(true);
@@ -91,7 +97,7 @@ export default function InvoiceAdjustmentEditor({
                 }
               }}
             >
-              <label>
+              <label className="form-field">
                 操作
                 <select value={kind} onChange={(e) => setKind(e.target.value as 'adjust' | 'void')}>
                   <option value="adjust">调整金额</option>
@@ -99,7 +105,7 @@ export default function InvoiceAdjustmentEditor({
                 </select>
               </label>
               {kind === 'adjust' && (
-                <label>
+                <label className="form-field">
                   调整金额
                   <input
                     value={amount}
@@ -109,7 +115,7 @@ export default function InvoiceAdjustmentEditor({
                   />
                 </label>
               )}
-              <label>
+              <label className="form-field">
                 原因
                 <input
                   value={reason}

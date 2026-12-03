@@ -30,10 +30,10 @@ export default function MoneyBudgetEditor({ keys }: { keys: { id: string; name: 
     };
   }, [key, currency]);
   return (
-    <details className="panel management-section">
+    <details className="panel management-section policy-panel">
       <summary>月度金额预算</summary>
       <form
-        className="invoice-form"
+        className="policy-form"
         onSubmit={async (e) => {
           e.preventDefault();
           if (!saved || saved.api_key_id !== key || saved.currency !== currency) return;
@@ -52,7 +52,7 @@ export default function MoneyBudgetEditor({ keys }: { keys: { id: string; name: 
           }
         }}
       >
-        <label>
+        <label className="form-field">
           Key
           <select value={key} disabled={saving} onChange={(e) => setKey(e.target.value)}>
             <option value="">选择 Key</option>
@@ -63,7 +63,7 @@ export default function MoneyBudgetEditor({ keys }: { keys: { id: string; name: 
             ))}
           </select>
         </label>
-        <label>
+        <label className="form-field">
           币种
           <input
             value={currency}
@@ -72,7 +72,7 @@ export default function MoneyBudgetEditor({ keys }: { keys: { id: string; name: 
             onChange={(e) => setCurrency(e.target.value.toUpperCase())}
           />
         </label>
-        <label>
+        <label className="form-field">
           月度上限
           <input
             placeholder="不限"
@@ -87,10 +87,20 @@ export default function MoneyBudgetEditor({ keys }: { keys: { id: string; name: 
         </button>
       </form>
       {saved && (
-        <p>
-          本月已用 {decimalMicros(saved.spent_micros)} {currency} · 预占{' '}
-          {decimalMicros(saved.held_micros)} {currency}
-        </p>
+        <dl className="budget-totals">
+          <div>
+            <dt>本月已用</dt>
+            <dd>
+              {decimalMicros(saved.spent_micros)} {currency}
+            </dd>
+          </div>
+          <div>
+            <dt>预占</dt>
+            <dd>
+              {decimalMicros(saved.held_micros)} {currency}
+            </dd>
+          </div>
+        </dl>
       )}
       {message && <p role="status">{message}</p>}
     </details>

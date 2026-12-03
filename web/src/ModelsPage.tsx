@@ -382,43 +382,45 @@ function ModelEditor({
                     </label>
                     <details className="target-policy">
                       <summary>标签与能力</summary>
-                      <label>
-                        目标标签
-                        <input
-                          placeholder="gpu, long-context"
-                          disabled={!draft.selected || saving}
-                          value={draft.tags}
-                          onChange={(e) => setTarget(model.id, { tags: e.target.value })}
-                        />
-                      </label>
-                      {Object.entries({
-                        streaming: '流式',
-                        tool_calling: '工具',
-                        vision: '视觉',
-                        chat_completions: '对话',
-                      }).map(([k, label]) => (
-                        <label key={k}>
-                          {label}
-                          <select
+                      <div className="target-policy-grid">
+                        <label className="form-field">
+                          目标标签
+                          <input
+                            placeholder="gpu, long-context"
                             disabled={!draft.selected || saving}
-                            value={
-                              draft.capabilities[k] === undefined
-                                ? 'auto'
-                                : String(draft.capabilities[k])
-                            }
-                            onChange={(e) => {
-                              const caps = { ...draft.capabilities };
-                              if (e.target.value === 'auto') delete caps[k];
-                              else caps[k] = e.target.value === 'true';
-                              setTarget(model.id, { capabilities: caps });
-                            }}
-                          >
-                            <option value="auto">自动</option>
-                            <option value="true">支持</option>
-                            <option value="false">不支持</option>
-                          </select>
+                            value={draft.tags}
+                            onChange={(e) => setTarget(model.id, { tags: e.target.value })}
+                          />
                         </label>
-                      ))}
+                        {Object.entries({
+                          streaming: '流式',
+                          tool_calling: '工具',
+                          vision: '视觉',
+                          chat_completions: '对话',
+                        }).map(([k, label]) => (
+                          <label className="form-field" key={k}>
+                            {label}
+                            <select
+                              disabled={!draft.selected || saving}
+                              value={
+                                draft.capabilities[k] === undefined
+                                  ? 'auto'
+                                  : String(draft.capabilities[k])
+                              }
+                              onChange={(e) => {
+                                const caps = { ...draft.capabilities };
+                                if (e.target.value === 'auto') delete caps[k];
+                                else caps[k] = e.target.value === 'true';
+                                setTarget(model.id, { capabilities: caps });
+                              }}
+                            >
+                              <option value="auto">自动</option>
+                              <option value="true">支持</option>
+                              <option value="false">不支持</option>
+                            </select>
+                          </label>
+                        ))}
+                      </div>
                     </details>
                   </article>
                 );
