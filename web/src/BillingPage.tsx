@@ -1,3 +1,4 @@
+import MoneyBudgetEditor from './MoneyBudgetEditor';
 import { CircleDollarSign, Download, Plus, RefreshCw, Save, X } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -394,6 +395,7 @@ export default function BillingPage() {
           }}
         />
       )}
+      <MoneyBudgetEditor keys={keys ?? []} />
       <section className="panel management-section">
         <div className="panel__heading">
           <div>

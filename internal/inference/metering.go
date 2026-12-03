@@ -56,7 +56,9 @@ func (service *Service) beginMetering(
 		Priority: principal.Priority, AcceptedAt: acceptedAt, QuotaReservedTokens: estimatedTokens,
 	})
 	if err != nil {
-		service.reportMeteringError(err)
+		if !errors.Is(err, metering.ErrMoneyBudget) {
+			service.reportMeteringError(err)
+		}
 		return nil, err
 	}
 	return &meterSession{service: service, requestID: request.ID, stream: stream}, nil

@@ -224,3 +224,53 @@ func assertLedgerCount(t *testing.T, fixture meteringFixture, want int) {
 		t.Fatalf("ledger count=%d err=%v want=%d", count, err, want)
 	}
 }
+
+func TestMonetaryBudgetConcurrentAdmissionAndRecovery(t *testing.T) {
+	f := newMeteringFixture(t)
+	seedBillingPrice(t, f, false)
+	ctx := context.Background()
+	if _, err := f.database.DB().Exec(`INSERT INTO money_budgets VALUES('key-1','CNY',5,1)`); err != nil {
+		t.Fatal(err)
+	}
+	admit := func() (Request, error) {
+		return f.repository.BeginRequest(ctx, BeginRequestInput{APIKeyID: "key-1", APIKeyRevision: 1, Protocol: ProtocolOpenAI, Endpoint: EndpointChatCompletions, LogicalModelID: "logical-1", QuotaReservedTokens: 10})
+	}
+	results := make(chan error, 8)
+	for range 8 {
+		go func() { _, err := admit(); results <- err }()
+	}
+	accepted := 0
+	for range 8 {
+		err := <-results
+		if err == nil {
+			accepted++
+		} else if err != ErrMoneyBudget {
+			t.Fatal(err)
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("admitted %d", accepted)
+	}
+	if err := f.repository.RecoverInterrupted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	req, err := admit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.repository.BeginAttempt(ctx, BeginAttemptInput{RequestID: req.ID, BackendID: "backend-1", BackendRevision: 1, PhysicalModelID: "physical-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.repository.Finalize(ctx, FinalizeInput{RequestID: req.ID, AttemptID: a.ID, Status: StatusSucceeded, HTTPStatus: 200, Usage: &Usage{InputTokens: 10, OutputTokens: 0, Source: UsageUpstream, Accuracy: UsageExact}, TimingAccuracy: TimingUnknown, CompletedAt: *f.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admit(); err != ErrMoneyBudget {
+		t.Fatalf("settled balance: %v", err)
+	}
+	var held, spent int64
+	if err := f.database.DB().QueryRow(`SELECT (SELECT count(*) FROM money_holds),spent FROM money_month_usage WHERE currency='CNY'`).Scan(&held, &spent); err != nil || held != 0 || spent != 5 {
+		t.Fatal(held, spent, err)
+	}
+}

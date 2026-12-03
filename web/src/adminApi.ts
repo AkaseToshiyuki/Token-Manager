@@ -2049,3 +2049,35 @@ export async function healthRule(input?: HealthRule): Promise<HealthRule> {
     throw new Error('阈值响应无效');
   return body as unknown as HealthRule;
 }
+
+export type MoneyBudget = {
+  api_key_id: string;
+  currency: string;
+  limit_micros: number | null;
+  revision: number;
+  spent_micros: number;
+  held_micros: number;
+};
+export async function moneyBudget(
+  key: string,
+  currency: string,
+  input?: { revision: number; limit_micros: number | null },
+): Promise<MoneyBudget> {
+  const body = await request(
+    `/api/admin/v1/money-budgets/${encodeURIComponent(key)}/${encodeURIComponent(currency)}`,
+    input
+      ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
+      : { method: 'GET', cache: 'no-store' },
+  );
+  if (
+    !isRecord(body) ||
+    body.api_key_id !== key ||
+    body.currency !== currency ||
+    !Number.isSafeInteger(body.revision) ||
+    (body.limit_micros !== null && !Number.isSafeInteger(body.limit_micros)) ||
+    !Number.isSafeInteger(body.spent_micros) ||
+    !Number.isSafeInteger(body.held_micros)
+  )
+    throw new Error('预算响应无效');
+  return body as unknown as MoneyBudget;
+}

@@ -93,7 +93,12 @@ func (repository *Repository) BeginRequest(ctx context.Context, input BeginReque
 	if err != nil || !validID(id) {
 		return Request{}, fmt.Errorf("%w: request id", ErrInvalidInput)
 	}
-	_, err = repository.db.ExecContext(ctx, `
+	tx, err := repository.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Request{}, err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
 INSERT INTO logical_requests(
     id, api_key_id, api_key_revision, protocol, endpoint, logical_model_id,
     priority, status, accepted_at, queued_at, quota_reserved_tokens
@@ -103,6 +108,12 @@ INSERT INTO logical_requests(
 	)
 	if err != nil {
 		return Request{}, fmt.Errorf("begin logical request: %w", err)
+	}
+	if err = reserveMoney(ctx, tx, input, id, accepted); err != nil {
+		return Request{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return Request{}, err
 	}
 	return Request{ID: id, QueuedAt: now}, nil
 }

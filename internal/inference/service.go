@@ -194,6 +194,10 @@ func (service *Service) proxyInference(
 	}()
 	meterSession, err := service.beginMetering(ctx, principal, dispatch, protocol, endpoint, acceptedAt, stream, estimatedTokens)
 	if err != nil {
+		if errors.Is(err, metering.ErrMoneyBudget) {
+			writeError(response, request, 429, "monetary_budget_exceeded", "Monthly monetary budget exceeded.")
+			return
+		}
 		writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not record the request.")
 		return
 	}
