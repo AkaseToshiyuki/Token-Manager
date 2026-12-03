@@ -91,3 +91,5 @@ GET  /api/admin/v1/invoices/{id}/csv
 - 生成账单请求包含 `api_key_id`、`currency`、`period_start` 和 `period_end`（UTC Unix 毫秒）。列表返回汇总，详情和 CSV 按 LogicalModel、价格版本、费率与 usage 精确度聚合行项目；CSV 金额从 microunits 格式化为固定 6 位十进制定点字符串，不使用浮点数。
 
 首个有效内容（文本或工具调用）成功写到下游前最终失败或取消时，应收为零。仍保存完整上游 usage 和配额消耗。角色、usage、终止和协议控制事件不证明内容已交付。成功请求沿用定价策略。
+
+定稿检查与吸收明细同属一个 SQLite 写事务。若此 Key 在账期结束前接收、按接收时刻绑定本币种价格的请求仍待结算，首次生成返回 409 invoice_settlement_pending。收尾后重试。已定稿账单按原 ID 重读，历史账单与账本可按 priced_at、Key、币种和未归属 invoice_items 的 request_id 核对。

@@ -294,6 +294,8 @@ func (handler *handler) writePricingError(response http.ResponseWriter, err erro
 		writeError(response, http.StatusBadRequest, "validation_failed", "计费请求参数无效")
 	case errors.Is(err, billing.ErrNotFound):
 		writeError(response, http.StatusNotFound, "pricing_not_found", "价格方案、版本、账单或 API Key 不存在")
+	case errors.Is(err, billing.ErrSettlementPending):
+		writeError(response, http.StatusConflict, "invoice_settlement_pending", "该账期仍有请求等待结算，请在请求结束后重新生成账单")
 	case errors.Is(err, billing.ErrConflict):
 		writeError(response, http.StatusConflict, "resource_conflict", "价格方案名称冲突或达到资源上限")
 	case errors.Is(err, billing.ErrRevisionConflict):

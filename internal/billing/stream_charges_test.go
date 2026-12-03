@@ -3,11 +3,13 @@ package billing
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
@@ -79,5 +81,41 @@ func TestStreamCustomerCharges(t *testing.T) {
 				t.Error("client outcome and customer charge do not satisfy priced stream contract")
 			}
 		})
+	}
+}
+
+func TestInvoiceWaitsForSettlement(t *testing.T) {
+	f := newBillingFixture(t)
+	assignStreamPrice(t, f)
+	m, err := metering.NewRepository(f.database.DB(), metering.WithClock(func() time.Time { return *f.now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := *f.now
+	*f.now = start.Add(time.Second)
+	req, err := m.BeginRequest(f.ctx, metering.BeginRequestInput{APIKeyID: "key-1", APIKeyRevision: 1, Protocol: metering.ProtocolOpenAI, Endpoint: metering.EndpointChatCompletions, LogicalModelID: "logical-1", AcceptedAt: *f.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := m.BeginAttempt(f.ctx, metering.BeginAttemptInput{RequestID: req.ID, BackendID: "backend-1", BackendRevision: 1, PhysicalModelID: "physical-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := start.Add(2 * time.Second)
+	*f.now = completed.Add(2 * time.Millisecond)
+	period := GenerateInvoiceInput{APIKeyID: "key-1", Currency: "CNY", PeriodStart: start.UnixMilli(), PeriodEnd: completed.Add(time.Millisecond).UnixMilli()}
+	if _, err := f.repository.GenerateInvoice(f.ctx, period); !errors.Is(err, ErrSettlementPending) {
+		t.Fatalf("first invoice: %v", err)
+	}
+	if err = m.Finalize(f.ctx, metering.FinalizeInput{RequestID: req.ID, AttemptID: att.ID, Status: metering.StatusSucceeded, HTTPStatus: 200, CompletedAt: completed, Usage: &metering.Usage{InputTokens: 5, OutputTokens: 2, Source: metering.UsageUpstream, Accuracy: metering.UsageExact}, TimingAccuracy: metering.TimingUnknown}); err != nil {
+		t.Fatal(err)
+	}
+	invoice, err := f.repository.GenerateInvoice(f.ctx, period)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeated, err := f.repository.GenerateInvoice(f.ctx, period)
+	if err != nil || repeated.ID != invoice.ID || invoice.TotalAmount != 9 || invoice.RequestCount != 1 {
+		t.Fatalf("invoice=%+v repeated=%+v err=%v", invoice, repeated, err)
 	}
 }

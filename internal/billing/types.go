@@ -139,10 +139,11 @@ func WithAuditMetadata(ctx context.Context, metadata AuditMetadata) context.Cont
 }
 
 var (
-	ErrInvalidInput     = errors.New("invalid billing input")
-	ErrNotFound         = errors.New("billing resource not found")
-	ErrConflict         = errors.New("billing resource conflict")
-	ErrRevisionConflict = errors.New("billing revision conflict")
-	ErrNoChanges        = errors.New("billing mutation has no changes")
-	ErrForbidden        = errors.New("billing mutation requires owner attribution")
+	ErrInvalidInput      = errors.New("invalid billing input")
+	ErrNotFound          = errors.New("billing resource not found")
+	ErrSettlementPending = errors.New("invoice period has unsettled requests")
+	ErrConflict          = errors.New("billing resource conflict")
+	ErrRevisionConflict  = errors.New("billing revision conflict")
+	ErrNoChanges         = errors.New("billing mutation has no changes")
+	ErrForbidden         = errors.New("billing mutation requires owner attribution")
 )

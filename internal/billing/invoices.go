@@ -95,6 +95,24 @@ func (repository *Repository) GenerateInvoice(ctx context.Context, input Generat
 	if err != nil {
 		return Invoice{}, ErrInvalidInput
 	}
+	// Finalize prices by completed_at but selects the assignment at accepted_at.
+	// A request accepted before the period starts can finish inside it.
+	var pending bool
+	if err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (
+ SELECT 1 FROM logical_requests lr
+ JOIN price_assignments pa ON pa.api_key_id = lr.api_key_id
+   AND pa.valid_from <= lr.accepted_at AND (pa.valid_until IS NULL OR lr.accepted_at < pa.valid_until)
+ JOIN pricing_versions pv ON pv.id = pa.pricing_version_id
+ JOIN pricing_plans pp ON pp.id = pv.plan_id
+ WHERE lr.api_key_id = ? AND lr.accepted_at < ? AND pp.currency = ?
+   AND lr.status IN ('queued','dispatched','streaming')
+)`, input.APIKeyID, input.PeriodEnd, input.Currency).Scan(&pending); err != nil {
+		return Invoice{}, fmt.Errorf("check pending invoice settlements: %w", err)
+	}
+	if pending {
+		return Invoice{}, ErrSettlementPending
+	}
 	invoiceID, err := repository.newID("invoice")
 	if err != nil {
 		return Invoice{}, err
