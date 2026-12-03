@@ -54,6 +54,8 @@ const providerLabels: Record<BackendProvider | '', string> = {
   llama_cpp: 'llama.cpp',
   vllm: 'vLLM',
   sglang: 'SGLang',
+  lmstudio: 'LM Studio',
+  ollama: 'Ollama',
   generic_openai: 'OpenAI-compatible',
 };
 
@@ -295,6 +297,8 @@ function BackendForm({
               <option value="auto">自动识别</option>
               <option value="vllm">vLLM</option>
               <option value="sglang">SGLang</option>
+              <option value="lmstudio">LM Studio</option>
+              <option value="ollama">Ollama</option>
               <option value="llama_cpp">llama.cpp</option>
               <option value="generic_openai">通用 OpenAI-compatible（含 Ollama、LM Studio）</option>
             </select>

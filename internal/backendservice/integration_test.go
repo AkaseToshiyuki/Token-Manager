@@ -202,8 +202,8 @@ func TestManagementServiceProbesOnlyRequiredMutationBoundaries(t *testing.T) {
 		t.Fatalf("connection test persisted Backends: %+v / %v", listed, err)
 	}
 	afterTestRequests := requests.Load()
-	if afterTestRequests != 5 {
-		t.Fatalf("connection test requests = %d, want 5", afterTestRequests)
+	if afterTestRequests != 6 {
+		t.Fatalf("connection test requests = %d, want 6", afterTestRequests)
 	}
 
 	draft, err := management.CreateBackend(ctx, backendservice.CreateBackendInput{
@@ -233,7 +233,7 @@ func TestManagementServiceProbesOnlyRequiredMutationBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !enabled.Enabled || enabled.EffectiveProvider != catalog.ProviderVLLM || requests.Load() != afterTestRequests+5 {
+	if !enabled.Enabled || enabled.EffectiveProvider != catalog.ProviderVLLM || requests.Load() != afterTestRequests+6 {
 		t.Fatalf("verified enable = %+v / requests %d", enabled, requests.Load())
 	}
 	beforeRenameRequests := requests.Load()
@@ -254,7 +254,7 @@ func TestManagementServiceProbesOnlyRequiredMutationBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if providerChanged.ConfiguredProvider != catalog.ProviderVLLM || requests.Load() != beforeRenameRequests+5 {
+	if providerChanged.ConfiguredProvider != catalog.ProviderVLLM || requests.Load() != beforeRenameRequests+6 {
 		t.Fatalf("provider verified update = %+v / requests %d", providerChanged, requests.Load())
 	}
 	beforeStaleRequests := requests.Load()
@@ -397,10 +397,10 @@ func TestCompositeProbePersistsAsVerifiedCatalogSnapshot(t *testing.T) {
 		healthStatus                                             int
 		requests                                                 int64
 	}{
-		{catalog.ProviderVLLM, "/version", `{"version":"0.27.1"}`, "/health", "", 204, 5},
+		{catalog.ProviderVLLM, "/version", `{"version":"0.27.1"}`, "/health", "", 204, 6},
 		{catalog.ProviderLlamaCPP, "/props", `{"default_generation_settings":{"n_ctx":4096},"total_slots":2,"chat_template":"fixture"}`, "/health", `{"status":"ok"}`, 200, 6},
-		{catalog.ProviderSGLang, "/model_info", `{"model_path":"fixture","tokenizer_path":"fixture","is_generation":true,"preferred_sampling_params":null}`, "/ready", "", 200, 3},
-		{catalog.ProviderSGLang, "/get_model_info", `{"model_path":"fixture","tokenizer_path":"fixture","is_generation":true,"preferred_sampling_params":null}`, "/health", "", 200, 5},
+		{catalog.ProviderSGLang, "/model_info", `{"model_path":"fixture","tokenizer_path":"fixture","is_generation":true,"preferred_sampling_params":null}`, "/ready", "", 200, 6},
+		{catalog.ProviderSGLang, "/get_model_info", `{"model_path":"fixture","tokenizer_path":"fixture","is_generation":true,"preferred_sampling_params":null}`, "/health", "", 200, 8},
 	} {
 		t.Run(string(test.kind)+test.fingerprintPath, func(t *testing.T) {
 			const bearer = "integration-bearer"

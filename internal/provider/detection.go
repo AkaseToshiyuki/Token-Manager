@@ -36,7 +36,7 @@ func SelectProvider(configured Kind, evidence Detection) (Selection, error) {
 		selection.Effective = evidence.Provider
 		selection.Evidence = evidence
 		return selection, nil
-	case KindVLLM, KindLlamaCPP, KindSGLang, KindGenericOpenAI:
+	case KindVLLM, KindLlamaCPP, KindSGLang, KindLMStudio, KindOllama, KindGenericOpenAI:
 		selection.Effective = configured
 		if validDetection(evidence) {
 			selection.Evidence = evidence

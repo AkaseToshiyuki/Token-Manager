@@ -195,6 +195,9 @@ describe('logical model management page', () => {
     await user.type(screen.getByLabelText('对外模型 ID'), 'chat/default');
     await user.type(screen.getByLabelText('描述'), 'Default agent route');
     await user.click(screen.getByRole('checkbox', { name: /Qwen2.5-7B-Instruct/ }));
+    expect(screen.getByLabelText('Qwen2.5-7B-Instruct 并发').getAttribute('placeholder')).toBe(
+      '自动 · 1',
+    );
     await user.clear(screen.getByLabelText('Qwen2.5-7B-Instruct 并发'));
     await user.type(screen.getByLabelText('Qwen2.5-7B-Instruct 并发'), '2');
     const submitButton = screen

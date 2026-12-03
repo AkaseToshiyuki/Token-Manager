@@ -63,7 +63,7 @@ WHERE name = ? AND id IN (`+placeholders+`)
 	rows, err := tx.QueryContext(ctx, `
 SELECT
     p.id, b.id, b.revision, b.base_url, p.upstream_model_id,
-    rt.weight, rt.max_concurrency
+    rt.weight, rt.auto_concurrency, `+effectiveConcurrencySQL+`
 FROM route_targets AS rt
 JOIN physical_models AS p ON p.id = rt.physical_model_id
 JOIN backends AS b ON b.id = p.backend_id
@@ -87,7 +87,7 @@ ORDER BY p.id COLLATE BINARY`, model.ID)
 		var target DispatchTarget
 		if err := rows.Scan(
 			&target.PhysicalModelID, &target.BackendID, &target.BackendRevision,
-			&target.BaseURL, &target.UpstreamModelID, &target.Weight, &target.MaxConcurrency,
+			&target.BaseURL, &target.UpstreamModelID, &target.Weight, &target.AutoConcurrency, &target.MaxConcurrency,
 		); err != nil {
 			return DispatchModel{}, fmt.Errorf("scan dispatch target: %w", err)
 		}

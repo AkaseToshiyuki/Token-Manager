@@ -29,7 +29,14 @@ export interface LoginInput {
   password: string;
 }
 
-export type BackendProvider = 'auto' | 'llama_cpp' | 'vllm' | 'sglang' | 'generic_openai';
+export type BackendProvider =
+  | 'auto'
+  | 'llama_cpp'
+  | 'vllm'
+  | 'sglang'
+  | 'lmstudio'
+  | 'ollama'
+  | 'generic_openai';
 export type BackendCredentialType = 'none' | 'bearer';
 export type BackendHealthState = 'unknown' | 'healthy' | 'degraded' | 'unhealthy' | 'disabled';
 
@@ -124,6 +131,7 @@ export interface PhysicalModelMetadata {
       CapabilityEvidence
     >
   >;
+  reported_concurrency?: { value: number; source: string; confidence: 'high' };
   context_window_tokens?: {
     value: number;
     source: 'models_endpoint';
@@ -132,6 +140,7 @@ export interface PhysicalModelMetadata {
 }
 
 export interface LogicalModelTarget {
+  auto_concurrency?: boolean;
   physical_model_id: string;
   backend_id: string;
   backend_name: string;
@@ -156,6 +165,7 @@ export interface LogicalModelResource {
 }
 
 export interface LogicalModelTargetInput {
+  auto_concurrency?: boolean;
   physical_model_id: string;
   enabled: boolean;
   weight: number;
@@ -685,7 +695,16 @@ function parseBackend(body: unknown): BackendResource {
   ) {
     return invalidBackendResponse();
   }
-  const providers = new Set(['auto', 'llama_cpp', 'vllm', 'sglang', 'generic_openai', '']);
+  const providers = new Set([
+    'auto',
+    'llama_cpp',
+    'vllm',
+    'sglang',
+    'lmstudio',
+    'ollama',
+    'generic_openai',
+    '',
+  ]);
   const healthStates = new Set(['unknown', 'healthy', 'degraded', 'unhealthy', 'disabled']);
   const circuits = new Set(['closed', 'open', 'half_open']);
   const nullableNumber = (value: unknown) => value === null || typeof value === 'number';
@@ -775,6 +794,22 @@ function parsePhysicalModel(body: unknown): PhysicalModelResource {
         metadata.capabilities[name as keyof PhysicalModelMetadata['capabilities']] =
           evidence as unknown as CapabilityEvidence;
       }
+    }
+    const capacity = body.metadata.reported_concurrency;
+    if (
+      isRecord(capacity) &&
+      typeof capacity.value === 'number' &&
+      Number.isInteger(capacity.value) &&
+      capacity.value >= 1 &&
+      capacity.value <= 1024 &&
+      typeof capacity.source === 'string' &&
+      capacity.confidence === 'high'
+    ) {
+      metadata.reported_concurrency = {
+        value: capacity.value,
+        source: capacity.source,
+        confidence: 'high',
+      };
     }
     if (body.metadata.context_window_tokens !== undefined) {
       const contextWindow = body.metadata.context_window_tokens;

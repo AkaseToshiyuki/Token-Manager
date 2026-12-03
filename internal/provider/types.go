@@ -23,6 +23,8 @@ const (
 	KindVLLM          Kind = "vllm"
 	KindSGLang        Kind = "sglang"
 	KindLlamaCPP      Kind = "llama_cpp"
+	KindLMStudio      Kind = "lmstudio"
+	KindOllama        Kind = "ollama"
 	KindGenericOpenAI Kind = "generic_openai"
 )
 
@@ -118,6 +120,7 @@ type Model struct {
 	// RuntimeContextWindow is per sequence, verified by the selected adapter.
 	// Zero is unknown; ContextWindowTokens may instead be a training maximum.
 	RuntimeContextWindow int64
+	ReportedConcurrency  int
 }
 
 type Discovery struct {

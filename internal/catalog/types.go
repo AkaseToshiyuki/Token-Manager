@@ -14,6 +14,8 @@ const (
 	ProviderLlamaCPP      Provider = "llama_cpp"
 	ProviderVLLM          Provider = "vllm"
 	ProviderSGLang        Provider = "sglang"
+	ProviderLMStudio      Provider = "lmstudio"
+	ProviderOllama        Provider = "ollama"
 	ProviderGenericOpenAI Provider = "generic_openai"
 )
 
@@ -339,6 +341,7 @@ type DispatchTarget struct {
 	BaseURL         string
 	UpstreamModelID string
 	Weight          int
+	AutoConcurrency bool
 	MaxConcurrency  int
 }
 
@@ -350,6 +353,7 @@ type RouteTarget struct {
 	Availability    ModelAvailability
 	Enabled         bool
 	Weight          int
+	AutoConcurrency bool
 	MaxConcurrency  int
 	CreatedAt       int64
 	UpdatedAt       int64
@@ -359,6 +363,7 @@ type RouteTargetInput struct {
 	PhysicalModelID string
 	Enabled         bool
 	Weight          int
+	AutoConcurrency bool
 	MaxConcurrency  int
 }
 

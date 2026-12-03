@@ -360,7 +360,7 @@ func mapUpstreamError(err error) error {
 func providerKind(value catalog.Provider) (provider.Kind, bool) {
 	kind := provider.Kind(value)
 	switch kind {
-	case provider.KindAuto, provider.KindVLLM, provider.KindLlamaCPP, provider.KindSGLang, provider.KindGenericOpenAI:
+	case provider.KindAuto, provider.KindVLLM, provider.KindLlamaCPP, provider.KindSGLang, provider.KindLMStudio, provider.KindOllama, provider.KindGenericOpenAI:
 		return kind, true
 	default:
 		return "", false
@@ -518,7 +518,7 @@ func allowedProbeRequest(path string, bodyLimit int64) bool {
 	switch path {
 	case "/version", "/props", "/health", "/model_info", "/get_model_info", "/ready":
 		return bodyLimit > 0 && bodyLimit <= provider.MaxFingerprintBodyBytes
-	case "/v1/models":
+	case "/v1/models", "/metrics", "/v1/loads", "/server_info", "/get_server_info", "/api/v1/models", "/api/ps":
 		return bodyLimit > 0 && bodyLimit <= provider.MaxModelsBodyBytes
 	default:
 		return false

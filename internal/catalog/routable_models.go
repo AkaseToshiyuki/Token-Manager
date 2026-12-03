@@ -48,6 +48,8 @@ SELECT lm.id, lm.name, lm.created_at,
                  AND json_extract(p.metadata_json, '$.runtime_context_window.value') BETWEEN 1 AND 2147483647
                  AND json_extract(p.metadata_json, '$.runtime_context_window.confidence') = 'high'
                  AND ((b.effective_provider IN ('vllm','sglang') AND json_extract(p.metadata_json, '$.runtime_context_window.source') = 'models_max_model_len')
+                   OR (b.effective_provider = 'ollama' AND json_extract(p.metadata_json, '$.runtime_context_window.source') = 'ollama_loaded_context')
+                   OR (b.effective_provider = 'lmstudio' AND json_extract(p.metadata_json, '$.runtime_context_window.source') = 'lmstudio_loaded_context')
                    OR (b.effective_provider = 'llama_cpp' AND json_extract(p.metadata_json, '$.runtime_context_window.source') = 'llama_props_slot_n_ctx'))
                 THEN json_extract(p.metadata_json, '$.runtime_context_window.value')
                 ELSE 0 END)

@@ -40,6 +40,7 @@ type Candidate struct {
 	BackendID            string
 	BackendRevision      int64
 	Weight               int
+	AutoConcurrency      bool
 	MaxConcurrency       int
 }
 
@@ -63,21 +64,22 @@ type targetState struct {
 
 // Broker owns all live target capacity for one TokenManager process.
 type Broker struct {
-	mu           sync.Mutex
-	states       map[generationKey]*targetState
-	cursor       uint64
-	waiters      []*waiter
-	maxQueued    int
-	queuedWork   float64
-	maxQueueWork float64
-	now          func() time.Time
-	sequence     uint64
-	rounds       map[queueClass]uint64
+	mu               sync.Mutex
+	states           map[generationKey]*targetState
+	physicalInflight map[string]int
+	cursor           uint64
+	waiters          []*waiter
+	maxQueued        int
+	queuedWork       float64
+	maxQueueWork     float64
+	now              func() time.Time
+	sequence         uint64
+	rounds           map[queueClass]uint64
 }
 
 func NewBroker() *Broker {
 	return &Broker{
-		now: time.Now, rounds: make(map[queueClass]uint64), states: make(map[generationKey]*targetState), maxQueued: defaultMaximumQueued,
+		physicalInflight: make(map[string]int), now: time.Now, rounds: make(map[queueClass]uint64), states: make(map[generationKey]*targetState), maxQueued: defaultMaximumQueued,
 		maxQueueWork: defaultMaximumQueueWork,
 	}
 }
@@ -260,7 +262,7 @@ func (broker *Broker) tryAcquireLocked(
 	predict := true
 	for i, key := range keys {
 		state := broker.states[key]
-		if candidates[i].BackendID != excludedBackend && (state == nil || (state.inflight < candidates[i].MaxConcurrency && state.ewmaOutputTPS <= 0)) {
+		if candidates[i].BackendID != excludedBackend && broker.hasCapacity(candidates[i], state) && (state == nil || state.ewmaOutputTPS <= 0) {
 			predict = false
 		}
 		active[key] = struct{}{}
@@ -286,7 +288,7 @@ func (broker *Broker) tryAcquireLocked(
 			state = &targetState{candidate: candidate}
 			broker.states[keys[index]] = state
 		}
-		if candidate.BackendID == excludedBackend || state.inflight >= candidate.MaxConcurrency {
+		if candidate.BackendID == excludedBackend || !broker.hasCapacity(candidate, state) {
 			continue
 		}
 		score := predictionScore(state, estimatedWork, predict)
@@ -299,11 +301,20 @@ func (broker *Broker) tryAcquireLocked(
 		return nil, ErrNoCapacity
 	}
 	state := broker.states[keys[selected]]
+	state.candidate = candidates[selected]
+	broker.physicalInflight[candidates[selected].TargetID]++
 	state.inflight++
 	state.inflightWork += estimatedWork
 	return &Lease{
 		broker: broker, key: keys[selected], candidate: candidates[selected], work: estimatedWork,
 	}, nil
+}
+
+func (broker *Broker) hasCapacity(candidate Candidate, state *targetState) bool {
+	if candidate.AutoConcurrency && broker.physicalInflight[candidate.TargetID] >= candidate.MaxConcurrency {
+		return false
+	}
+	return state == nil || state.inflight < candidate.MaxConcurrency
 }
 
 const agingStep = 3 * time.Second
@@ -427,6 +438,10 @@ func (broker *Broker) complete(key generationKey, work float64, observation Obse
 	defer broker.dispatchWaitersLocked()
 	if state.inflight > 0 {
 		state.inflight--
+		broker.physicalInflight[key.targetID]--
+		if broker.physicalInflight[key.targetID] == 0 {
+			delete(broker.physicalInflight, key.targetID)
+		}
 	}
 	state.inflightWork = math.Max(0, state.inflightWork-work)
 	if !record {

@@ -538,3 +538,33 @@ func TestKeyFairnessAndAging(t *testing.T) {
 		t.Fatal("idle queue retained a class")
 	}
 }
+
+func TestAutoCapacitySharedByAliasesAndRevisions(t *testing.T) {
+	b := NewBroker()
+	old := candidate("physical", 100, 7)
+	lease, err := b.TryAcquire([]Candidate{old}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := old
+	alias.LogicalModelID = "alias"
+	alias.LogicalModelRevision++
+	alias.AutoConcurrency = true
+	alias.MaxConcurrency = 1
+	if _, err := b.TryAcquire([]Candidate{alias}, 1); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("active manual lease ignored by automatic alias: %v", err)
+	}
+	lease.Release()
+	lease, err = b.TryAcquire([]Candidate{alias}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias.BackendRevision++
+	if _, err := b.TryAcquire([]Candidate{alias}, 1); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("new revision double-counted capacity: %v", err)
+	}
+	lease.Release()
+	if len(b.physicalInflight) != 0 {
+		t.Fatal("released target retained in flight")
+	}
+}

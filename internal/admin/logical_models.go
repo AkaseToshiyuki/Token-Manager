@@ -14,6 +14,7 @@ type routeTargetRequest struct {
 	PhysicalModelID string `json:"physical_model_id"`
 	Enabled         bool   `json:"enabled"`
 	Weight          int    `json:"weight"`
+	AutoConcurrency bool   `json:"auto_concurrency"`
 	MaxConcurrency  int    `json:"max_concurrency"`
 }
 
@@ -78,6 +79,7 @@ type routeTargetResponse struct {
 	Availability    catalog.ModelAvailability `json:"availability"`
 	Enabled         bool                      `json:"enabled"`
 	Weight          int                       `json:"weight"`
+	AutoConcurrency bool                      `json:"auto_concurrency"`
 	MaxConcurrency  int                       `json:"max_concurrency"`
 	CreatedAt       int64                     `json:"created_at"`
 	UpdatedAt       int64                     `json:"updated_at"`
@@ -202,7 +204,7 @@ func (handler *handler) patchLogicalModel(response http.ResponseWriter, request 
 	for index, target := range current.Targets {
 		input.Targets[index] = catalog.RouteTargetInput{
 			PhysicalModelID: target.PhysicalModelID, Enabled: target.Enabled,
-			Weight: target.Weight, MaxConcurrency: target.MaxConcurrency,
+			Weight: target.Weight, MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
 		}
 	}
 	if body.Name != nil {
@@ -262,7 +264,7 @@ func logicalModelTargetInputs(targets []routeTargetRequest) []catalog.RouteTarge
 	for index, target := range targets {
 		result[index] = catalog.RouteTargetInput{
 			PhysicalModelID: target.PhysicalModelID, Enabled: target.Enabled,
-			Weight: target.Weight, MaxConcurrency: target.MaxConcurrency,
+			Weight: target.Weight, MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
 		}
 	}
 	return result
@@ -275,7 +277,7 @@ func logicalModelResource(model catalog.LogicalModel) logicalModelResponse {
 			PhysicalModelID: target.PhysicalModelID, BackendID: target.BackendID,
 			BackendName: target.BackendName, UpstreamModelID: target.UpstreamModelID,
 			Availability: target.Availability, Enabled: target.Enabled,
-			Weight: target.Weight, MaxConcurrency: target.MaxConcurrency,
+			Weight: target.Weight, MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
 			CreatedAt: target.CreatedAt, UpdatedAt: target.UpdatedAt,
 		}
 	}

@@ -61,7 +61,7 @@ function targetDrafts(
           selected: Boolean(target),
           enabled: target?.enabled ?? true,
           weight: String(target?.weight ?? 100),
-          maxConcurrency: String(target?.max_concurrency ?? 1),
+          maxConcurrency: target && !target.auto_concurrency ? String(target.max_concurrency) : '',
         },
       ];
     }),
@@ -120,6 +120,7 @@ function ModelEditor({
         enabled: draft.enabled,
         weight: Number(draft.weight),
         max_concurrency: Number(draft.maxConcurrency),
+        ...(draft.maxConcurrency === '' ? { auto_concurrency: true } : {}),
       };
     });
     if (
@@ -129,7 +130,7 @@ function ModelEditor({
           target.weight < 1 ||
           target.weight > 1000 ||
           !Number.isInteger(target.max_concurrency) ||
-          target.max_concurrency < 1 ||
+          (!target.auto_concurrency && target.max_concurrency < 1) ||
           target.max_concurrency > 1024,
       )
     ) {
@@ -253,7 +254,7 @@ function ModelEditor({
                   selected: false,
                   enabled: true,
                   weight: '100',
-                  maxConcurrency: '1',
+                  maxConcurrency: '',
                 };
                 return (
                   <article
@@ -308,6 +309,13 @@ function ModelEditor({
                         type="number"
                         min="1"
                         max="1024"
+                        placeholder={
+                          model.metadata.reported_concurrency &&
+                          model.availability === 'available' &&
+                          Math.abs(Date.now() - model.last_seen_at) <= 300000
+                            ? `自动 · ${model.metadata.reported_concurrency.value}`
+                            : '自动 · 1'
+                        }
                         value={draft.maxConcurrency}
                         onChange={(event) =>
                           setTarget(model.id, { maxConcurrency: event.target.value })
@@ -615,7 +623,8 @@ export default function ModelsPage() {
                       {target.backend_name}
                       <strong>{target.upstream_model_id}</strong>
                       <small>
-                        W{target.weight} · C{target.max_concurrency}
+                        权重 {target.weight} · {target.auto_concurrency ? '自动并发' : '并发'}{' '}
+                        {target.max_concurrency}
                       </small>
                     </span>
                   ))}

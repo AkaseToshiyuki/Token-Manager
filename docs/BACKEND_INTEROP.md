@@ -7,8 +7,8 @@
 | [vLLM](https://docs.vllm.ai/en/latest/serving/online_serving/) | vLLM 或自动；`/version`、`/health`、`/v1/models` | 每个模型的有效 `max_model_len` | S331 四个已配置可路由上游的模型目录均为 262144；其中一个空闲目标另已实测[流式工具、结果回传、断连](MAINSTREAM_INTEROP.md)，不是生产压测 |
 | [SGLang](https://docs.sglang.io/docs/basic_usage/openai_api) | SGLang 或自动；`/model_info`（旧版回退 `/get_model_info`）、`/ready`（旧版回退 `/health`）、`/v1/models` | 模型卡明确提供 `max_model_len` 才采用 | 冻结字段的模拟契约；未连接运行中的 SGLang |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/58728bdbf042/tools/server/server-models.cpp) | llama.cpp 或自动；`/props` 区分单模型和 router，`/health`、`/v1/models` | 仅无歧义单模型的 `default_generation_settings.n_ctx`（单 slot），绝不采用训练窗、router 模板或总 slot 数 | 真实 b9675、commit 58728bdbf042：离线空 router（健康 200、目录 200/0 项）及单模型 CPU 网关工作流，见下 |
-| [Ollama](https://docs.ollama.com/api/openai-compatibility) | 选「通用 OpenAI-compatible」，例如 `http://127.0.0.1:11434/v1`；使用 `/v1/models`，不使用 `/api/chat` | 通用目录不证明本次运行的窗口，未知则省略 | 合成 HTTP 目录及真实数据库/路由逻辑测试；未连接实际 Ollama |
-| [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) | 选「通用 OpenAI-compatible」，例如 `http://127.0.0.1:1234/v1`；曝光 API 时按实际配置填写上游 Bearer | 不把下载模型卡最大值或未加载实例当当前窗口 | 合成 HTTP 目录及真实数据库/路由逻辑测试；未连接实际 LM Studio |
+| [Ollama](https://docs.ollama.com/api/ps) | 选择 Ollama；读取 /v1/models 和 /api/ps | 已加载模型的 context_length；公开进程目录无逐模型并发字段 | 本地协议回归 |
+| [LM Studio](https://lmstudio.ai/docs/developer/rest/list) | 选择 LM Studio；读取 /v1/models 和 /api/v1/models | 已加载实例 config.context_length；config.parallel 为并发槽位 | 本地协议回归 |
 
 Ollama 本地原生服务通常不要求上游 Key；网关给客户端签发的推理 Key **始终需要**，不可填成上游凭据。在受信网卡和 TLS 边界内使用；客户端调用网关地址，管理页填写网关进程可达的后端地址。LM Studio 的[可见模型目录](https://lmstudio.ai/docs/developer/openai-compat/models)在启用即时加载时可包含仅已下载、未驻留的模型；Ollama 也区分[已安装](https://docs.ollama.com/api/tags)与[正在运行](https://docs.ollama.com/api/ps)。不要为探测发起生成或自动拉取。通用适配器不依据端口、`owned_by`、模型名或服务器自报的私有字段猜测产品、聊天能力或上下文。缺少上下文不妨碍一个健康且已授权的模型被列出和选路。
 
@@ -16,7 +16,7 @@ Ollama 本地原生服务通常不要求上游 Key；网关给客户端签发的
 
 ## 重现与发布判断
 
-尚未实现的运行窗补全：当前通用后端不会携带其凭据主动试探厂商管理路径。[Ollama 正在运行模型 API](https://docs.ollama.com/api/ps)有每个运行模型的 `context_length`；[LM Studio 目录](https://lmstudio.ai/docs/developer/rest/list)有 `loaded_instances[].config.context_length`。这与已下载模型的最大窗口不同。后续专用探测需显式绑定后端类型/目标与授权，对当前请求的模型或已加载实例无歧义匹配；未加载、无法鉴权或含混时不报值。不能仅因厂商文档存在这些字段，就把当前通用适配器标为自动支持。
+自动并发随发现刷新，五分钟内有效。vLLM 读取 [KV 缓存的满长并发估算](https://docs.vllm.ai/en/stable/api/vllm/config/cache/)，向下取整。llama.cpp 读取[单模型服务的 total_slots](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)。SGLang 优先采用 [/v1/loads](https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/entrypoints/v1_loads.py) 各 DP 的 max_running_requests 最小值，旧接口使用单 DP 的 /server_info 或 /get_server_info 配置值。LM Studio 逐实例读取 parallel。Ollama 的 OLLAMA_NUM_PARALLEL 是进程配置，未从公开 API 获取时自动路由取 1。自动目标允许改填手动上限。
 
 1. 后端层：`go test ./internal/provider ./internal/backendservice ./internal/catalog`。包含原生指纹、拒绝歧义运行窗、受限凭据、实际 TCP/临时 SQLite 上的通用模型目录（含仅有 ID）→ 健康 → 建路由 → 授权列出和分发；此处上游是合成服务而非五套引擎实机。
 2. 协议层：`go test ./internal/inference` 使用合成 OpenAI 上游验证文本 JSON、SSE 完结、工具增量与回传、计量及错误路径。这是网关共同协议的回归，不是证明某个模型会正确选用工具。Ollama 的工具能力取决于具体模型；LM Studio 在[工具文档](https://lmstudio.ai/docs/developer/openai-compat/tools)中区分具体模型与解析方式。

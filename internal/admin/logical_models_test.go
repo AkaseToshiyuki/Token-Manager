@@ -53,7 +53,7 @@ func TestLogicalModelManagementAPICRUDIsSafeRevisionedAndAudited(t *testing.T) {
 	if created.ID == "" || created.Name != "chat/default" || created.Revision != 1 ||
 		len(created.Targets) != 1 || created.Targets[0].BackendName != "Internal vLLM" ||
 		created.Targets[0].UpstreamModelID != "upstream/model-a" ||
-		created.Targets[0].Weight != 100 || created.Targets[0].MaxConcurrency != 1 {
+		!created.Targets[0].AutoConcurrency || created.Targets[0].Weight != 100 || created.Targets[0].MaxConcurrency != 1 {
 		t.Fatalf("created LogicalModel = %+v", created)
 	}
 

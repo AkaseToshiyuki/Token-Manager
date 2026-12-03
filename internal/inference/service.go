@@ -381,7 +381,7 @@ func schedulerCandidates(dispatch catalog.DispatchModel) []scheduler.Candidate {
 			LogicalModelID: dispatch.ID, LogicalModelRevision: dispatch.Revision,
 			TargetID: target.PhysicalModelID, BackendID: target.BackendID,
 			BackendRevision: target.BackendRevision, Weight: target.Weight,
-			MaxConcurrency: target.MaxConcurrency,
+			MaxConcurrency: target.MaxConcurrency, AutoConcurrency: target.AutoConcurrency,
 		}
 	}
 	return candidates
@@ -390,7 +390,7 @@ func schedulerCandidates(dispatch catalog.DispatchModel) []scheduler.Candidate {
 func dispatchTargetForLease(targets []catalog.DispatchTarget, candidate scheduler.Candidate) (catalog.DispatchTarget, bool) {
 	for _, target := range targets {
 		if target.PhysicalModelID == candidate.TargetID && target.BackendID == candidate.BackendID &&
-			target.BackendRevision == candidate.BackendRevision {
+			target.BackendRevision == candidate.BackendRevision && (!target.AutoConcurrency || (candidate.AutoConcurrency && candidate.MaxConcurrency <= target.MaxConcurrency)) {
 			return target, true
 		}
 	}

@@ -303,11 +303,15 @@ func normalizeRouteTargets(input []RouteTargetInput) ([]RouteTargetInput, error)
 			targets[index].Weight = 100
 		}
 		if targets[index].MaxConcurrency == 0 {
+			targets[index].AutoConcurrency = true
 			targets[index].MaxConcurrency = 1
 		}
 		if targets[index].Weight < 1 || targets[index].Weight > 1000 ||
 			targets[index].MaxConcurrency < 1 || targets[index].MaxConcurrency > 1024 {
 			return nil, fmt.Errorf("%w: RouteTarget limits are invalid", ErrInvalidInput)
+		}
+		if targets[index].AutoConcurrency {
+			targets[index].MaxConcurrency = 1
 		}
 	}
 	sort.Slice(targets, func(left, right int) bool {
@@ -347,15 +351,16 @@ func upsertRouteTargets(
 		_, err := tx.ExecContext(ctx, `
 INSERT INTO route_targets (
     logical_model_id, physical_model_id, enabled, weight,
-    max_concurrency, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?)
+    max_concurrency, auto_concurrency, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(logical_model_id, physical_model_id) DO UPDATE SET
     enabled = excluded.enabled,
     weight = excluded.weight,
     max_concurrency = excluded.max_concurrency,
+    auto_concurrency = excluded.auto_concurrency,
     updated_at = excluded.updated_at`,
 			logicalModelID, target.PhysicalModelID, boolInteger(target.Enabled),
-			target.Weight, target.MaxConcurrency, now, now)
+			target.Weight, target.MaxConcurrency, target.AutoConcurrency, now, now)
 		if err != nil {
 			return fmt.Errorf("upsert RouteTarget: %w", err)
 		}
@@ -398,7 +403,8 @@ func routeTargetsEqual(current []RouteTarget, replacement []RouteTargetInput) bo
 		if current[index].PhysicalModelID != replacement[index].PhysicalModelID ||
 			current[index].Enabled != replacement[index].Enabled ||
 			current[index].Weight != replacement[index].Weight ||
-			current[index].MaxConcurrency != replacement[index].MaxConcurrency {
+			current[index].AutoConcurrency != replacement[index].AutoConcurrency ||
+			(!current[index].AutoConcurrency && current[index].MaxConcurrency != replacement[index].MaxConcurrency) {
 			return false
 		}
 	}
@@ -477,6 +483,23 @@ type queryRows interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
+// Discovery normally runs every minute. A failed refresh cannot leave an old
+// capacity in service indefinitely. Queries bind the same model/provider pair.
+const effectiveConcurrencySQL = `CASE
+ WHEN rt.auto_concurrency = 0 THEN rt.max_concurrency
+ WHEN p.availability != 'available' OR p.last_seen_at NOT BETWEEN unixepoch('subsec')*1000-300000 AND unixepoch('subsec')*1000+1 THEN 1
+ WHEN NOT json_valid(p.metadata_json) THEN 1
+ WHEN json_type(p.metadata_json,'$.reported_concurrency.value') = 'integer'
+  AND json_extract(p.metadata_json,'$.reported_concurrency.value') BETWEEN 1 AND 1024
+  AND json_extract(p.metadata_json,'$.reported_concurrency.confidence') = 'high'
+  AND json_extract(p.metadata_json,'$.reported_concurrency.source') = CASE b.effective_provider
+   WHEN 'vllm' THEN 'vllm_kv_cache_max_concurrency'
+   WHEN 'llama_cpp' THEN 'llama_total_slots'
+   WHEN 'sglang' THEN 'sglang_max_running_requests'
+   WHEN 'lmstudio' THEN 'lmstudio_loaded_parallel' END
+ THEN json_extract(p.metadata_json,'$.reported_concurrency.value')
+ ELSE 1 END`
+
 func routeTargetsForLogicalModel(ctx context.Context, query any, logicalModelID string) ([]RouteTarget, error) {
 	rowsQuery, ok := query.(queryRows)
 	if !ok {
@@ -485,7 +508,7 @@ func routeTargetsForLogicalModel(ctx context.Context, query any, logicalModelID 
 	rows, err := rowsQuery.QueryContext(ctx, `
 SELECT
     rt.physical_model_id, p.backend_id, b.name, p.upstream_model_id,
-    p.availability, rt.enabled, rt.weight, rt.max_concurrency,
+    p.availability, rt.enabled, rt.weight, rt.auto_concurrency, `+effectiveConcurrencySQL+`,
     rt.created_at, rt.updated_at
 FROM route_targets AS rt
 JOIN physical_models AS p ON p.id = rt.physical_model_id
@@ -503,7 +526,7 @@ ORDER BY rt.physical_model_id COLLATE BINARY`, logicalModelID)
 		if err := rows.Scan(
 			&target.PhysicalModelID, &target.BackendID, &target.BackendName,
 			&target.UpstreamModelID, &target.Availability, &enabled,
-			&target.Weight, &target.MaxConcurrency, &target.CreatedAt, &target.UpdatedAt,
+			&target.Weight, &target.AutoConcurrency, &target.MaxConcurrency, &target.CreatedAt, &target.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan RouteTarget: %w", err)
 		}
