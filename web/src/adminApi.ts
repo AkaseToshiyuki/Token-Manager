@@ -416,6 +416,10 @@ export interface InvoiceLine {
 }
 
 export interface Invoice {
+  net_amount?: number;
+  voided?: boolean;
+  adjustment_count?: number;
+  adjustments?: InvoiceAdjustment[];
   id: string;
   api_key_id: string;
   api_key_name: string;
@@ -2080,4 +2084,39 @@ export async function moneyBudget(
   )
     throw new Error('预算响应无效');
   return body as unknown as MoneyBudget;
+}
+
+export type InvoiceAdjustment = {
+  operation_id: string;
+  sequence: number;
+  kind: 'adjust' | 'void';
+  amount_micros: number;
+  reason: string;
+  created_at: number;
+};
+export async function invoiceDetail(id: string) {
+  return parseInvoice(
+    await request(`/api/admin/v1/invoices/${encodeURIComponent(id)}`, {
+      method: 'GET',
+      cache: 'no-store',
+    }),
+  );
+}
+export async function adjustInvoice(
+  id: string,
+  input: {
+    operation_id: string;
+    expected_count: number;
+    kind: 'adjust' | 'void';
+    amount_micros: number;
+    reason: string;
+  },
+) {
+  return parseInvoice(
+    await request(`/api/admin/v1/invoices/${encodeURIComponent(id)}/adjustments`, {
+      method: 'POST',
+      headers: mutationHeaders(),
+      body: JSON.stringify(input),
+    }),
+  );
 }

@@ -1,3 +1,4 @@
+import InvoiceAdjustmentEditor from './InvoiceAdjustmentEditor';
 import MoneyBudgetEditor from './MoneyBudgetEditor';
 import { CircleDollarSign, Download, Plus, RefreshCw, Save, X } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
@@ -245,6 +246,7 @@ export default function BillingPage() {
   const [keys, setKeys] = useState<APIKeyResource[] | null>(null);
   const [subjects, setSubjects] = useState<BillingSubject[] | null>(null);
   const [models, setModels] = useState<LogicalModelResource[] | null>(null);
+  const [adjusting, setAdjusting] = useState('');
   const [invoices, setInvoices] = useState<Invoice[] | null>(null);
   const [editing, setEditing] = useState<PricingPlan | null | undefined>(undefined);
   const [error, setError] = useState('');
@@ -536,7 +538,7 @@ export default function BillingPage() {
                 <th>Key / 账期</th>
                 <th>请求 / Token</th>
                 <th>金额</th>
-                <th>导出</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -552,7 +554,15 @@ export default function BillingPage() {
                     {invoice.request_count.toLocaleString()} /{' '}
                     {invoice.total_tokens.toLocaleString()}
                   </td>
-                  <td>{formatMoney(invoice.total_amount, invoice.currency)}</td>
+                  <td>
+                    {formatMoney(invoice.net_amount ?? invoice.total_amount, invoice.currency)}
+                    {Boolean(invoice.adjustment_count) && (
+                      <small>
+                        {invoice.voided ? '已作废' : '已调整'} · 原额{' '}
+                        {formatMoney(invoice.total_amount, invoice.currency)}
+                      </small>
+                    )}
+                  </td>
                   <td>
                     <a
                       className="text-button"
@@ -561,6 +571,13 @@ export default function BillingPage() {
                       <Download size={14} />
                       CSV
                     </a>
+                    <button
+                      className="text-button"
+                      type="button"
+                      onClick={() => setAdjusting(invoice.id)}
+                    >
+                      调整记录
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -569,6 +586,16 @@ export default function BillingPage() {
           {invoices?.length === 0 && <p className="management-empty">尚无账单。</p>}
         </div>
       </section>
+      {adjusting && (
+        <InvoiceAdjustmentEditor
+          key={adjusting}
+          id={adjusting}
+          close={() => setAdjusting('')}
+          changed={(saved) =>
+            setInvoices((old) => old?.map((i) => (i.id === saved.id ? saved : i)) ?? null)
+          }
+        />
+      )}
     </div>
   );
 }

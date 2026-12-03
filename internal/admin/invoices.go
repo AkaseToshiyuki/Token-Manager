@@ -99,7 +99,7 @@ func (handler *handler) exportInvoiceCSV(response http.ResponseWriter, request *
 	response.Header().Set("X-Content-Type-Options", "nosniff")
 	response.Header().Set("Content-Disposition", `attachment; filename="tokenmanager-invoice-`+invoice.ID+`.csv"`)
 	writer := csv.NewWriter(response)
-	_ = writer.Write([]string{
+	header := []string{
 		"invoice_id", "api_key_id", "api_key_name", "api_key_prefix", "currency",
 		"period_start_utc", "period_end_utc", "status",
 		"logical_model_id", "logical_model_name", "pricing_version_id", "pricing_plan_name",
@@ -107,13 +107,32 @@ func (handler *handler) exportInvoiceCSV(response http.ResponseWriter, request *
 		"input_tokens", "output_tokens", "total_tokens",
 		"input_rate_microunits_per_million", "output_rate_microunits_per_million",
 		"input_amount_decimal", "output_amount_decimal", "total_amount_decimal",
-	})
+	}
+	if len(invoice.Adjustments) > 0 {
+		header = append(header, "operation", "operation_id", "reason", "adjustment_decimal", "net_amount_decimal")
+	}
+	_ = writer.Write(header)
+	writeLine := func(line *billing.InvoiceLine) {
+		row := invoiceCSVRow(invoice, line)
+		if len(invoice.Adjustments) > 0 {
+			row = append(row, "", "", "", "", "")
+		}
+		_ = writer.Write(row)
+	}
 	if len(invoice.Lines) == 0 {
-		_ = writer.Write(invoiceCSVRow(invoice, nil))
+		writeLine(nil)
 	} else {
 		for index := range invoice.Lines {
-			_ = writer.Write(invoiceCSVRow(invoice, &invoice.Lines[index]))
+			writeLine(&invoice.Lines[index])
 		}
+	}
+	net := invoice.TotalAmount
+	for _, a := range invoice.Adjustments {
+		net += a.Amount
+		row := make([]string, len(header))
+		copy(row, invoiceCSVRow(invoice, nil)[:8])
+		copy(row[len(row)-5:], []string{a.Kind, csvSafeCell(a.OperationID), csvSafeCell(a.Reason), formatMicrounits(a.Amount), formatMicrounits(net)})
+		_ = writer.Write(row)
 	}
 	writer.Flush()
 }
@@ -144,6 +163,9 @@ func formatInvoiceTime(milliseconds int64) string {
 }
 
 func formatMicrounits(value int64) string {
+	if value < 0 {
+		return "-" + formatMicrounits(-value)
+	}
 	return strconv.FormatInt(value/1_000_000, 10) + "." + leftPadSix(strconv.FormatInt(value%1_000_000, 10))
 }
 
@@ -159,4 +181,22 @@ func csvSafeCell(value string) string {
 		return value
 	}
 	return "'" + value
+}
+
+func (h *handler) adjustInvoice(w http.ResponseWriter, r *http.Request) {
+	user, err := h.authorizeOwnerMutation(r)
+	if err != nil {
+		h.writeAPIKeyAuthError(w, err)
+		return
+	}
+	var in billing.AdjustmentInput
+	if !h.decodeJSON(w, r, &in) {
+		return
+	}
+	out, err := h.billing.AdjustInvoice(billingAuditContext(r, user), r.PathValue("id"), in)
+	if err != nil {
+		h.writePricingError(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
 }

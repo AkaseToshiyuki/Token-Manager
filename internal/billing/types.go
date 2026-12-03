@@ -98,6 +98,10 @@ type InvoiceLine struct {
 }
 
 type Invoice struct {
+	NetAmount        int64         `json:"net_amount"`
+	Voided           bool          `json:"voided"`
+	AdjustmentCount  int           `json:"adjustment_count"`
+	Adjustments      []Adjustment  `json:"adjustments,omitempty"`
 	ID               string        `json:"id"`
 	APIKeyID         string        `json:"api_key_id"`
 	APIKeyName       string        `json:"api_key_name"`

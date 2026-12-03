@@ -207,3 +207,43 @@ func TestInvoiceAPIWaitsAndExportsSettledAmount(t *testing.T) {
 		}
 	}
 }
+
+func TestAdjustmentReplayRefundVoidAndCSV(t *testing.T) {
+	f := newPricingHTTPFixture(t)
+	defer f.database.Close()
+	headers := map[string]string{"Content-Type": "application/json", CSRFHeaderName: f.csrf.Value, "Origin": "http://tokenmanager.test", "Sec-Fetch-Site": "same-origin"}
+	generated := serve(t, f.handler, "POST", "/api/admin/v1/invoices", `{"api_key_id":"key-1","currency":"CNY","period_start":1,"period_end":2}`, headers, f.session, f.csrf)
+	var original billing.Invoice
+	if json.Unmarshal(generated.Body.Bytes(), &original) != nil || original.ID == "" {
+		t.Fatal(generated.Body.String())
+	}
+	path := "/api/admin/v1/invoices/" + original.ID
+	apply := func(payload string, status int) billing.Invoice {
+		t.Helper()
+		v := serve(t, f.handler, "POST", path+"/adjustments", payload, headers, f.session, f.csrf)
+		if v.Code != status {
+			t.Fatalf("status %d: %s", v.Code, v.Body.String())
+		}
+		var b billing.Invoice
+		_ = json.Unmarshal(v.Body.Bytes(), &b)
+		return b
+	}
+	add := `{"operation_id":"a","expected_count":0,"kind":"adjust","amount_micros":120,"reason":"test"}`
+	if b := apply(add, 200); b.NetAmount != 120 || b.TotalAmount != 0 {
+		t.Fatal(b)
+	}
+	if b := apply(add, 200); b.AdjustmentCount != 1 {
+		t.Fatal(b)
+	}
+	apply(`{"operation_id":"b","expected_count":0,"kind":"adjust","amount_micros":1,"reason":"old"}`, 409)
+	apply(`{"operation_id":"b","expected_count":1,"kind":"adjust","amount_micros":-30,"reason":"refund"}`, 200)
+	b := apply(`{"operation_id":"c","expected_count":2,"kind":"void","reason":"cancel"}`, 200)
+	if !b.Voided || b.NetAmount != 0 || b.Adjustments[2].Amount != -90 {
+		t.Fatal(b)
+	}
+	apply(`{"operation_id":"d","expected_count":3,"kind":"adjust","amount_micros":1,"reason":"closed"}`, 409)
+	csv := serve(t, f.handler, "GET", path+"/csv", "", nil, f.session).Body.String()
+	if !strings.Contains(csv, "-0.000090") || !strings.Contains(csv, "adjustment_decimal") {
+		t.Fatal(csv)
+	}
+}
