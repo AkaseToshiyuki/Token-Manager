@@ -169,7 +169,7 @@ describe('logical model management page', () => {
     expect(window.sessionStorage.length).toBe(0);
   });
 
-  it('creates a stable logical model with one atomic, CSRF-protected target set', async () => {
+  it.each(['auto', 'manual'])('creates a logical model with %s concurrency', async (mode) => {
     const requests: Array<{ url: string; init?: RequestInit }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = requestURL(input);
@@ -198,8 +198,7 @@ describe('logical model management page', () => {
     expect(screen.getByLabelText('Qwen2.5-7B-Instruct 并发').getAttribute('placeholder')).toBe(
       '自动 · 1',
     );
-    await user.clear(screen.getByLabelText('Qwen2.5-7B-Instruct 并发'));
-    await user.type(screen.getByLabelText('Qwen2.5-7B-Instruct 并发'), '2');
+    if (mode === 'manual') await user.type(screen.getByLabelText('Qwen2.5-7B-Instruct 并发'), '2');
     const submitButton = screen
       .getAllByRole('button', { name: '创建逻辑模型' })
       .find((button) => button.getAttribute('type') === 'submit');
@@ -220,7 +219,8 @@ describe('logical model management page', () => {
           physical_model_id: 'physical-1',
           enabled: true,
           weight: 100,
-          max_concurrency: 2,
+          max_concurrency: mode === 'auto' ? 0 : 2,
+          ...(mode === 'auto' ? { auto_concurrency: true } : {}),
         },
       ],
     });
