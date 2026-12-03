@@ -133,3 +133,51 @@ func TestHarnessTwoTurnWire(t *testing.T) {
 		}
 	}
 }
+
+func TestInstalledDSHInterleavedToolResults(t *testing.T) {
+	modules := os.Getenv("TOKENMANAGER_DSH_MODULES")
+	if modules == "" {
+		t.Skip("set TOKENMANAGER_DSH_MODULES")
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req chatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if len(req.Messages) == 1 {
+			io.WriteString(w, wire(
+				`{"id":"x","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"double","arguments":"{\"n\":1"}},{"index":1,"id":"call_b","type":"function","function":{"name":"double","arguments":"{\"n\":3"}}]}}]}`,
+				`{"id":"x","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"4}"}},{"index":0,"function":{"arguments":"2}"}}]},"finish_reason":"tool_calls"}]}`,
+				`{"id":"x","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":2},"completion_tokens_details":{"reasoning_tokens":1}}}`,
+				`{"id":"x","choices":[],"usage":{"completion_tokens":25}}`, "[DONE]"))
+			return
+		}
+		results := map[string]string{}
+		for _, m := range req.Messages {
+			if m.Role == "tool" {
+				results[m.ToolCallID] = string(m.Content)
+			}
+		}
+		if len(results) != 2 || !strings.Contains(results["call_a"], "24") || !strings.Contains(results["call_b"], "68") {
+			t.Error("misassociated tool results")
+			w.WriteHeader(400)
+			return
+		}
+		io.WriteString(w, wire(answer, toolUsage, "[DONE]"))
+	}))
+	defer up.Close()
+	svc, err := NewService(inferenceCatalogForURL(up.URL), scheduler.NewBroker(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := httptest.NewServer(server.NewOpenAIHandler(fixtureAuth{}, nil, svc))
+	defer gw.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "node", "../../scripts/harness_sdk_smoke.mjs", modules, gw.URL, "parallel").CombinedOutput(); err != nil {
+		t.Fatalf("parallel DSH: %s %v", out, err)
+	}
+}

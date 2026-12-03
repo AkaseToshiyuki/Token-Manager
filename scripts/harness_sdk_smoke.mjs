@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 import {join} from 'node:path';
 
-const [root, base] = process.argv.slice(2);
+const [root, base, mode] = process.argv.slice(2);
 assert.equal(new URL(base).hostname, '127.0.0.1');
 const moduleAt = file => import(pathToFileURL(join(root, file)).href);
 const pi = '@earendil-works/pi-ai/dist';
@@ -20,6 +20,17 @@ async function turn() {
   const events=[];
   for await(const event of feed) events.push(event.type);
   return [await feed.result(), events];
+}
+if(mode==='parallel') {
+  const [first, events]=await turn();
+  assert.equal(first.stopReason,'toolUse',first.errorMessage);
+  const calls=first.content.filter(c=>c.type==='toolCall');
+  assert.deepEqual(calls.map(c=>[c.id,c.name,c.arguments]),[['call_a','double',{n:12}],['call_b','double',{n:34}]]);
+  assert.ok(events.filter(e=>e==='toolcall_delta').length>=4);
+  assert.equal(first.usage.input,5);assert.equal(first.usage.cacheRead,2);assert.equal(first.usage.output,4);assert.equal(first.usage.totalTokens,11);
+  messages.push(first,...calls.reverse().map(c=>({role:'toolResult',toolCallId:c.id,toolName:c.name,isError:false,content:[{type:'text',text:String(c.arguments.n*2)}],timestamp:2})));
+  const [last]=await turn();assert.equal(last.stopReason,'stop',last.errorMessage);
+  process.exit(0);
 }
 const [first, events] = await turn();
 assert.equal(first.stopReason,'toolUse', first.errorMessage);
