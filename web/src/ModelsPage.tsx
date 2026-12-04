@@ -40,6 +40,15 @@ type TargetDraft = {
 };
 type TargetDrafts = Record<string, TargetDraft>;
 
+function isAvailableInstance({ backend, model }: PhysicalOption): boolean {
+  return (
+    backend.enabled &&
+    (backend.health.state === 'healthy' || backend.health.state === 'degraded') &&
+    backend.health.circuit === 'closed' &&
+    model.availability === 'available'
+  );
+}
+
 function capabilitySummary(model: PhysicalModelResource): string {
   const chat = model.metadata.capabilities.chat_completions?.state;
   const streaming = model.metadata.capabilities.streaming?.state;
@@ -100,6 +109,7 @@ function ModelEditor({
   const [rules, setRules] = useState<RouteRule[]>(editing?.rules ?? []);
   const [showRules, setShowRules] = useState(false);
   const [filter, setFilter] = useState('');
+  const [showUnavailable, setShowUnavailable] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -114,11 +124,14 @@ function ModelEditor({
 
   const visibleOptions = useMemo(() => {
     const query = filter.trim().toLocaleLowerCase();
-    if (!query) return options;
-    return options.filter(({ backend, model }) =>
-      `${backend.name} ${model.upstream_model_id}`.toLocaleLowerCase().includes(query),
-    );
-  }, [filter, options]);
+    return options.filter((option) => {
+      const { backend, model } = option;
+      return (
+        (isAvailableInstance(option) || targets[model.id]?.selected || showUnavailable) &&
+        `${backend.name} ${model.upstream_model_id}`.toLocaleLowerCase().includes(query)
+      );
+    });
+  }, [filter, options, targets, showUnavailable]);
 
   const setTarget = (id: string, patch: Partial<TargetDraft>) => {
     setTargets((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
@@ -273,6 +286,18 @@ function ModelEditor({
           <div className="target-picker__heading">
             <div>
               <h3>选择物理模型</h3>
+              {options.some(
+                (option) => !isAvailableInstance(option) && !targets[option.model.id]?.selected,
+              ) && (
+                <button
+                  type="button"
+                  className="text-button"
+                  aria-pressed={showUnavailable}
+                  onClick={() => setShowUnavailable(!showUnavailable)}
+                >
+                  {showUnavailable ? '收起不可用实例' : '显示不可用实例'}
+                </button>
+              )}
               {Object.values(targets).some((t) => t.selected && t.maxConcurrency !== '') && (
                 <button
                   type="button"
@@ -300,14 +325,22 @@ function ModelEditor({
               placeholder="搜索后端或 model id"
             />
           </div>
-          {options.length === 0 ? (
+          {visibleOptions.length === 0 ? (
             <div className="model-target-empty">
               <Server size={20} />
-              <span>尚无已发现的物理模型，请先接入并探测后端。</span>
+              <span>{options.length === 0 ? '尚无已发现的物理模型' : '没有匹配的实例'}</span>
             </div>
           ) : (
             <div className="target-list">
-              {visibleOptions.map(({ backend, model }) => {
+              {visibleOptions.map((option) => {
+                const { backend, model } = option;
+                const available = isAvailableInstance(option);
+                const detected =
+                  available &&
+                  model.metadata.reported_concurrency &&
+                  Math.abs(Date.now() - model.last_seen_at) <= 300000
+                    ? model.metadata.reported_concurrency.value
+                    : undefined;
                 const draft = targets[model.id] ?? {
                   selected: false,
                   enabled: true,
@@ -331,8 +364,7 @@ function ModelEditor({
                       <span>
                         <strong>{model.upstream_model_id}</strong>
                         <small>
-                          {backend.name} ·{' '}
-                          {model.availability === 'available' ? '可用' : '当前不可用'}
+                          {backend.name} · {available ? '可用' : '当前不可用'}
                         </small>
                         <small className="target-row__capabilities">
                           {capabilitySummary(model)}
@@ -361,19 +393,14 @@ function ModelEditor({
                       />
                     </label>
                     <label>
-                      并发
+                      {draft.maxConcurrency ? '手动并发' : '自动并发'}
+                      {draft.maxConcurrency && detected ? ` · 后端 ${detected}` : ''}
                       <input
                         aria-label={`${model.upstream_model_id} 并发`}
                         type="number"
                         min="1"
                         max="1024"
-                        placeholder={
-                          model.metadata.reported_concurrency &&
-                          model.availability === 'available' &&
-                          Math.abs(Date.now() - model.last_seen_at) <= 300000
-                            ? `自动 · ${model.metadata.reported_concurrency.value}`
-                            : '自动 · 1'
-                        }
+                        placeholder={available ? `自动 · ${detected ?? 1}` : '—'}
                         value={draft.maxConcurrency}
                         onChange={(event) =>
                           setTarget(model.id, { maxConcurrency: event.target.value })
@@ -539,6 +566,7 @@ export default function ModelsPage() {
       .catch((cause) => {
         if (active()) {
           setPhysical([]);
+          setPhysicalReady(false);
           setCatalogIssue('后端目录加载失败：' + adminErrorMessage(cause));
         }
       });
@@ -546,7 +574,7 @@ export default function ModelsPage() {
     if (active()) setLoading(false);
   }, []);
 
-  const refreshPage = usePagePolling(load, 0, true, Boolean(busyID));
+  const refreshPage = usePagePolling(load, 0, true, editorOpen || Boolean(busyID));
 
   const replace = (resource: LogicalModelResource) => {
     setItems((current) => {
@@ -584,9 +612,8 @@ export default function ModelsPage() {
   };
 
   const enabledCount = items.filter((item) => item.enabled).length;
-  const availableTargets = physical.filter(
-    ({ model }) => model.availability === 'available',
-  ).length;
+  const availableInstances = physical.filter(isAvailableInstance);
+  const modelKinds = new Set(availableInstances.map(({ model }) => model.upstream_model_id)).size;
 
   return (
     <div className="page model-page">
@@ -643,13 +670,9 @@ export default function ModelsPage() {
         <article>
           <Server size={18} />
           <span>
-            物理模型<strong>{physicalReady ? physical.length : '—'}</strong>
+            可用模型实例<strong>{physicalReady ? availableInstances.length : '—'}</strong>
             <small>
-              {physicalReady
-                ? availableTargets + ' 个当前可用'
-                : loading
-                  ? '正在读取目录'
-                  : '已读取 ' + physical.length + ' 个'}
+              {physicalReady ? modelKinds + ' 种模型' : loading ? '正在读取目录' : '目录不完整'}
             </small>
           </span>
         </article>

@@ -133,6 +133,53 @@ describe('logical model management page', () => {
     document.cookie = 'tm_admin_csrf=; Max-Age=0; Path=/';
   });
 
+  it('counts two serving instances of one model and retains hidden discovery history', async () => {
+    const current = physical();
+    const ids = ['backend-1', 'backend-2', 'backend-disabled'];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = requestURL(input);
+      if (url.endsWith('/logical-models')) return response({ items: [] });
+      if (url.endsWith('/backends'))
+        return response({
+          items: ids.map((id) => backend({ id, name: id, enabled: id !== 'backend-disabled' })),
+        });
+      const id = ids.find((id) => url.includes('/' + id + '/models?'));
+      if (!id) throw Error(url);
+      return response({
+        items: [
+          {
+            ...current,
+            id: id + '-current',
+            last_seen_at: Date.now(),
+            metadata: {
+              ...current.metadata,
+              reported_concurrency: {
+                value: 12,
+                source: 'vllm_kv_cache_max_concurrency',
+                confidence: 'high',
+              },
+            },
+          },
+          {
+            ...physical(id + '-old', 'previous-model'),
+            availability: 'unavailable',
+            unavailable_since: now,
+          },
+        ],
+        next_cursor: null,
+      });
+    });
+    render(<ModelsPage />);
+    expect(await screen.findByText('1 种模型')).toBeTruthy();
+    expect(screen.getByText('2', { selector: '.model-summary strong' })).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: '创建逻辑模型' }));
+    expect(screen.queryByText('previous-model')).toBeNull();
+    expect(screen.getAllByPlaceholderText('自动 · 12')).toHaveLength(2);
+    await user.click(screen.getByRole('button', { name: '显示不可用实例' }));
+    expect(screen.getAllByText('previous-model')).toHaveLength(3);
+  });
+
   it('loads paginated physical targets and renders only the safe routing projection', async () => {
     const requests: string[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
