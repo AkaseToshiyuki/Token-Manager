@@ -70,7 +70,7 @@ WHERE name = ? AND id IN (`+placeholders+`)
 	rows, err := tx.QueryContext(ctx, `
 SELECT
     p.id, b.id, b.revision, b.base_url, p.upstream_model_id, COALESCE(b.effective_provider,''),
-    CASE WHEN ? THEN rt.policy ELSE '' END, CASE WHEN ? THEN p.metadata_json ELSE '' END, rt.weight, rt.auto_concurrency, `+effectiveConcurrencySQL+`
+    CASE WHEN ? THEN rt.policy ELSE '' END, CASE WHEN ? OR b.effective_provider='llama_cpp' THEN p.metadata_json ELSE '' END, rt.weight, rt.auto_concurrency, `+effectiveConcurrencySQL+`
 FROM route_targets AS rt
 JOIN physical_models AS p ON p.id = rt.physical_model_id
 JOIN backends AS b ON b.id = p.backend_id

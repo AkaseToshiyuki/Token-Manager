@@ -27,6 +27,7 @@ const (
 var errInvalidChatRequest = errors.New("invalid chat request")
 
 type chatRequest struct {
+	ThinkingBudget      *int              `json:"thinking_budget_tokens,omitempty"`
 	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
 	EnableThinking      *bool             `json:"enable_thinking,omitempty"`
 	Template            *thinkingTemplate `json:"chat_template_kwargs,omitempty"`

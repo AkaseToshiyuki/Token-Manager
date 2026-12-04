@@ -19,6 +19,7 @@ type contextWindowEvidence struct {
 }
 
 type discoveredModelMetadata struct {
+	ReasoningLevels      []string                      `json:"reasoning_effort_levels,omitempty"`
 	ReportedConcurrency  *contextWindowEvidence        `json:"reported_concurrency,omitempty"`
 	Capabilities         map[string]capabilityEvidence `json:"capabilities"`
 	ContextWindowTokens  *contextWindowEvidence        `json:"context_window_tokens,omitempty"`
@@ -40,6 +41,9 @@ func safeModelMetadata(kind provider.Kind, model provider.Model) string {
 		"tool_calling":     {State: "unknown", Source: "not_observed", Confidence: "low"},
 		"vision":           {State: "unknown", Source: "not_observed", Confidence: "low"},
 	}}
+	if kind == provider.KindLlamaCPP {
+		metadata.ReasoningLevels = model.ReasoningLevels
+	}
 	if model.ContextWindowTokens != nil {
 		metadata.ContextWindowTokens = &contextWindowEvidence{
 			Value: *model.ContextWindowTokens, Source: "models_endpoint", Confidence: "high",
