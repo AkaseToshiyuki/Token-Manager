@@ -31,3 +31,7 @@ DSH 在 Chat 流中请求 include_usage。网关对外公布含完整输入和�
 ## 网关速度接口
 
 在同一 OpenAI 推理端口使用该 Key 调用 `GET /v1/stats?model=<逻辑模型名>`。返回该模型的 context_length（未知时省略）及本 Key 最近一小时内接受的最多 32 个成功 OpenAI 请求的统计。速度只计首末内容时间和上游计数都明确的样本；平均速度单位为千分之一 Token/s，TTFT 单位为微秒，缺测返回 null。DSH 自带速度显示使用客户端计时；此接口供直接核对网关读数。
+
+## DSH 思考档位
+
+DSH 自定义 OpenAI 提供方将 Low、Medium、High 作为 reasoning_effort 发送。设置中的 Off 不填 API 值时，DSH 0.2.1-rc.5 会省略该字段。对于携带 deepseek-harness 用户代理、派发到 vLLM / SGLang 的 Qwen3 系列请求，网关把这种省略转成 Qwen 模板的 enable_thinking=false；非 Off 档保留原始 effort 并开启模板思考。显式布尔开关可来自 Qwen 线格式或受限 chat_template_kwargs。原生模型和模板决定各档实际计算量。其他客户端省略思考设置时沿用后端默认值。

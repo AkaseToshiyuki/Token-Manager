@@ -337,6 +337,7 @@ type DispatchModel struct {
 }
 
 type DispatchTarget struct {
+	Provider        Provider
 	PolicyJSON      string
 	MetadataJSON    string
 	PhysicalModelID string

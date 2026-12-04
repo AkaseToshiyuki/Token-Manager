@@ -3,6 +3,7 @@ package inference
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"io"
 	"mime"
 	"net/http"
@@ -288,7 +289,9 @@ func (s *Service) ServeResponses(w http.ResponseWriter, r *http.Request, p apike
 		return
 	}
 	s.proxyInference(w, r, p, c.Model, estimatedChatWork(c, len(raw)), estimatedChatTokens(c, len(raw)), at, metering.ProtocolOpenAI, metering.EndpointResponses, stream, c.usesTools(),
-		func(model string) ([]byte, error) { return rewriteChatUpstreamRequest(c, model) },
+		func(t catalog.DispatchTarget) ([]byte, error) {
+			return rewriteChatUpstreamRequest(c, t.UpstreamModelID)
+		},
 		func(w http.ResponseWriter, u upstreamhttp.StreamingResponse, model string, now func() time.Time) (responseObservation, error) {
 			return forwardResponses(w, u, model, stream, c, now)
 		},

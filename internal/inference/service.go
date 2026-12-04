@@ -57,7 +57,7 @@ type Service struct {
 	requestTimeout  time.Duration
 }
 
-type upstreamBodyBuilder func(string) ([]byte, error)
+type upstreamBodyBuilder func(catalog.DispatchTarget) ([]byte, error)
 type upstreamResponseForwarder func(
 	http.ResponseWriter,
 	upstreamhttp.StreamingResponse,
@@ -112,7 +112,9 @@ func (service *Service) ServeChat(
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedChatTokens(parsed, len(raw)), acceptedAt,
 		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(),
-		func(upstreamModel string) ([]byte, error) { return rewriteChatUpstreamRequest(parsed, upstreamModel) },
+		func(target catalog.DispatchTarget) ([]byte, error) {
+			return rewriteThinkingChat(parsed, target, request.UserAgent())
+		},
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
 			exposeUsage := parsed.StreamOptions != nil && parsed.StreamOptions.IncludeUsage
 			return forwardChatResponse(response, upstream, parsed.Stream, exposeUsage, logicalModel, now)
@@ -255,7 +257,7 @@ func (service *Service) proxyInference(
 			candidates = schedulerCandidates(dispatch)
 		}
 		defer lease.Release()
-		upstreamBody, err := buildBody(target.UpstreamModelID)
+		upstreamBody, err := buildBody(target)
 		if err != nil {
 			lease.Release()
 			writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")

@@ -27,25 +27,28 @@ const (
 var errInvalidChatRequest = errors.New("invalid chat request")
 
 type chatRequest struct {
-	Model               string          `json:"model"`
-	Messages            []chatMessage   `json:"messages"`
-	Stream              bool            `json:"stream,omitempty"`
-	Temperature         *float64        `json:"temperature,omitempty"`
-	TopP                *float64        `json:"top_p,omitempty"`
-	TopK                *int            `json:"top_k,omitempty"`
-	MaxTokens           *int            `json:"max_tokens,omitempty"`
-	MaxCompletionTokens *int            `json:"max_completion_tokens,omitempty"`
-	Stop                json.RawMessage `json:"stop,omitempty"`
-	N                   *int            `json:"n,omitempty"`
-	PresencePenalty     *float64        `json:"presence_penalty,omitempty"`
-	FrequencyPenalty    *float64        `json:"frequency_penalty,omitempty"`
-	Seed                *int64          `json:"seed,omitempty"`
-	User                string          `json:"user,omitempty"`
-	StreamOptions       *streamOptions  `json:"stream_options,omitempty"`
-	Tools               []chatTool      `json:"tools,omitempty"`
-	ToolChoice          json.RawMessage `json:"tool_choice,omitempty"`
-	ParallelToolCalls   *bool           `json:"parallel_tool_calls,omitempty"`
-	Store               *bool           `json:"store,omitempty"`
+	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
+	EnableThinking      *bool             `json:"enable_thinking,omitempty"`
+	Template            *thinkingTemplate `json:"chat_template_kwargs,omitempty"`
+	Model               string            `json:"model"`
+	Messages            []chatMessage     `json:"messages"`
+	Stream              bool              `json:"stream,omitempty"`
+	Temperature         *float64          `json:"temperature,omitempty"`
+	TopP                *float64          `json:"top_p,omitempty"`
+	TopK                *int              `json:"top_k,omitempty"`
+	MaxTokens           *int              `json:"max_tokens,omitempty"`
+	MaxCompletionTokens *int              `json:"max_completion_tokens,omitempty"`
+	Stop                json.RawMessage   `json:"stop,omitempty"`
+	N                   *int              `json:"n,omitempty"`
+	PresencePenalty     *float64          `json:"presence_penalty,omitempty"`
+	FrequencyPenalty    *float64          `json:"frequency_penalty,omitempty"`
+	Seed                *int64            `json:"seed,omitempty"`
+	User                string            `json:"user,omitempty"`
+	StreamOptions       *streamOptions    `json:"stream_options,omitempty"`
+	Tools               []chatTool        `json:"tools,omitempty"`
+	ToolChoice          json.RawMessage   `json:"tool_choice,omitempty"`
+	ParallelToolCalls   *bool             `json:"parallel_tool_calls,omitempty"`
+	Store               *bool             `json:"store,omitempty"`
 }
 
 type chatMessage struct {
@@ -112,6 +115,9 @@ func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error
 }
 
 func validateChatRequest(request chatRequest) error {
+	if !validThinking(request) {
+		return errInvalidChatRequest
+	}
 	if request.Model == "" || len(request.Model) > 128 || len(request.Messages) == 0 || len(request.Messages) > maximumMessages {
 		return errInvalidChatRequest
 	}
