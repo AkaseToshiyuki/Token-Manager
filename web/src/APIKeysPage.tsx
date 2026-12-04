@@ -660,7 +660,7 @@ export default function APIKeysPage() {
     await endpoints;
   }, []);
 
-  const refreshPage = usePagePolling(load, 0, true, !(!busyID && !rotationPending));
+  const refreshPage = usePagePolling(load, 0, true, Boolean(busyID) || rotationPending);
   useEffect(() => () => setSecret(null), []);
 
   const scopes = useMemo(() => new Set(items.flatMap((item) => item.scopes)).size, [items]);

@@ -1,3 +1,4 @@
+import { usePagePolling, withSignal } from './pagePolling';
 import { useEffect, useRef, useState } from 'react';
 import { adjustInvoice, invoiceDetail, adminErrorMessage, type Invoice } from './adminApi';
 import { parseMicros, decimalMicros } from './money';
@@ -22,19 +23,19 @@ export default function InvoiceAdjustmentEditor({
     heading.current?.focus();
   }, [id]);
   const op = useRef({ fingerprint: '', id: '' });
-  useEffect(() => {
-    let live = true;
-    invoiceDetail(id)
-      .then((i) => {
-        if (live) setInvoice(i);
-      })
-      .catch((e) => {
-        if (live) setError(adminErrorMessage(e));
-      });
-    return () => {
-      live = false;
-    };
-  }, [id]);
+  usePagePolling(
+    async (signal) => {
+      try {
+        const next = await invoiceDetail(id, withSignal(signal));
+        if (!signal.aborted) setInvoice(next);
+      } catch (e) {
+        if (!signal.aborted) setError(adminErrorMessage(e));
+      }
+    },
+    id,
+    true,
+    busy || Boolean(amount || reason),
+  );
   return (
     <section className="panel management-section policy-panel" aria-label="账单调整">
       <div className="panel__heading">

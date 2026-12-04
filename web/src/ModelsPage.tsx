@@ -546,7 +546,7 @@ export default function ModelsPage() {
     if (active()) setLoading(false);
   }, []);
 
-  const refreshPage = usePagePolling(load, 0, true, !!busyID);
+  const refreshPage = usePagePolling(load, 0, true, Boolean(busyID));
 
   const replace = (resource: LogicalModelResource) => {
     setItems((current) => {
@@ -687,7 +687,7 @@ export default function ModelsPage() {
             className="text-button"
             type="button"
             onClick={refreshPage}
-            disabled={loading || editorOpen || !!busyID}
+            disabled={loading || editorOpen || Boolean(busyID)}
           >
             <RefreshCw size={14} />
             刷新

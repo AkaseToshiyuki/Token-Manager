@@ -116,7 +116,7 @@ export default function AlertsPage() {
     if (missing.length) setError(missing.join('、') + '加载失败。');
     setLoading(false);
   }, []);
-  const refreshPage = usePagePolling(refresh, 0, true, !(!saving && !testing && !acknowledging));
+  const refreshPage = usePagePolling(refresh, 0, true, saving || testing || Boolean(acknowledging));
 
   const save = async (event: FormEvent) => {
     event.preventDefault();

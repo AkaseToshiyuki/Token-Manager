@@ -323,7 +323,12 @@ export default function BillingPage() {
     if (missing.length) setError(missing.join('、') + '加载失败。');
     setLoading(false);
   }, []);
-  const refreshPage = usePagePolling(refresh, 0, true, !(!generating && !savingKey && !adjusting));
+  const refreshPage = usePagePolling(
+    refresh,
+    0,
+    true,
+    generating || Boolean(savingKey || adjusting),
+  );
 
   const assignmentByKey = useMemo(
     () => new Map(assignments?.map((item) => [item.api_key_id, item])),

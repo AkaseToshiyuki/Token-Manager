@@ -2040,12 +2040,13 @@ export interface HealthRule {
   duration_seconds: number;
   cooldown_seconds: number;
 }
-export async function healthRule(input?: HealthRule): Promise<HealthRule> {
+export async function healthRule(input?: HealthRule, fetcher?: Fetcher): Promise<HealthRule> {
   const body = await request(
     '/api/admin/v1/notification-settings/health',
     input
       ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
       : { method: 'GET', cache: 'no-store' },
+    fetcher,
   );
   if (
     !isRecord(body) ||
@@ -2070,12 +2071,14 @@ export async function moneyBudget(
   key: string,
   currency: string,
   input?: { revision: number; limit_micros: number | null },
+  fetcher?: Fetcher,
 ): Promise<MoneyBudget> {
   const body = await request(
     `/api/admin/v1/money-budgets/${encodeURIComponent(key)}/${encodeURIComponent(currency)}`,
     input
       ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
       : { method: 'GET', cache: 'no-store' },
+    fetcher,
   );
   if (
     !isRecord(body) ||
@@ -2098,12 +2101,16 @@ export type InvoiceAdjustment = {
   reason: string;
   created_at: number;
 };
-export async function invoiceDetail(id: string) {
+export async function invoiceDetail(id: string, fetcher?: Fetcher) {
   return parseInvoice(
-    await request(`/api/admin/v1/invoices/${encodeURIComponent(id)}`, {
-      method: 'GET',
-      cache: 'no-store',
-    }),
+    await request(
+      `/api/admin/v1/invoices/${encodeURIComponent(id)}`,
+      {
+        method: 'GET',
+        cache: 'no-store',
+      },
+      fetcher,
+    ),
   );
 }
 export async function adjustInvoice(
@@ -2125,15 +2132,19 @@ export async function adjustInvoice(
   );
 }
 
-export async function statisticsRetention(input?: {
-  revision: number;
-  days: number;
-}): Promise<{ revision: number; days: number }> {
+export async function statisticsRetention(
+  input?: {
+    revision: number;
+    days: number;
+  },
+  fetcher?: Fetcher,
+): Promise<{ revision: number; days: number }> {
   const body = await request(
     '/api/admin/v1/settings/statistics-retention',
     input
       ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
       : { method: 'GET', cache: 'no-store' },
+    fetcher,
   );
   if (!isRecord(body) || !Number.isSafeInteger(body.days) || !Number.isSafeInteger(body.revision))
     throw new Error('保留期响应无效');

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { usePagePolling, withSignal } from './pagePolling';
+import { useEffect, useRef, useState } from 'react';
 import { adminErrorMessage, moneyBudget, type MoneyBudget } from './adminApi';
 
 import { decimalMicros, parseMicros } from './money';
@@ -10,27 +11,36 @@ export default function MoneyBudgetEditor({ keys }: { keys: { id: string; name: 
     [amount, setAmount] = useState(''),
     [message, setMessage] = useState(''),
     [saving, setSaving] = useState(false);
+  const [open, setOpen] = useState(false);
+  const draft = useRef<number | null>(null);
   useEffect(() => {
-    let current = true;
+    draft.current = null;
     setSaved(null);
+    setAmount('');
     setMessage('');
-    if (key && /^[A-Z]{3}$/.test(currency))
-      moneyBudget(key, currency)
-        .then((s) => {
-          if (current) {
-            setSaved(s);
-            setAmount(s.limit_micros === null ? '' : decimalMicros(s.limit_micros));
-          }
-        })
-        .catch((e) => {
-          if (current) setMessage(adminErrorMessage(e));
-        });
-    return () => {
-      current = false;
-    };
   }, [key, currency]);
+  usePagePolling(
+    async (signal) => {
+      try {
+        const v = await moneyBudget(key, currency, undefined, withSignal(signal));
+        if (!signal.aborted) {
+          setSaved(v);
+          if (draft.current === null)
+            setAmount(v.limit_micros === null ? '' : decimalMicros(v.limit_micros));
+        }
+      } catch (e) {
+        if (!signal.aborted) setMessage(adminErrorMessage(e));
+      }
+    },
+    JSON.stringify([key, currency]),
+    open && Boolean(key) && /^[A-Z]{3}$/.test(currency),
+    saving,
+  );
   return (
-    <details className="panel management-section policy-panel">
+    <details
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+      className="panel management-section policy-panel"
+    >
       <summary>月度金额预算</summary>
       <form
         className="policy-form"
@@ -42,8 +52,12 @@ export default function MoneyBudgetEditor({ keys }: { keys: { id: string; name: 
             const limit = amount === '' ? null : parseMicros(amount);
             if (limit !== null && limit < 0) throw new Error('预算金额必须大于或等于零');
             setSaved(
-              await moneyBudget(key, currency, { revision: saved.revision, limit_micros: limit }),
+              await moneyBudget(key, currency, {
+                revision: draft.current ?? saved.revision,
+                limit_micros: limit,
+              }),
             );
+            draft.current = null;
             setMessage('预算已保存');
           } catch (err) {
             setMessage(err instanceof Error ? err.message : adminErrorMessage(err));
@@ -79,7 +93,10 @@ export default function MoneyBudgetEditor({ keys }: { keys: { id: string; name: 
             disabled={!saved || saving}
             inputMode="decimal"
             value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            onChange={(e) => {
+              if (draft.current === null && saved) draft.current = saved.revision;
+              setAmount(e.target.value);
+            }}
           />
         </label>
         <button className="button button--primary" disabled={!saved || saving}>

@@ -509,7 +509,7 @@ export default function BackendsPage() {
     }
   }, []);
 
-  const refreshPage = usePagePolling(load, 0, true, !!busyID);
+  const refreshPage = usePagePolling(load, 0, true, Boolean(busyID));
   const sorted = useMemo(
     () => [...items].sort((left, right) => left.name.localeCompare(right.name, 'zh-CN')),
     [items],
