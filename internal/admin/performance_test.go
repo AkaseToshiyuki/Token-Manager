@@ -58,3 +58,15 @@ func TestPerformanceHistoryAlignsGapsAndResourceIdentity(t *testing.T) {
 		t.Fatal("misaligned history")
 	}
 }
+
+func TestMinuteReadBeforeNextSampleIncludesOldestFractionalSecond(t *testing.T) {
+	m := new(PerformanceMonitor)
+	now := time.Unix(1700000000, 100*int64(time.Millisecond))
+	for i := int64(1); i <= 60; i++ {
+		sec := now.Unix() - i
+		m.frames[sec%60] = &performanceFrame{At: sec*1000 + 800}
+	}
+	if n := len(m.recent(now)); n != 60 {
+		t.Fatalf("got %d samples", n)
+	}
+}

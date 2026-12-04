@@ -128,9 +128,10 @@ func (m *PerformanceMonitor) recent(now time.Time) []*performanceFrame {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	frames := make([]*performanceFrame, 0, 60)
-	for second := now.Unix() - 59; second <= now.Unix(); second++ {
+	earliest := now.Add(-time.Minute).UnixMilli()
+	for second := now.Unix() - 60; second <= now.Unix(); second++ {
 		f := m.frames[second%60]
-		if f != nil && f.At/1000 == second {
+		if f != nil && f.At/1000 == second && f.At > earliest && f.At <= now.UnixMilli() {
 			frames = append(frames, f)
 		}
 	}
