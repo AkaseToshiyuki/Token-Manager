@@ -40,7 +40,7 @@ var ErrServingInstanceActive = errors.New("another TokenManager service owns thi
 
 // App owns the database and all enabled HTTP listeners.
 type App struct {
-	stopRetention     func()
+	stopMaintenance   func()
 	config            config.Config
 	logger            *slog.Logger
 	store             *store.Store
@@ -57,6 +57,7 @@ type App struct {
 	healthMonitor     *backendservice.Monitor
 	discoveryMonitor  *backendservice.DiscoveryMonitor
 	schedulerBroker   *scheduler.Broker
+	performance       *admin.PerformanceMonitor
 
 	listeners []*server.Listener
 	serveErr  chan error
@@ -252,6 +253,9 @@ func (a *App) buildListeners() error {
 		return a.store.Ping(probeContext)
 	}
 
+	if a.config.Listeners.Admin.Enabled {
+		a.performance = admin.NewPerformanceMonitor(a.catalog, a.schedulerBroker)
+	}
 	adminAPI := admin.NewHandler(a.auth, admin.Options{
 		InferenceAddresses: a.Addresses,
 		CookieSecure:       a.config.Security.SessionCookieSecure,
@@ -263,6 +267,7 @@ func (a *App) buildListeners() error {
 		Billing:            a.billing,
 		Alerts:             a.alerts,
 		RuntimePressure:    a.schedulerBroker,
+		Performance:        a.performance,
 	})
 	definitions := []struct {
 		name    string
@@ -472,7 +477,7 @@ func (a *App) Start(ctx context.Context) error {
 		}
 		started = append(started, listener)
 	}
-	a.startRetention()
+	a.startMaintenance()
 	a.started = true
 	a.ready.Store(true)
 
@@ -529,8 +534,8 @@ func (a *App) Shutdown(ctx context.Context) error {
 	a.discoveryMonitor.Stop()
 	a.healthMonitor.Stop()
 	a.alertWorker.Stop()
-	if a.stopRetention != nil {
-		a.stopRetention()
+	if a.stopMaintenance != nil {
+		a.stopMaintenance()
 	}
 	if started {
 		results := make(chan error, len(a.listeners))
@@ -566,8 +571,8 @@ func (a *App) Close() error {
 	a.discoveryMonitor.Stop()
 	a.healthMonitor.Stop()
 	a.alertWorker.Stop()
-	if a.stopRetention != nil {
-		a.stopRetention()
+	if a.stopMaintenance != nil {
+		a.stopMaintenance()
 	}
 	var closeErrors []error
 	for _, listener := range a.listeners {
@@ -643,12 +648,14 @@ func NewLogger(output io.Writer, configuredLevel string) (*slog.Logger, error) {
 	return slog.New(slog.NewJSONHandler(output, &slog.HandlerOptions{Level: level})), nil
 }
 
-func (a *App) startRetention() {
+func (a *App) startMaintenance() {
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	a.stopRetention = func() { cancel(); <-done }
-	go func() {
-		defer close(done)
+	var workers sync.WaitGroup
+	a.stopMaintenance = func() { cancel(); workers.Wait() }
+	if a.performance != nil {
+		workers.Go(func() { a.performance.Run(ctx) })
+	}
+	workers.Go(func() {
 		timer := time.NewTimer(0)
 		defer timer.Stop()
 		for {
@@ -667,5 +674,5 @@ func (a *App) startRetention() {
 				timer.Reset(delay)
 			}
 		}
-	}()
+	})
 }

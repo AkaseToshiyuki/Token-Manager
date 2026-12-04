@@ -2151,10 +2151,21 @@ export async function statisticsRetention(
   return body as { revision: number; days: number };
 }
 
+export type PerformanceMetric =
+  | 'rpm'
+  | 'inflight'
+  | 'ttft_ms'
+  | 'output_tps'
+  | 'input_tokens'
+  | 'output_tokens';
+export type MetricHistory = (number | null)[];
 export interface PerformanceSnapshot {
   generated_at: number;
   waiting: number;
   inflight: number;
+  times: number[];
+  waiting_history: number[];
+  inflight_history: number[];
   resources: {
     kind: 'route' | 'backend';
     id: string;
@@ -2162,6 +2173,9 @@ export interface PerformanceSnapshot {
     state: string;
     rpm: number;
     inflight: number;
+    input_tokens: number;
+    output_tokens: number;
+    history: Record<PerformanceMetric, MetricHistory>;
     ttft_ms: number | null;
     output_tps: number | null;
   }[];
@@ -2172,9 +2186,26 @@ export async function getPerformance(signal: AbortSignal): Promise<PerformanceSn
     cache: 'no-store',
     signal,
   });
+  const times = isRecord(body) && Array.isArray(body.times) ? body.times : [];
+  function validSeries(values: unknown, allowNull = true) {
+    return (
+      Array.isArray(values) &&
+      values.length === times.length &&
+      values.every(
+        (n) => (n === null && allowNull) || (typeof n === 'number' && Number.isFinite(n) && n >= 0),
+      )
+    );
+  }
   if (
     !isRecord(body) ||
     !nonnegativeInteger(body.generated_at) ||
+    times.length === 0 ||
+    times.length > 60 ||
+    !times.every((t, i) => nonnegativeInteger(t) && (!i || t > times[i - 1])) ||
+    times[times.length - 1] !== body.generated_at ||
+    times[0] <= body.generated_at - 60000 ||
+    !validSeries(body.waiting_history, false) ||
+    !validSeries(body.inflight_history, false) ||
     !nonnegativeInteger(body.waiting) ||
     !nonnegativeInteger(body.inflight) ||
     !Array.isArray(body.resources) ||
@@ -2183,6 +2214,17 @@ export async function getPerformance(signal: AbortSignal): Promise<PerformanceSn
         isRecord(v) &&
         (v.kind === 'route' || v.kind === 'backend') &&
         ['id', 'name', 'state'].every((k) => typeof v[k] === 'string') &&
+        nonnegativeInteger(v.input_tokens) &&
+        nonnegativeInteger(v.output_tokens) &&
+        isRecord(v.history) &&
+        Object.values({
+          rpm: v.history.rpm,
+          inflight: v.history.inflight,
+          input: v.history.input_tokens,
+          output: v.history.output_tokens,
+          ttft: v.history.ttft_ms,
+          tps: v.history.output_tps,
+        }).every((series) => validSeries(series)) &&
         nonnegativeInteger(v.rpm) &&
         nonnegativeInteger(v.inflight) &&
         [v.ttft_ms, v.output_tps].every(

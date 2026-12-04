@@ -43,6 +43,7 @@ type Options struct {
 	Billing            *billing.Repository
 	Alerts             *alerts.Repository
 	RuntimePressure    *scheduler.Broker
+	Performance        *PerformanceMonitor
 }
 
 // NewHandler returns the stage-one management API.

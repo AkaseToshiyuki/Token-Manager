@@ -31,10 +31,23 @@ const pressure = {
   generated_at: overview.generated_at,
   waiting: 3,
   inflight: 1,
+  times: [overview.generated_at - 1000, overview.generated_at],
+  waiting_history: [2, 3],
+  inflight_history: [0, 1],
   resources: [
     {
       kind: 'route',
       id: 'r',
+      input_tokens: 31,
+      output_tokens: 12,
+      history: {
+        input_tokens: [0, 31],
+        output_tokens: [0, 12],
+        inflight: [0, 1],
+        rpm: [0, 3],
+        ttft_ms: [null, 30],
+        output_tps: [null, 12.5],
+      },
       name: '本地路由',
       state: 'healthy',
       rpm: 3,
@@ -45,6 +58,16 @@ const pressure = {
     {
       kind: 'backend',
       id: 'b',
+      input_tokens: 0,
+      output_tokens: 0,
+      history: {
+        input_tokens: [0, 0],
+        output_tokens: [0, 0],
+        inflight: [0, 0],
+        rpm: [0, 0],
+        ttft_ms: [null, null],
+        output_tps: [null, null],
+      },
       name: '空闲后端',
       state: 'disabled',
       rpm: 0,
@@ -78,6 +101,8 @@ describe('live overview', () => {
     expect(await screen.findByText('1 个待处理告警')).toBeTruthy();
     expect(screen.getByText('本地路由')).toBeTruthy();
     expect(screen.getByText('空闲后端')).toBeTruthy();
+    expect(screen.getAllByRole('img', { name: '输入 Token/分最近一分钟趋势' })).toHaveLength(2);
+    expect(within(screen.getByRole('region', { name: '性能监测' })).getByText('31')).toBeTruthy();
     expect(screen.getByText('12.5 tok/s')).toBeTruthy();
     expect(screen.getByText('75.0%')).toBeTruthy();
     expect(screen.getByText('70.0%')).toBeTruthy();
