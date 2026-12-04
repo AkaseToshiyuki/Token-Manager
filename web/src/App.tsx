@@ -316,7 +316,7 @@ function Header({
           <RefreshCw className={health === 'checking' ? 'spin' : ''} size={15} aria-hidden="true" />
         </button>
         <div className="account-chip" aria-label="当前管理员">
-          <span>{session.user.display_name || session.user.username}</span>
+          <span>{session.user.username}</span>
           <small>{session.user.role === 'owner' ? 'Owner' : session.user.role}</small>
         </div>
         <button
@@ -699,8 +699,22 @@ export default function App() {
 
   useEffect(() => {
     if (auth.status !== 'authenticated') return;
+    let active = true;
+    let checking = false;
     const checkSession = () => {
-      void getAdminSession().catch(() => {});
+      if (checking || document.hidden) return;
+      checking = true;
+      void getAdminSession()
+        .then((session) => {
+          if (active)
+            setAuth((current) =>
+              current.status === 'authenticated' ? { ...current, session } : current,
+            );
+        })
+        .catch(() => {})
+        .finally(() => {
+          checking = false;
+        });
     };
     const checkCookies = () => {
       if (!readCookie('tm_admin_csrf')) checkSession();
@@ -712,6 +726,7 @@ export default function App() {
     window.addEventListener('focus', checkSession);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      active = false;
       window.clearInterval(interval);
       window.removeEventListener('focus', checkSession);
       document.removeEventListener('visibilitychange', onVisible);
@@ -878,7 +893,7 @@ export default function App() {
               <Check size={17} aria-hidden="true" /> {auth.notice}
             </div>
           )}
-          <PageContent page={activePage} />
+          <PageContent key={auth.session.user.id} page={activePage} />
         </main>
       </div>
     </div>
