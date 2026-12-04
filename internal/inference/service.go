@@ -111,7 +111,7 @@ func (service *Service) ServeChat(
 	defer clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedChatTokens(parsed, len(raw)), acceptedAt,
-		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(),
+		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(), sessionAffinity(request, principal.APIKeyID, parsed),
 		func(target catalog.DispatchTarget) ([]byte, error) {
 			return rewriteThinkingChat(parsed, target, request.UserAgent())
 		},
@@ -135,7 +135,7 @@ func (service *Service) proxyInference(
 	acceptedAt time.Time,
 	protocol metering.Protocol,
 	endpoint metering.Endpoint,
-	stream bool, tools bool,
+	stream bool, tools bool, affinity string,
 	buildBody upstreamBodyBuilder,
 	forward upstreamResponseForwarder,
 	writeError protocolErrorWriter,
@@ -213,13 +213,13 @@ func (service *Service) proxyInference(
 		var target catalog.DispatchTarget
 		for {
 			if failedBackend != "" {
-				lease, err = service.broker.TryAlternate(candidates, estimatedWork, failedBackend)
+				lease, err = service.broker.TryAlternateForSession(candidates, estimatedWork, failedBackend, affinity)
 				if err != nil {
 					service.writeProxyError(response, request, operationErr, writeError)
 					return
 				}
 			} else {
-				lease, err = service.broker.AcquireForKey(ctx, candidates, estimatedWork, principal.Priority, principal.APIKeyID)
+				lease, err = service.broker.AcquireForSession(ctx, candidates, estimatedWork, principal.Priority, principal.APIKeyID, affinity)
 			}
 			if err != nil {
 				if errors.Is(err, scheduler.ErrQueueFull) {

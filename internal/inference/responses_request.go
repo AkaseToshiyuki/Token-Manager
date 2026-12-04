@@ -136,7 +136,7 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 		stream = string(a) == "true"
 	}
 	noStore := false
-	c := chatRequest{Model: wireString(o["model"]), Stream: true, Store: &noStore, StreamOptions: &streamOptions{IncludeUsage: true}}
+	c := chatRequest{PromptCacheKey: wireString(o["prompt_cache_key"]), Model: wireString(o["model"]), Stream: true, Store: &noStore, StreamOptions: &streamOptions{IncludeUsage: true}}
 	for k, d := range map[string]any{"max_output_tokens": &c.MaxTokens, "temperature": &c.Temperature, "top_p": &c.TopP, "parallel_tool_calls": &c.ParallelToolCalls} {
 		if v := o[k]; v != nil && json.Unmarshal(v, d) != nil {
 			return bad()
@@ -288,7 +288,7 @@ func (s *Service) ServeResponses(w http.ResponseWriter, r *http.Request, p apike
 		bad()
 		return
 	}
-	s.proxyInference(w, r, p, c.Model, estimatedChatWork(c, len(raw)), estimatedChatTokens(c, len(raw)), at, metering.ProtocolOpenAI, metering.EndpointResponses, stream, c.usesTools(),
+	s.proxyInference(w, r, p, c.Model, estimatedChatWork(c, len(raw)), estimatedChatTokens(c, len(raw)), at, metering.ProtocolOpenAI, metering.EndpointResponses, stream, c.usesTools(), sessionAffinity(r, p.APIKeyID, c),
 		func(t catalog.DispatchTarget) ([]byte, error) {
 			return rewriteChatUpstreamRequest(c, t.UpstreamModelID)
 		},
