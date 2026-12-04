@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { usePagePolling } from './pagePolling';
+import { useState } from 'react';
 import { adminErrorMessage, listAudit, type AuditOutcome } from './adminApi';
 
 const outcomes: Record<AuditOutcome, string> = { success: '成功', failure: '失败', denied: '拒绝' };
@@ -10,19 +11,24 @@ export default function AuditPage() {
   const [result, setResult] = useState<Awaited<ReturnType<typeof listAudit>> | null>(null);
   const [error, setError] = useState('');
   const cursor = pages[pages.length - 1];
-  useEffect(() => {
-    const controller = new AbortController();
-    setResult(null);
-    setError('');
-    listAudit(cursor, outcome, controller.signal)
-      .then((page) => {
-        if (!controller.signal.aborted) setResult(page);
-      })
-      .catch((err) => {
-        if (!controller.signal.aborted) setError(adminErrorMessage(err));
-      });
-    return () => controller.abort();
-  }, [cursor, outcome, attempt]);
+  usePagePolling(
+    async (signal, background) => {
+      if (!background) {
+        setResult(null);
+        setError('');
+      }
+      try {
+        const data = await listAudit(cursor, outcome, signal);
+        if (!signal.aborted) {
+          setResult(data);
+          setError('');
+        }
+      } catch (err) {
+        if (!signal.aborted) setError(adminErrorMessage(err));
+      }
+    },
+    JSON.stringify([cursor, outcome, attempt]),
+  );
   return (
     <div className="page">
       <section className="panel management-section">

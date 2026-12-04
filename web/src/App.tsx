@@ -1,3 +1,5 @@
+import { RefreshSeconds, refreshChoices, useRefreshPreference } from './pagePolling';
+import { version as appVersion } from '../package.json';
 import SettingsPage from './SettingsPage';
 import AuditPage from './AuditPage';
 import {
@@ -218,6 +220,7 @@ function Sidebar({
             </span>
             <span>
               <strong>TokenManager</strong>
+              <small className="brand-version">v{appVersion}</small>
             </span>
           </a>
           <button className="icon-button sidebar__close" onClick={onClose} aria-label="关闭导航">
@@ -265,6 +268,8 @@ function Header({
   session,
   onLogout,
   logoutPending,
+  seconds,
+  onSeconds,
 }: {
   page: PageId;
   health: HealthState;
@@ -274,6 +279,8 @@ function Header({
   session: AuthSession;
   onLogout: () => void;
   logoutPending: boolean;
+  seconds: number;
+  onSeconds: (n: number) => void;
 }) {
   const title =
     page === 'overview'
@@ -291,11 +298,25 @@ function Header({
           <Menu size={21} />
         </button>
         <div>
-          <span>TokenManager</span>
+          <span>TokenManager · v{appVersion}</span>
           <h1>{title}</h1>
         </div>
       </div>
       <div className="topbar__actions">
+        <label className="refresh-choice">
+          <RefreshCw size={14} aria-hidden="true" />
+          <select
+            aria-label="自动刷新间隔"
+            value={seconds}
+            onChange={(e) => onSeconds(Number(e.target.value))}
+          >
+            {refreshChoices.map((n) => (
+              <option key={n} value={n}>
+                {n} 秒
+              </option>
+            ))}
+          </select>
+        </label>
         <button
           className="health-pill"
           type="button"
@@ -341,6 +362,7 @@ function AuthBrand() {
       </span>
       <span>
         <strong>TokenManager</strong>
+        <small className="brand-version">v{appVersion}</small>
       </span>
     </div>
   );
@@ -669,6 +691,7 @@ function PageContent({ page }: { page: 'overview' | DashboardPage }) {
 
 export default function App() {
   const page = useHashPage();
+  const preference = useRefreshPreference();
   const [auth, setAuth] = useState<AuthState>({ status: 'loading' });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [logoutPending, setLogoutPending] = useState(false);
@@ -869,6 +892,8 @@ export default function App() {
       />
       <div className="app-main">
         <Header
+          seconds={preference.seconds}
+          onSeconds={preference.change}
           page={activePage}
           health={health}
           checkedAt={checkedAt}
@@ -893,7 +918,9 @@ export default function App() {
               <Check size={17} aria-hidden="true" /> {auth.notice}
             </div>
           )}
-          <PageContent key={auth.session.user.id} page={activePage} />
+          <RefreshSeconds.Provider value={preference.seconds}>
+            <PageContent key={auth.session.user.id} page={activePage} />
+          </RefreshSeconds.Provider>
         </main>
       </div>
     </div>

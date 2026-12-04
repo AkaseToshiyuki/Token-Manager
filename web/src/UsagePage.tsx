@@ -1,3 +1,4 @@
+import { usePagePolling, withSignal } from './pagePolling';
 import {
   Activity,
   Clock3,
@@ -414,6 +415,8 @@ export default function UsagePage() {
 
   useEffect(() => {
     let current = true;
+    const controller = new AbortController();
+    const fetcher = withSignal(controller.signal);
     setCatalogErrors([]);
     const catalog = <T,>(name: string, request: Promise<T>, save: (value: T) => void) => {
       void request
@@ -424,67 +427,52 @@ export default function UsagePage() {
           if (current) setCatalogErrors((previous) => [...previous, name]);
         });
     };
-    catalog('API Key', listAPIKeys(), setAPIKeys);
-    catalog('逻辑模型', listLogicalModels(), setModels);
-    catalog('后端', listBackends(), setBackends);
+    catalog('API Key', listAPIKeys(fetcher), setAPIKeys);
+    catalog('逻辑模型', listLogicalModels(fetcher), setModels);
+    catalog('后端', listBackends(fetcher), setBackends);
     return () => {
       current = false;
-    };
-  }, [refresh]);
-
-  useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 30000);
-    const selected = windows[selection.windowID];
-    const to = Date.now();
-    void getUsageReport(
-      {
-        from: Math.floor((to - selected.duration) / 60000) * 60000,
-        to,
-        bucket: selected.bucket,
-        api_key_id: selection.apiKeyID || undefined,
-        logical_model_id: selection.logicalModelID || undefined,
-        backend_id: selection.backendID || undefined,
-      },
-      undefined,
-      controller.signal,
-    )
-      .then((next) => {
-        if (active) setSnapshot({ selection, report: next });
-      })
-      .catch((cause) => {
-        if (active) setSnapshot({ selection, error: adminErrorMessage(cause) });
-      })
-      .finally(() => window.clearTimeout(timer));
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [selection]);
-
-  useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 15000);
-    setPressure(null);
-    setPressureError('');
-    void getRuntimePressure(undefined, controller.signal)
-      .then((next) => {
-        if (active) setPressure(next);
-      })
-      .catch((cause) => {
-        if (active) setPressureError(adminErrorMessage(cause));
-      })
-      .finally(() => window.clearTimeout(timer));
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
       controller.abort();
     };
   }, [refresh]);
 
+  usePagePolling(async (signal, background) => {
+    const selected = windows[selection.windowID],
+      to = Date.now();
+    try {
+      const next = await getUsageReport(
+        {
+          from: Math.floor((to - selected.duration) / 60000) * 60000,
+          to,
+          bucket: selected.bucket,
+          api_key_id: selection.apiKeyID || undefined,
+          logical_model_id: selection.logicalModelID || undefined,
+          backend_id: selection.backendID || undefined,
+        },
+        undefined,
+        signal,
+      );
+      if (!signal.aborted) setSnapshot({ selection, report: next });
+    } catch (err) {
+      if (!signal.aborted)
+        setSnapshot((old) => ({
+          selection,
+          report: background && old?.selection === selection ? old.report : undefined,
+          error: adminErrorMessage(err),
+        }));
+    }
+  }, selection);
+  usePagePolling(async (signal) => {
+    try {
+      const next = await getRuntimePressure(undefined, signal);
+      if (!signal.aborted) {
+        setPressure(next);
+        setPressureError('');
+      }
+    } catch (err) {
+      if (!signal.aborted) setPressureError(adminErrorMessage(err));
+    }
+  }, refresh);
   const keyOptions = useMemo(
     () => mergeFilterOptions(apiKeys, report?.by_api_key, apiKeyID),
     [apiKeys, report?.by_api_key, apiKeyID],

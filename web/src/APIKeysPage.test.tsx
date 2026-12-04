@@ -149,6 +149,34 @@ describe('API Key management page', () => {
     document.cookie = 'tm_admin_csrf=; Max-Age=0; Path=/';
   });
 
+  it('keeps the same rolling totals, controls and billing destination in both views', async () => {
+    localStorage.removeItem('tokenmanager.keyView');
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api-keys')) return response({ items: [resource()] });
+      if (url.endsWith('/key-activity'))
+        return response({
+          items: [{ id: 'key-1', last_active_at: 1700000000000, requests: 47, tokens: 9182 }],
+        });
+      if (url.endsWith('/inference-listeners')) return response({ openai: null, claude: null });
+      return response({ items: [] });
+    });
+    const user = userEvent.setup();
+    const view = render(<APIKeysPage />);
+    expect(await screen.findByText('9,182')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '列表' }));
+    expect(screen.getByRole('table').textContent).toContain('47');
+    expect(screen.getByRole('link', { name: '计费明细' }).getAttribute('href')).toBe(
+      '#/billing?key=key-1',
+    );
+    expect(screen.getByRole('button', { name: '查看 Key' })).toBeTruthy();
+    view.unmount();
+    render(<APIKeysPage />);
+    expect(await screen.findByRole('table')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '卡片' }));
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
   it('blocks every cancel and other rotation entry while the operation is pending', async () => {
     let finish!: (response: Response) => void;
     vi.stubGlobal(

@@ -1,7 +1,9 @@
+import { getUsageReport, type UsageMetrics } from './adminApi';
+import { usePagePolling, withSignal } from './pagePolling';
 import InvoiceAdjustmentEditor from './InvoiceAdjustmentEditor';
 import MoneyBudgetEditor from './MoneyBudgetEditor';
 import { CircleDollarSign, Download, Plus, RefreshCw, Save, X } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useMemo, useState } from 'react';
 import {
   type APIKeyResource,
   type BillingSubject,
@@ -247,6 +249,31 @@ export default function BillingPage() {
   const [subjects, setSubjects] = useState<BillingSubject[] | null>(null);
   const [models, setModels] = useState<LogicalModelResource[] | null>(null);
   const [adjusting, setAdjusting] = useState('');
+  const [detailKey, setDetailKey] = useState(
+    () => new URLSearchParams(window.location.hash.split('?')[1]).get('key') ?? '',
+  );
+  const [detail, setDetail] = useState<UsageMetrics | null>(null),
+    [detailError, setDetailError] = useState('');
+  usePagePolling(
+    async (signal) => {
+      const to = Date.now();
+      try {
+        const report = await getUsageReport(
+          { from: to - 86400000, to, bucket: 'hour', api_key_id: detailKey },
+          undefined,
+          signal,
+        );
+        if (!signal.aborted) {
+          setDetail(report.summary);
+          setDetailError('');
+        }
+      } catch (err) {
+        if (!signal.aborted) setDetailError(adminErrorMessage(err));
+      }
+    },
+    detailKey,
+    Boolean(detailKey),
+  );
   const [invoices, setInvoices] = useState<Invoice[] | null>(null);
   const [editing, setEditing] = useState<PricingPlan | null | undefined>(undefined);
   const [error, setError] = useState('');
@@ -259,18 +286,22 @@ export default function BillingPage() {
   const [periodEnd, setPeriodEnd] = useState(localInput(now - 60_000));
   const [generating, setGenerating] = useState(false);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const refresh = useCallback(async (signal?: AbortSignal, background = false) => {
+    const fetcher = signal ? withSignal(signal) : undefined;
+    if (!background) {
+      setLoading(true);
+      setError('');
+    }
     const [planList, assignmentList, keyList, modelList, invoiceList, subjectList] =
       await Promise.allSettled([
-        listPricingPlans(),
-        listPricingAssignments(),
-        listAPIKeys(),
-        listLogicalModels(),
-        listInvoices(),
-        listBillingSubjects(),
+        listPricingPlans(fetcher),
+        listPricingAssignments(fetcher),
+        listAPIKeys(fetcher),
+        listLogicalModels(fetcher),
+        listInvoices(fetcher),
+        listBillingSubjects(fetcher),
       ]);
+    if (signal?.aborted) return;
     setPlans(planList.status === 'fulfilled' ? planList.value : null);
     setAssignments(assignmentList.status === 'fulfilled' ? assignmentList.value : null);
     setKeys(keyList.status === 'fulfilled' ? keyList.value : null);
@@ -292,9 +323,7 @@ export default function BillingPage() {
     if (missing.length) setError(missing.join('、') + '加载失败。');
     setLoading(false);
   }, []);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  const refreshPage = usePagePolling(refresh, 0, true, !(!generating && !savingKey && !adjusting));
 
   const assignmentByKey = useMemo(
     () => new Map(assignments?.map((item) => [item.api_key_id, item])),
@@ -359,7 +388,7 @@ export default function BillingPage() {
           <button
             className="button button--secondary"
             type="button"
-            onClick={() => void refresh()}
+            onClick={refreshPage}
             disabled={loading}
           >
             <RefreshCw size={16} />
@@ -531,6 +560,42 @@ export default function BillingPage() {
             {generating ? '生成中…' : '生成账单'}
           </button>
         </form>
+        <label className="billing-key-filter">
+          账单筛选{' '}
+          <select
+            aria-label="账单筛选"
+            value={detailKey}
+            onChange={(e) => {
+              setDetail(null);
+              setDetailError('');
+              setDetailKey(e.target.value);
+            }}
+          >
+            <option value="">全部 Key</option>
+            {subjects?.map((k) => (
+              <option key={k.id} value={k.id}>
+                {k.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {detailKey && (
+          <div className="billing-key-summary" aria-label="Key 近 24 小时用量">
+            <strong>近 24 小时</strong>
+            {detailError ? (
+              <span role="alert">{detailError}</span>
+            ) : detail ? (
+              <>
+                <span>请求 {detail.requests.toLocaleString()}</span>
+                <span>成功 {detail.succeeded.toLocaleString()}</span>
+                <span>输入 {detail.input_tokens.toLocaleString()} Token</span>
+                <span>输出 {detail.output_tokens.toLocaleString()} Token</span>
+              </>
+            ) : (
+              <span>读取中…</span>
+            )}
+          </div>
+        )}
         <div className="management-table-wrap">
           <table className="management-table">
             <thead>
@@ -542,48 +607,52 @@ export default function BillingPage() {
               </tr>
             </thead>
             <tbody>
-              {invoices?.map((invoice) => (
-                <tr key={invoice.id}>
-                  <td>
-                    <strong>{invoice.api_key_name}</strong>
-                    <small>
-                      {formatDate(invoice.period_start)} – {formatDate(invoice.period_end)}
-                    </small>
-                  </td>
-                  <td>
-                    {invoice.request_count.toLocaleString()} /{' '}
-                    {invoice.total_tokens.toLocaleString()}
-                  </td>
-                  <td>
-                    {formatMoney(invoice.net_amount ?? invoice.total_amount, invoice.currency)}
-                    {Boolean(invoice.adjustment_count) && (
+              {invoices
+                ?.filter((i) => !detailKey || i.api_key_id === detailKey)
+                .map((invoice) => (
+                  <tr key={invoice.id}>
+                    <td>
+                      <strong>{invoice.api_key_name}</strong>
                       <small>
-                        {invoice.voided ? '已作废' : '已调整'} · 原额{' '}
-                        {formatMoney(invoice.total_amount, invoice.currency)}
+                        {formatDate(invoice.period_start)} – {formatDate(invoice.period_end)}
                       </small>
-                    )}
-                  </td>
-                  <td>
-                    <a
-                      className="text-button"
-                      href={`/api/admin/v1/invoices/${encodeURIComponent(invoice.id)}/csv`}
-                    >
-                      <Download size={14} />
-                      CSV
-                    </a>
-                    <button
-                      className="text-button"
-                      type="button"
-                      onClick={() => setAdjusting(invoice.id)}
-                    >
-                      调整记录
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td>
+                      {invoice.request_count.toLocaleString()} /{' '}
+                      {invoice.total_tokens.toLocaleString()}
+                    </td>
+                    <td>
+                      {formatMoney(invoice.net_amount ?? invoice.total_amount, invoice.currency)}
+                      {Boolean(invoice.adjustment_count) && (
+                        <small>
+                          {invoice.voided ? '已作废' : '已调整'} · 原额{' '}
+                          {formatMoney(invoice.total_amount, invoice.currency)}
+                        </small>
+                      )}
+                    </td>
+                    <td>
+                      <a
+                        className="text-button"
+                        href={`/api/admin/v1/invoices/${encodeURIComponent(invoice.id)}/csv`}
+                      >
+                        <Download size={14} />
+                        CSV
+                      </a>
+                      <button
+                        className="text-button"
+                        type="button"
+                        onClick={() => setAdjusting(invoice.id)}
+                      >
+                        调整记录
+                      </button>
+                    </td>
+                  </tr>
+                ))}
             </tbody>
           </table>
-          {invoices?.length === 0 && <p className="management-empty">尚无账单。</p>}
+          {invoices && !invoices.some((i) => !detailKey || i.api_key_id === detailKey) && (
+            <p className="management-empty">尚无账单。</p>
+          )}
         </div>
       </section>
       {adjusting && (

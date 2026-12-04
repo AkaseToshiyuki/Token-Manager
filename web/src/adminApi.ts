@@ -2011,12 +2011,16 @@ export interface SchedulerSettings {
   max_queued: number;
   max_queue_work: number;
 }
-export async function schedulerSettings(input?: SchedulerSettings): Promise<SchedulerSettings> {
+export async function schedulerSettings(
+  input?: SchedulerSettings,
+  fetcher?: Fetcher,
+): Promise<SchedulerSettings> {
   const body = await request(
     '/api/admin/v1/settings/scheduler',
     input
       ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
       : { method: 'GET', cache: 'no-store' },
+    fetcher,
   );
   if (
     !isRecord(body) ||
@@ -2134,4 +2138,75 @@ export async function statisticsRetention(input?: {
   if (!isRecord(body) || !Number.isSafeInteger(body.days) || !Number.isSafeInteger(body.revision))
     throw new Error('保留期响应无效');
   return body as { revision: number; days: number };
+}
+
+export interface PerformanceSnapshot {
+  generated_at: number;
+  waiting: number;
+  inflight: number;
+  resources: {
+    kind: 'route' | 'backend';
+    id: string;
+    name: string;
+    state: string;
+    rpm: number;
+    inflight: number;
+    ttft_ms: number | null;
+    output_tps: number | null;
+  }[];
+}
+export async function getPerformance(signal: AbortSignal): Promise<PerformanceSnapshot> {
+  const body = await request('/api/admin/v1/runtime/performance', {
+    method: 'GET',
+    cache: 'no-store',
+    signal,
+  });
+  if (
+    !isRecord(body) ||
+    !nonnegativeInteger(body.generated_at) ||
+    !nonnegativeInteger(body.waiting) ||
+    !nonnegativeInteger(body.inflight) ||
+    !Array.isArray(body.resources) ||
+    !body.resources.every(
+      (v) =>
+        isRecord(v) &&
+        (v.kind === 'route' || v.kind === 'backend') &&
+        ['id', 'name', 'state'].every((k) => typeof v[k] === 'string') &&
+        nonnegativeInteger(v.rpm) &&
+        nonnegativeInteger(v.inflight) &&
+        [v.ttft_ms, v.output_tps].every(
+          (n) => n === null || (typeof n === 'number' && Number.isFinite(n) && n >= 0),
+        ),
+    )
+  )
+    return invalidUsageResponse();
+  return body as unknown as PerformanceSnapshot;
+}
+
+export interface KeyActivity {
+  id: string;
+  last_active_at: number | null;
+  requests: number;
+  tokens: number;
+}
+export async function getKeyActivity(fetcher?: Fetcher): Promise<Map<string, KeyActivity>> {
+  const body = await request(
+    '/api/admin/v1/key-activity',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (
+    !isRecord(body) ||
+    !Array.isArray(body.items) ||
+    !body.items.every(
+      (v) =>
+        isRecord(v) &&
+        typeof v.id === 'string' &&
+        (v.last_active_at === null || nonnegativeInteger(v.last_active_at)) &&
+        nonnegativeInteger(v.requests) &&
+        nonnegativeInteger(v.tokens),
+    )
+  )
+    return invalidUsageResponse();
+  return new Map((body.items as KeyActivity[]).map((v) => [v.id, v]));
 }

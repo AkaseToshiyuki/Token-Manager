@@ -1,5 +1,6 @@
+import { usePagePolling, withSignal } from './pagePolling';
 import RetentionEditor from './RetentionEditor';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import {
   AdminApiError,
   adminErrorMessage,
@@ -17,28 +18,26 @@ export default function SettingsPage() {
     [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false),
     [reload, setReload] = useState(0);
-  useEffect(() => {
-    let live = true;
-    setError('');
-    setPortError('');
-    schedulerSettings()
-      .then((s) => {
-        if (live) setSettings(s);
-      })
-      .catch((e) => {
-        if (live) setError(adminErrorMessage(e));
-      });
-    getInferenceListeners()
-      .then((p) => {
-        if (live) setPorts(p);
-      })
-      .catch((e) => {
-        if (live) setPortError(adminErrorMessage(e));
-      });
-    return () => {
-      live = false;
-    };
-  }, [reload]);
+  const dirty = useRef(false);
+  usePagePolling(
+    async (signal) => {
+      const [config, listeners] = await Promise.allSettled([
+        schedulerSettings(undefined, withSignal(signal)),
+        getInferenceListeners(withSignal(signal)),
+      ]);
+      if (signal.aborted) return;
+      if (config.status === 'fulfilled') {
+        if (!dirty.current) setSettings(config.value);
+      } else setError(adminErrorMessage(config.reason));
+      if (listeners.status === 'fulfilled') {
+        setPorts(listeners.value);
+        setPortError('');
+      } else setPortError(adminErrorMessage(listeners.reason));
+    },
+    reload,
+    true,
+    saving,
+  );
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!settings) return;
@@ -47,12 +46,14 @@ export default function SettingsPage() {
     setNotice('');
     try {
       setSettings(await schedulerSettings(settings));
+      dirty.current = false;
       setNotice('已保存');
     } catch (e) {
       setError(adminErrorMessage(e));
       if (e instanceof AdminApiError && e.code === 'revision_conflict') {
         try {
           setSettings(await schedulerSettings());
+          dirty.current = false;
         } catch (err) {
           setError(adminErrorMessage(err));
         }
@@ -96,7 +97,13 @@ export default function SettingsPage() {
           </div>
         )}
         {settings ? (
-          <form className="settings-form" onSubmit={save}>
+          <form
+            onChangeCapture={() => {
+              dirty.current = true;
+            }}
+            className="settings-form"
+            onSubmit={save}
+          >
             <label className="form-field">
               最大等待请求数
               <input

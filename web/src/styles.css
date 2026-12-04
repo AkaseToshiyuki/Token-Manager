@@ -4869,3 +4869,219 @@ select:focus-visible {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.performance-card {
+  padding: clamp(16px, 2vw, 28px);
+  min-width: 0;
+}
+.performance-card .panel__heading small,
+.performance-group thead {
+  color: var(--muted);
+}
+.performance-group h3 {
+  font-size: 0.94rem;
+  margin: 1.25rem 0 0.55rem;
+}
+.performance-group table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.performance-group th,
+.performance-group td {
+  text-align: right;
+  padding: 0.55rem 0.4rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.85rem;
+}
+.performance-group th:first-child {
+  width: 30%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.perf-state {
+  white-space: nowrap;
+}
+.perf-state--healthy {
+  color: #176448;
+}
+.perf-state--unavailable,
+.perf-state--unhealthy {
+  color: #a2362e;
+}
+@media (max-width: 690px) {
+  .performance-group thead {
+    display: none;
+  }
+  .performance-group table,
+  .performance-group tbody {
+    display: block;
+  }
+  .performance-group tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.4rem 0.75rem;
+    padding: 0.7rem 0;
+    border-top: 1px solid var(--line);
+  }
+  .performance-group th:first-child {
+    grid-column: 1 / -1;
+    width: auto;
+  }
+  .performance-group th,
+  .performance-group td {
+    border: 0;
+    text-align: left;
+    padding: 0;
+  }
+  .performance-group td::before {
+    display: block;
+    content: attr(data-label);
+    font-size: 0.72rem;
+    color: var(--muted);
+  }
+}
+.refresh-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--muted);
+}
+.refresh-choice select {
+  font: inherit;
+  font-size: 0.82rem;
+  color: inherit;
+  min-height: 32px;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.brand-version {
+  display: block;
+  font: 500 0.7rem/1.3 system-ui;
+  opacity: 0.67;
+}
+@media (max-width: 620px) {
+  .topbar {
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    min-height: 0;
+  }
+  .topbar__actions {
+    gap: 0.35rem;
+  }
+  .topbar .account-chip {
+    display: grid;
+    max-width: 6.5rem;
+  }
+  .topbar .account-chip span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .topbar .health-pill {
+    padding: 0.35rem;
+  }
+  .topbar .health-pill span:not(.status-dot),
+  .topbar .health-pill svg,
+  .refresh-choice > svg {
+    display: none;
+  }
+}
+.view-toggle {
+  display: inline-flex;
+  padding: 2px;
+  background: #edf1ee;
+  border: 1px solid #d6dfd9;
+  border-radius: 8px;
+  gap: 2px;
+}
+.view-toggle button {
+  border: 0;
+  color: #54625c;
+  background: transparent;
+  padding: 0.3rem 0.6rem;
+  border-radius: 5px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.84rem;
+}
+.view-toggle [aria-pressed='true'] {
+  background: #fff;
+  color: #174c39;
+  box-shadow: 0 1px 3px #173e3320;
+}
+.key-list__heading {
+  flex-wrap: wrap;
+}
+.key-table-wrap {
+  min-width: 0;
+  overflow: auto;
+}
+.key-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.86rem;
+  font-variant-numeric: tabular-nums;
+}
+.key-table th,
+.key-table td {
+  text-align: left;
+  padding: 0.65rem 0.4rem;
+  border-bottom: 1px solid #e1e7e3;
+  overflow-wrap: anywhere;
+}
+.key-table small {
+  display: block;
+  opacity: 0.7;
+}
+.key-table .key-card__actions {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.billing-key-filter,
+.billing-key-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin: 1rem 0;
+}
+.billing-key-filter select {
+  max-width: 100%;
+}
+.key-card__meta dd {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .key-table thead {
+    display: none;
+  }
+  .key-table,
+  .key-table tbody {
+    display: block;
+  }
+  .key-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem 0.8rem;
+    padding: 0.6rem 0;
+    border-top: 1px solid #d6dfd9;
+  }
+  .key-table th,
+  .key-table td {
+    border: 0;
+    padding: 0;
+  }
+  .key-table th,
+  .key-table td:last-child {
+    grid-column: 1/-1;
+  }
+  .key-table td::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 0.72rem;
+    color: #526058;
+  }
+}

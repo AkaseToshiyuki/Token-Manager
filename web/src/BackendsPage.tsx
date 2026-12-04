@@ -1,3 +1,4 @@
+import { usePagePolling, withSignal } from './pagePolling';
 import {
   AlertTriangle,
   Check,
@@ -487,25 +488,28 @@ export default function BackendsPage() {
   const [editing, setEditing] = useState<BackendResource | null>(null);
   const [busyID, setBusyID] = useState<string | null>(null);
 
-  const load = useCallback(async (): Promise<boolean> => {
-    setLoading(true);
-    setError('');
+  const load = useCallback(async (signal?: AbortSignal, background = false): Promise<boolean> => {
+    if (!background) {
+      setLoading(true);
+      setError('');
+    }
     try {
-      setItems(await listBackends());
+      const items = await listBackends(signal ? withSignal(signal) : undefined);
+      if (signal?.aborted) return false;
+      setItems(items);
       setReady(true);
       return true;
     } catch (cause) {
+      if (signal?.aborted) return false;
       setError(adminErrorMessage(cause));
-      setReady(false);
+      if (!background) setReady(false);
       return false;
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const refreshPage = usePagePolling(load, 0, true, !!busyID);
   const sorted = useMemo(
     () => [...items].sort((left, right) => left.name.localeCompare(right.name, 'zh-CN')),
     [items],
@@ -612,7 +616,7 @@ export default function BackendsPage() {
           <button
             className="button button--secondary"
             type="button"
-            onClick={() => void load()}
+            onClick={refreshPage}
             disabled={loading}
           >
             <RefreshCw className={loading ? 'spin' : ''} size={15} />

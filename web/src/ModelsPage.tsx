@@ -1,3 +1,4 @@
+import { usePagePolling, withSignal } from './pagePolling';
 import RouteRulesEditor from './RouteRulesEditor';
 import {
   AlertTriangle,
@@ -486,15 +487,18 @@ export default function ModelsPage() {
   const [physicalReady, setPhysicalReady] = useState(false);
   const [catalogIssue, setCatalogIssue] = useState('');
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal, background = false) => {
+    const fetcher = signal ? withSignal(signal) : undefined;
     const current = ++generation.current;
-    const active = () => current === generation.current;
-    setLoading(true);
-    setLogicalState('loading');
-    setPhysicalReady(false);
-    setCatalogIssue('');
-    setError('');
-    const logical = listLogicalModels()
+    const active = () => current === generation.current && !signal?.aborted;
+    if (!background) {
+      setLoading(true);
+      setLogicalState('loading');
+      setPhysicalReady(false);
+      setCatalogIssue('');
+      setError('');
+    }
+    const logical = listLogicalModels(fetcher)
       .then((models) => {
         if (active()) {
           setItems(models);
@@ -507,10 +511,10 @@ export default function ModelsPage() {
           setError(adminErrorMessage(cause));
         }
       });
-    const catalog = listBackends()
+    const catalog = listBackends(fetcher)
       .then(async (backends) => {
         const pages = await Promise.allSettled(
-          backends.map((backend) => listBackendModels(backend.id)),
+          backends.map((backend) => listBackendModels(backend.id, fetcher)),
         );
         if (!active()) return;
         const missing: string[] = [];
@@ -530,7 +534,7 @@ export default function ModelsPage() {
           ),
         );
         setPhysicalReady(missing.length === 0);
-        if (missing.length) setCatalogIssue('物理目录加载失败：' + missing.join('、') + '。');
+        setCatalogIssue(missing.length ? '物理目录加载失败：' + missing.join('、') + '。' : '');
       })
       .catch((cause) => {
         if (active()) {
@@ -542,13 +546,7 @@ export default function ModelsPage() {
     if (active()) setLoading(false);
   }, []);
 
-  useEffect(() => {
-    void load();
-    const invalidate = () => {
-      generation.current++;
-    };
-    return invalidate;
-  }, [load]);
+  const refreshPage = usePagePolling(load, 0, true, !!busyID);
 
   const replace = (resource: LogicalModelResource) => {
     setItems((current) => {
@@ -688,7 +686,7 @@ export default function ModelsPage() {
           <button
             className="text-button"
             type="button"
-            onClick={() => void load()}
+            onClick={refreshPage}
             disabled={loading || editorOpen || !!busyID}
           >
             <RefreshCw size={14} />
