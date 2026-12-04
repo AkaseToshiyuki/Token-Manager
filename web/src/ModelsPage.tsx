@@ -400,7 +400,7 @@ function ModelEditor({
                         type="number"
                         min="1"
                         max="1024"
-                        placeholder={available ? `自动 · ${detected ?? 1}` : '—'}
+                        placeholder={available ? String(detected ?? 1) : '—'}
                         value={draft.maxConcurrency}
                         onChange={(event) =>
                           setTarget(model.id, { maxConcurrency: event.target.value })

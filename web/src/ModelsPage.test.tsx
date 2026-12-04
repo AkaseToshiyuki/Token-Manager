@@ -175,7 +175,7 @@ describe('logical model management page', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: '创建逻辑模型' }));
     expect(screen.queryByText('previous-model')).toBeNull();
-    expect(screen.getAllByPlaceholderText('自动 · 12')).toHaveLength(2);
+    expect(screen.getAllByPlaceholderText('12')).toHaveLength(2);
     await user.click(screen.getByRole('button', { name: '显示不可用实例' }));
     expect(screen.getAllByText('previous-model')).toHaveLength(3);
   });
@@ -245,7 +245,7 @@ describe('logical model management page', () => {
       await user.type(screen.getByLabelText('描述'), 'Default agent route');
       await user.click(screen.getByRole('checkbox', { name: /Qwen2.5-7B-Instruct/ }));
       expect(screen.getByLabelText('Qwen2.5-7B-Instruct 并发').getAttribute('placeholder')).toBe(
-        '自动 · 1',
+        '1',
       );
       if (mode !== 'auto') await user.type(screen.getByLabelText('Qwen2.5-7B-Instruct 并发'), '2');
       if (mode === 'switch-to-auto')

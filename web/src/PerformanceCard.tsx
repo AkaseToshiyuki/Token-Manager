@@ -42,7 +42,6 @@ function Trend({
   const peak = Math.max(1, ...samples);
   let line = '',
     previous = -1;
-  let lastPoint: { x: number; y: number } | undefined;
   for (let i = 0; i < values.length; i++) {
     const v = values[i];
     if (v === null) {
@@ -51,14 +50,10 @@ function Trend({
     }
     const x = 2 + 116 * (1 - (end - times[i]) / 60000);
     const y = 24 - (21 * v) / peak;
-    line +=
-      (previous < 0 || times[i] - previous > 1750 ? 'M' : 'L') +
-      x.toFixed(2) +
-      ' ' +
-      y.toFixed(2) +
-      ' ';
+    const start = previous < 0 || times[i] - previous > 1750;
+    const point = `${x.toFixed(2)} ${y.toFixed(2)}`;
+    line += start ? `M${point}h0.01 ` : `L${point} `;
     previous = times[i];
-    lastPoint = { x, y };
   }
   return (
     <div className={'perf-trend perf-trend--' + (kind ?? 'queue')}>
@@ -77,7 +72,6 @@ function Trend({
         </title>
         <path className="perf-baseline" d="M2 24H118" />
         {line && <path d={line} className="perf-line" />}
-        {lastPoint && <circle cx={lastPoint.x} cy={lastPoint.y} r="1.6" />}
       </svg>
     </div>
   );
