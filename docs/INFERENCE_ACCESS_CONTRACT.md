@@ -46,7 +46,7 @@ Claude 文本 SSE：上游只在末尾提供输入 usage 时，终态 `message_d
 - `physical_model_id`：不可变引用。
 - `enabled`：是否参与候选集合。
 - `weight`：整数 1–1000，默认 100；供规划中的负载策略使用。
-- `max_concurrency`：整数 1–1024，默认 1；是后续动态容量不能超过的硬上限。
+- 新目标省略 `max_concurrency` 或指定 `auto_concurrency: true` 时使用后端上报容量，缺少有效上报时取 1。显式手动上限范围为 1–1024。读取目标时 `max_concurrency` 为当前生效值，`auto_concurrency` 标识其模式。
 - `labels`：规划；首个 schema 不接受未定义标签。
 
 管理员提交目标集合即明确确认这些物理模型对调用方语义等价。保存时必须验证 PhysicalModel 对应的 Backend 尚未归档；目标可以暂时 unavailable 或 Backend disabled，以保留配置，但 LogicalModel 只有在至少一个目标的 Backend enabled、健康未熔断且 PhysicalModel available 时才可向推理面枚举。

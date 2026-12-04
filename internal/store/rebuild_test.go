@@ -138,3 +138,48 @@ func TestRebuildForeignKeyFailureRollsBackAndRestoresConnection(t *testing.T) {
 		t.Fatalf("rollback/restoration=%d/%d", count, fk)
 	}
 }
+
+func TestLegacyAutoConcurrencyMigration(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if err := Migrate(ctx, db, testMigrationsThrough(t, 29)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+INSERT INTO backends(id,name,base_url,configured_provider,enabled,revision,created_at,updated_at)
+VALUES('b','backend','http://localhost:8000','vllm',0,1,1,1);
+INSERT INTO logical_models(id,name,enabled,revision,created_at,updated_at)
+VALUES('active','active',1,1,1,1),('archived','archived',1,1,1,1),('manual','manual',1,1,1,1);
+INSERT INTO physical_models(id,backend_id,upstream_model_id,availability,first_seen_at,last_seen_at,metadata_json)
+VALUES ('p1','b','one','available',1,1,'{}'),('p2','b','two','available',1,1,'{}');
+UPDATE schema_migrations SET applied_at='2026-01-01T00:00:00.000Z' WHERE version=20;
+INSERT INTO route_targets(logical_model_id,physical_model_id,enabled,weight,max_concurrency,created_at,updated_at)
+VALUES ('active','p1',1,75,1,1,1),('active','p2',1,50,1,1,1),('archived','p1',1,50,1,1,1),
+       ('manual','p1',1,75,1,1,1767225600000),('manual','p2',1,50,4,1,1);
+UPDATE logical_models SET archived_at=2,enabled=0,revision=2,updated_at=2 WHERE id='archived';`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := Migrate(ctx, db, testMigrationMap(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for query, want := range map[string]int{
+		"SELECT count(*) FROM route_targets WHERE logical_model_id='active' AND auto_concurrency=1":                2,
+		"SELECT revision FROM logical_models WHERE id='active'":                                                    2,
+		"SELECT count(*) FROM route_targets WHERE logical_model_id!='active' AND auto_concurrency=1":               0,
+		"SELECT revision FROM logical_models WHERE id='manual'":                                                    1,
+		"SELECT max_concurrency FROM route_targets WHERE logical_model_id='manual' AND physical_model_id='p2'":     4,
+		"SELECT count(*) FROM audit_logs WHERE resource_id='active' AND json_extract(details_json,'$.revision')=2": 1,
+	} {
+		var got int
+		if err := db.QueryRow(query).Scan(&got); err != nil || got != want {
+			t.Fatalf("%s: got %d, want %d: %v", query, got, want, err)
+		}
+	}
+}
