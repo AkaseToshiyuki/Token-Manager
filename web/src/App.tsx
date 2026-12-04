@@ -298,7 +298,9 @@ function Header({
           <Menu size={21} />
         </button>
         <div>
-          <span>TokenManager · v{appVersion}</span>
+          <span className="mobile-brand">
+            TokenManager <small>v{appVersion}</small>
+          </span>
           <h1>{title}</h1>
         </div>
       </div>

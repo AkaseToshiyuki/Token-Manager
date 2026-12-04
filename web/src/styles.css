@@ -4983,7 +4983,6 @@ select:focus-visible {
     padding: 0.35rem;
   }
   .topbar .health-pill span:not(.status-dot),
-  .topbar .health-pill svg,
   .refresh-choice > svg {
     display: none;
   }
@@ -5083,5 +5082,41 @@ select:focus-visible {
     display: block;
     font-size: 0.72rem;
     color: #526058;
+  }
+}
+
+@media (max-width: 620px) {
+  .topbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    padding: 6px 10px;
+    min-height: 64px;
+  }
+  .topbar__actions {
+    justify-content: flex-end;
+  }
+  .topbar__title {
+    min-width: 0;
+    gap: 0.3rem;
+  }
+  .topbar__title h1 {
+    font-size: 0.95rem;
+  }
+  .topbar__title .mobile-brand {
+    font-size: 0.62rem;
+    line-height: 1.12;
+  }
+  .mobile-brand small {
+    display: block;
+    font-size: 0.6rem;
+    letter-spacing: 0.025em;
+  }
+  .topbar .health-pill {
+    width: 28px;
+    height: 30px;
+  }
+  .topbar .health-pill svg {
+    display: block;
   }
 }
