@@ -425,5 +425,6 @@ var (
 	ErrProbeLeaseExpired       = errors.New("backend health probe lease expired")
 	ErrLogicalModelNotFound    = errors.New("logical model not found")
 	ErrLogicalModelConflict    = errors.New("logical model conflict")
+	ErrVisionUnavailable       = errors.New("no vision-capable target")
 	ErrLogicalModelUnavailable = errors.New("logical model unavailable")
 )

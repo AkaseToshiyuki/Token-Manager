@@ -120,6 +120,7 @@ type Model struct {
 	// RuntimeContextWindow is per sequence, verified by the selected adapter.
 	// Zero is unknown; ContextWindowTokens may instead be a training maximum.
 	RuntimeContextWindow int64
+	VisionInput          *bool // nil when the model listing omits its input modalities.
 	ReasoningLevels      []string
 	ReportedConcurrency  int
 }

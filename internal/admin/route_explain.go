@@ -59,7 +59,7 @@ func (h *handler) explainRouting(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		dispatch, result.Rule, err = dispatch.ResolveRules(input)
 	}
-	if errors.Is(err, catalog.ErrLogicalModelUnavailable) || errors.Is(err, catalog.ErrLogicalModelNotFound) {
+	if errors.Is(err, catalog.ErrVisionUnavailable) || errors.Is(err, catalog.ErrLogicalModelUnavailable) || errors.Is(err, catalog.ErrLogicalModelNotFound) {
 		result.Reason = "no_targets"
 		writeJSON(w, 200, result)
 		return

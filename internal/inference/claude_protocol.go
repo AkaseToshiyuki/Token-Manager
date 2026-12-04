@@ -128,7 +128,7 @@ func translateClaude(request claudeRequest) (chatRequest, error) {
 	// The incoming Messages limit excludes its optional system instruction.
 	// Validate tool correlation after expansion without rejecting a previously
 	// valid 1024-message text request just because system is prepended.
-	if len(translated.Messages) > maximumMessages+1 || !validChatTools(translated.Tools, translated.ToolChoice) || !validChatHistory(translated.Messages) {
+	if len(translated.Messages) > maximumMessages+1 || !validChatTools(translated.Tools, translated.ToolChoice) || !validChatHistory(translated.Messages, &translated.images) {
 		return chatRequest{}, errInvalidChatRequest
 	}
 	return translated, nil

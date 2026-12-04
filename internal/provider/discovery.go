@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 )
 
 const (
@@ -57,6 +58,11 @@ func parseModelListing(document []byte, kind Kind) (Discovery, error) {
 		}
 		model := Model{
 			ID: id, OwnedBy: ownedBy, ContextWindowTokens: modelContextWindow(item),
+		}
+		var modalities []string
+		if json.Unmarshal(item["input_modalities"], &modalities) == nil && len(modalities) > 0 {
+			vision := slices.Contains(modalities, "image")
+			model.VisionInput = &vision
 		}
 		if kind == KindVLLM || kind == KindSGLang {
 			if value, ok := positiveBoundedInteger(item["max_model_len"], (1<<31)-1); ok {

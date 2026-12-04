@@ -78,6 +78,18 @@ func encodeRules(rules []RouteRule, targets []RouteTargetInput) (string, error) 
 // ResolveRules filters the already authorized and healthy pool. A matched
 // empty pool stays unavailable even when another unmatched target is healthy.
 func (model DispatchModel) ResolveRules(input RouteRequest) (DispatchModel, int, error) {
+	if slices.Contains(input.Capabilities, "vision") {
+		eligible := make([]DispatchTarget, 0, len(model.Targets))
+		for _, target := range model.Targets {
+			if eligibleByPolicy(target, RouteRule{RequiredCapabilities: []string{"vision"}}) {
+				eligible = append(eligible, target)
+			}
+		}
+		model.Targets = eligible
+		if len(eligible) == 0 {
+			return model, 0, ErrVisionUnavailable
+		}
+	}
 	for i, r := range model.Rules {
 		if r.KeyGroup != "" && r.KeyGroup != input.KeyGroup || !includesPolicyValues(input.Capabilities, r.Capabilities) || r.KeyID != "" && r.KeyID != input.KeyID || r.Protocol != "" && r.Protocol != input.Protocol || r.Endpoint != "" && r.Endpoint != input.Endpoint ||
 			input.EstimatedTokens < r.MinTokens || r.MaxTokens > 0 && input.EstimatedTokens > r.MaxTokens {

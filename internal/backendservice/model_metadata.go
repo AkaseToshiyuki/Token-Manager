@@ -41,6 +41,13 @@ func safeModelMetadata(kind provider.Kind, model provider.Model) string {
 		"tool_calling":     {State: "unknown", Source: "not_observed", Confidence: "low"},
 		"vision":           {State: "unknown", Source: "not_observed", Confidence: "low"},
 	}}
+	if model.VisionInput != nil {
+		state := "unsupported"
+		if *model.VisionInput {
+			state = "supported"
+		}
+		metadata.Capabilities["vision"] = capabilityEvidence{State: state, Source: "models_endpoint", Confidence: "high"}
+	}
 	if kind == provider.KindLlamaCPP {
 		metadata.ReasoningLevels = model.ReasoningLevels
 	}

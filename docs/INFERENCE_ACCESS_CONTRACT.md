@@ -300,7 +300,7 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 首个生成切片支持 llama.cpp、vLLM 和通用 OpenAI-compatible 上游共同具备的文本 Chat Completions 子集：
 
 - strict JSON，最大 1 MiB；顶层必需 `model` 和非空 `messages`。
-- message 只接受 `system`、`user`、`assistant` 的字符串 `content`，以及可选、受限长度的 `name`；工具角色、typed content blocks、图片/音频等多模态内容为规划。
+- message 只接受 `system`、`user`、`assistant` 的字符串 `content`，以及可选、受限长度的 `name`；工具角色、文本块及图片扩展见 §8.3，音频仍为规划。
 - 支持 `stream`、`temperature`、`top_p`、`max_tokens`、`max_completion_tokens`、`stop`、`presence_penalty`、`frequency_penalty`、`seed`、`user` 和 `stream_options.include_usage`；`n` 只允许 1。
 - `max_tokens` 与 `max_completion_tokens` 不能同时出现；未给输出上限时调度估算使用 512，调度估算上限为 4096，但不会私自向上游添加或缩小调用方输出限制。
 - tools/tool_choice、response_format、logprobs、top_logprobs、reasoning/thinking 以及任何未知字段在 capability 系统实现前返回 400，不得静默忽略或透传。
@@ -330,9 +330,15 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 
 - OpenAI Chat：接受字符串和纯文本块、developer 消息、`store:false`、函数定义、选择策略和并行选项。assistant 的 `tool_calls` 与 tool 消息中的 `tool_call_id` 保持关联；SSE 原样保留调用索引、ID 和参数分片，只重写逻辑模型及按客户端偏好隐藏 usage。拒绝 `store:true`。
 - Claude Messages：把字符串/文本块、客户端工具定义、`tool_use` 与紧随其后的 `tool_result` 翻译为同一 Chat 上游的原生字段；返回工具名、调用 ID 和对象参数。流式输出按 Messages 顺序发送块，用 `input_json_delta.partial_json` 输出参数，正常完结才发送 `message_stop`。上游并行分片必须按调用索引隔离，翻译时保证下游块依次关闭。
-- 请求仍受 1 MiB、深度和重复键检查限制。多模态、服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
+- 常规请求受 1 MiB、深度和重复键检查限制。图片扩展见下节。音频、服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
 - Chat 允许在 assistant 历史中回送兼容后端已有的字符串 `reasoning_content`（如 Qwen 工具轮）；它与消息同样只在请求内存中使用，不开启推理模式。Claude 客户端工具/块的有效 ephemeral cache hint 仅作为提示接受，不承诺缓存或缓存计费；错误工具结果映射为带 `Tool error: ` 前缀的文本。单轮最多 128 个函数/并行调用，Claude 工具流累计参数不超过 1 MiB；第一路分片即时发出，其余交错调用在第一路闭合后依次发出。
 - 参考：[OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)、[Claude 工具定义](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)、[Claude 流事件](https://platform.claude.com/docs/en/build-with-claude/streaming)。
+
+#### OpenAI Chat 图片输入
+
+DSH 的读图结果和后续历史可在 user 消息中同时携带文本块与内联 `image_url`。支持 PNG、JPEG、WebP 和 GIF 的 base64 data URL。网关保留图片顺序和内容，由推理服务解码。普通请求体上限 1 MiB，含图片请求体上限 16 MiB，最多 16 张。图片字节不进入日志、历史库和账单。预留额度按文本与图片分别估算，最终采用上游回报的 Token 用量。
+
+调度只将带图请求交给启用视觉的目标。目标沿用「标签与能力」中的视觉设置以及后端模型目录明确上报的输入模态。vLLM 实例未上报时，在确认实例可接收图片后对该路由目标启用视觉。无可用视觉目标时返回 `vision_unavailable`。纯文本会话仍可使用其他目标。
 
 #### DSH 普通追问的思考历史回传
 

@@ -111,7 +111,7 @@ func (service *Service) ServeChat(
 	defer clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedChatTokens(parsed, len(raw)), acceptedAt,
-		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(), sessionAffinity(request, principal.APIKeyID, parsed),
+		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(), parsed.images.count > 0, sessionAffinity(request, principal.APIKeyID, parsed),
 		func(target catalog.DispatchTarget) ([]byte, error) {
 			return rewriteThinkingChat(parsed, target, request.UserAgent())
 		},
@@ -135,7 +135,7 @@ func (service *Service) proxyInference(
 	acceptedAt time.Time,
 	protocol metering.Protocol,
 	endpoint metering.Endpoint,
-	stream bool, tools bool, affinity string,
+	stream, tools, vision bool, affinity string,
 	buildBody upstreamBodyBuilder,
 	forward upstreamResponseForwarder,
 	writeError protocolErrorWriter,
@@ -159,6 +159,9 @@ func (service *Service) proxyInference(
 	caps := []string{"chat_completions"}
 	if stream {
 		caps = append(caps, "streaming")
+	}
+	if vision {
+		caps = append(caps, "vision")
 	}
 	if tools {
 		caps = append(caps, "tool_calling")
@@ -447,6 +450,8 @@ func (service *Service) writeDispatchError(
 	writeError protocolErrorWriter,
 ) {
 	switch {
+	case errors.Is(err, catalog.ErrVisionUnavailable):
+		writeError(response, request, http.StatusBadRequest, "vision_unavailable", "No available target for this model accepts image input.")
 	case errors.Is(err, catalog.ErrLogicalModelNotFound):
 		writeError(response, request, http.StatusNotFound, "logical_model_not_found", "The requested model does not exist or is not accessible.")
 	case errors.Is(err, catalog.ErrLogicalModelUnavailable), errors.Is(err, catalog.ErrBackendNotEnabled),
