@@ -16,7 +16,7 @@
 
 ## GLM-5.3-Flash 与 DSH
 
-vLLM 上的 GLM-5.3-Flash 使用 `low`、`high`、`max` 三档思考预算。DSH 的 Off（省略 effort）、`off`、`none`、`minimal` 和 `low` 使用原生 `low`，`medium` 和 `high` 使用 `high`，`xhigh` 和 `max` 使用 `max`。Off、`off`、`none` 还向 vLLM 发送 `thinking_token_budget=0`，阻止生成思考 Token。显式开启思考且未指定档位时使用原生默认档 `max`。普通客户端省略档位时沿用后端默认值。
+vLLM 上的 GLM-5.3-Flash 使用 `low`、`high`、`max` 三档思考预算。DSH 请求省略思考强度时按 Medium 处理，与显式 `medium` 一样发送原生 `high`。`low` 和 `minimal` 使用 `low`，`high` 使用 `high`，`xhigh` 和 `max` 使用 `max`。显式 `off`、`none` 或 `enable_thinking=false` 使用 `low` 和零思考预算。DSH 0.2.1-rc.5 的默认 Off 映射会省略强度字段，因此也会使用 Medium。显式设置的数值预算继续生效。普通客户端省略档位时沿用后端默认值。
 
 工具续轮保留助手的思考和工具调用 ID。DSH 的字符串思考历史按该后端的 `reasoning` 字段回传。调用方可显式设置 `chat_template_kwargs.clear_thinking` 控制模板是否清除过去用户轮次的思考。[官方模型卡](https://huggingface.co/zai-org/GLM-5.3-Flash)
 

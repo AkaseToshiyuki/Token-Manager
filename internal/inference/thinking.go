@@ -39,7 +39,7 @@ func validThinking(r chatRequest) bool {
 }
 
 func rewriteThinkingChat(r chatRequest, t catalog.DispatchTarget, agent string) ([]byte, error) {
-	// Only DSH's configurable OpenAI adapter uses an omitted effort to mean Off.
+	// Apply harness-specific defaults only to DSH requests.
 	dsh := strings.HasPrefix(strings.ToLower(agent), "deepseek-harness/")
 	name := strings.ToLower(path.Base(t.UpstreamModelID))
 	if dsh && t.Provider == catalog.ProviderVLLM && isGLM53Flash(name) {
@@ -113,11 +113,8 @@ func rewriteGLM53Chat(r chatRequest, model string) ([]byte, error) {
 	}
 	switch r.ReasoningEffort {
 	case "":
-		if enabled != nil && *enabled {
-			r.ReasoningEffort = "max"
-		} else if enabled == nil && r.ThinkingTokenBudget != nil {
-			r.ReasoningEffort = "low"
-		} else {
+		r.ReasoningEffort = "high" // DSH Medium maps to the native High level.
+		if enabled != nil && !*enabled {
 			r.ReasoningEffort = "off"
 		}
 	case "medium":

@@ -8,13 +8,13 @@ import (
 )
 
 func TestGLM53DSHEffort(t *testing.T) {
-	for effort, want := range map[string]string{"": "low", "off": "low", "none": "low", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max"} {
+	for effort, want := range map[string]string{"": "high", "off": "low", "none": "low", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max"} {
 		out, err := rewriteThinkingChat(chatRequest{ReasoningEffort: effort}, catalog.DispatchTarget{Provider: catalog.ProviderVLLM, UpstreamModelID: "zai-org/GLM-5.3-Flash-FP8"}, "deepseek-harness/1")
 		if err != nil {
 			t.Fatal(err)
 		}
 		var body chatRequest
-		off := effort == "" || effort == "off" || effort == "none"
+		off := effort == "off" || effort == "none"
 		if json.Unmarshal(out, &body) != nil || body.ReasoningEffort != want || off != (body.ThinkingTokenBudget != nil) || off && *body.ThinkingTokenBudget != 0 {
 			t.Fatalf("effort %q: %s", effort, out)
 		}
@@ -68,8 +68,8 @@ func TestGLMExplicitThinkingControls(t *testing.T) {
 		effort string
 		budget *int
 	}{
-		{chatRequest{EnableThinking: boolRef(true)}, "max", nil},
-		{chatRequest{ThinkingTokenBudget: &budget}, "low", &budget},
+		{chatRequest{EnableThinking: boolRef(true)}, "high", nil},
+		{chatRequest{ThinkingTokenBudget: &budget}, "high", &budget},
 		{chatRequest{ReasoningEffort: "high", ThinkingTokenBudget: &budget}, "high", &budget},
 	} {
 		out, err := rewriteThinkingChat(tc.in, catalog.DispatchTarget{Provider: catalog.ProviderVLLM, UpstreamModelID: "glm5.3-flash"}, "deepseek-harness/1")
