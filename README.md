@@ -36,7 +36,7 @@ make deps
 make dev
 ```
 
-首次启动会在数据库同目录生成权限为 `0600` 的一次性 `setup-token` 文件（示例配置为 `./data/setup-token`）。打开管理面后输入该 token，创建至少 12 个字符的 Owner 密码；成功事务会永久关闭初始化入口、删除 token 文件并自动建立管理会话。数据库只保存 setup token、会话和 CSRF token 的 SHA-256 摘要，管理员密码使用受并发限制的 Argon2id 保存。
+首次启动会在数据库同目录生成权限为 `0600` 的一次性 `setup-token` 文件（示例配置为 `./data/setup-token`）。打开管理面后输入该 token，创建至少 8 个字符的 Owner 密码；成功事务会永久关闭初始化入口、删除 token 文件并自动建立管理会话。数据库只保存 setup token、会话和 CSRF token 的 SHA-256 摘要，管理员密码使用受并发限制的 Argon2id 保存。
 
 忘记 Owner 密码时，通过 TTY 交互输入两次新密码：
 

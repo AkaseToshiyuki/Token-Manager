@@ -425,8 +425,8 @@ function SetupPage({
       setError('请填写所有必填项。');
       return;
     }
-    if (password.length < 12) {
-      setError('Owner 密码至少需要 12 个字符。');
+    if (Array.from(password).length < 8) {
+      setError('Owner 密码至少需要 8 个字符。');
       return;
     }
     if (password !== passwordConfirmation) {
@@ -522,10 +522,10 @@ function SetupPage({
                 onChange={(event) => setPassword(event.target.value)}
                 disabled={pending}
                 required
-                minLength={12}
+                minLength={8}
                 aria-describedby="setup-password-help"
               />
-              <small id="setup-password-help">至少 12 个字符。</small>
+              <small id="setup-password-help">至少 8 个字符。</small>
             </div>
             <div className="form-field">
               <label htmlFor="setup-password-confirmation">确认密码</label>

@@ -301,7 +301,7 @@ reasoning/thinking、logprobs、工具、多模态、JSON schema 等只有 Capab
 - 安装生成至少 256 bit setup token，只显示一次或保存到 0600 文件。
 - 创建 Owner 时必须同时提供 token；数据库事务和唯一约束保证只能有一个初始 Owner。
 - 成功后销毁 token，setup API 返回 404/410。
-- 不提供默认用户或密码；密码至少 12 位并用 Argon2id。
+- 不提供默认用户或密码；密码至少 8 个字符，可使用纯数字并用 Argon2id。
 - 管理会话随机令牌只存摘要，Cookie 使用 HttpOnly、SameSite=Strict，TLS 下 Secure，写请求校验 CSRF。
 - 登录具有限速、指数退避和短期锁定；最后一个 Owner 不能删除或降级。
 - 本机 CLI 提供管理员恢复，恢复后撤销全部旧会话。
