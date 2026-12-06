@@ -133,3 +133,48 @@ func TestChatVideoURLPreservesMixedHistoryAndRejectsInvalidMedia(t *testing.T) {
 		}
 	}
 }
+
+func TestAdapterUserImageOrderAndCapability(t *testing.T) {
+	url := visionPNG(t, 560)
+	before := `{"type":"text","text":"before"}`
+	after := `{"type":"text","text":"after"}`
+	body := fmt.Sprintf(`{"model":"m","max_tokens":32,"messages":[{"role":"user","content":[%s,{"type":"image","source":{"type":"base64","media_type":"image/png","data":%q}},%s]}]}`, before, strings.SplitN(url, ",", 2)[1], after)
+	req := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	msg, _, _, err := readClaudeRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = fmt.Sprintf(`{"model":"m","reasoning":{"effort":"medium"},"input":[{"role":"user","content":[{"type":"input_text","text":"before"},{"type":"input_image","image_url":%q},{"type":"input_text","text":"after"}]}]}`, url)
+	resp, _, err := translateResponses([]byte(body))
+	if err != nil || resp.ReasoningEffort != "medium" {
+		t.Fatal(err)
+	}
+	for _, chat := range []chatRequest{resp, msg.translated} {
+		var parts []userPart
+		if chat.media.imageCount != 1 || json.Unmarshal(chat.Messages[0].Content, &parts) != nil || len(parts) != 3 || *parts[0].Text != "before" || parts[1].Image.URL != url || *parts[2].Text != "after" {
+			t.Fatal("image or order lost")
+		}
+	}
+}
+
+func TestToolImageFollowupAdapters(t *testing.T) {
+	url := visionPNG(t, 1)
+	body := fmt.Sprintf(`{"model":"m","max_tokens":32,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"read","input":{}},{"type":"tool_use","id":"b","name":"read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":%q}}]},{"type":"tool_result","tool_use_id":"b","content":"ok"}]}]}`, strings.SplitN(url, ",", 2)[1])
+	req := httptest.NewRequest("POST", "/", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	m, _, _, err := readClaudeRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`{"model":"m","input":[{"type":"function_call","call_id":"a","name":"read","arguments":"{}"},{"type":"function_call","call_id":"b","name":"read","arguments":"{}"},{"type":"function_call_output","call_id":"a","output":[{"type":"input_image","image_url":%q}]},{"type":"function_call_output","call_id":"b","output":"ok"}]}`, url)
+	r, _, err := translateResponses([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []chatRequest{m.translated, r} {
+		if len(c.Messages) != 4 || c.Messages[1].ToolCallID != "a" || c.Messages[2].ToolCallID != "b" || c.Messages[3].Role != "user" || !strings.Contains(string(c.Messages[3].Content), url) || c.media.imageCount != 1 {
+			t.Fatal("lost parallel tool correlation or attachment")
+		}
+	}
+}

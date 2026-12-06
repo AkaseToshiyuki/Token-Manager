@@ -193,6 +193,14 @@ export function toChat(doc, model, stream) {
           need(assistant);
           reasoning += text(p.text);
         } else parts.push({ type: 'text', text: text(p.text) });
+      } else if (p.inlineData) {
+        keyset(p, ['inlineData']);
+        keyset(p.inlineData, ['mimeType', 'data']);
+        const { mimeType, data } = p.inlineData;
+        need(!assistant && ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/mp4'].includes(mimeType));
+        need(typeof data === 'string' && data.length > 0 && !/[^A-Za-z0-9+/=]/.test(data));
+        const type = mimeType === 'video/mp4' ? 'video_url' : 'image_url';
+        parts.push({ type, [type]: { url: 'data:' + mimeType + ';base64,' + data } });
       } else if (p.functionCall) {
         keyset(p, ['functionCall', 'thoughtSignature']);
         // The CLI adds this literal marker to unsigned Chat-derived tool history.

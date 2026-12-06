@@ -121,3 +121,10 @@ test('fragmented native functions produce parsed objects only after completion; 
     candidatesTokenCount: 2,
   });
 });
+
+test('inline images and MP4 follow text in original order and require a user message', () => {
+  const parts = [{ text: 'fixture' }, { inlineData: { mimeType: 'image/png', data: 'AAAA' } }, { inlineData: { mimeType: 'video/mp4', data: 'AAAA' } }];
+  const chat = toChat({ contents: [{ role: 'user', parts }] }, 'local', true);
+  assert.deepEqual(chat.messages[0].content.map(p => p.type), ['text', 'image_url', 'video_url']);
+  assert.throws(() => toChat({ contents: [{ role: 'model', parts }] }, 'local', false));
+});

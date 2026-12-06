@@ -61,8 +61,18 @@ func responseText(raw json.RawMessage, role string) (json.RawMessage, bool) {
 	if !ok || len(items) == 0 {
 		return nil, false
 	}
-	parts := make([]textPart, 0, len(items))
+	parts := make([]userPart, 0, len(items))
 	for _, i := range items {
+		if role == "user" || role == "tool" {
+			if img, ok := wireObject(i, "type", "image_url", "detail"); ok && wireString(img["type"]) == "input_image" {
+				var detail string
+				if v := img["detail"]; v != nil && (v[0] != '"' || json.Unmarshal(v, &detail) != nil) {
+					return nil, false
+				}
+				parts = append(parts, userPart{Type: "image_url", Image: &imageInput{URL: wireString(img["image_url"]), Detail: detail}})
+				continue
+			}
+		}
 		p, ok := wireObject(i, "type", "text", "annotations")
 		typ := wireString(p["type"])
 		if !ok || (typ != "input_text" && !(typ == "output_text" && role == "assistant")) || len(p["text"]) == 0 || p["text"][0] != '"' {
@@ -75,10 +85,10 @@ func responseText(raw json.RawMessage, role string) (json.RawMessage, bool) {
 			}
 		}
 		s := wireString(p["text"])
-		parts = append(parts, textPart{Type: "text", Text: &s})
+		parts = append(parts, userPart{Type: "text", Text: &s})
 	}
 	// A single string is more interoperable with text-only local chat templates.
-	if len(parts) == 1 {
+	if len(parts) == 1 && parts[0].Text != nil {
 		v, _ := json.Marshal(*parts[0].Text)
 		return v, true
 	}
@@ -105,11 +115,13 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 	if a := o["store"]; a != nil && string(a) != "false" {
 		return bad()
 	}
+	var effort string
 	if a := o["reasoning"]; a != nil {
 		r, ok := wireObject(a, "summary", "effort")
-		if !ok || (r["summary"] != nil && wireString(r["summary"]) != "none") || (r["effort"] != nil && wireString(r["effort"]) != "none") {
+		if !ok || (r["summary"] != nil && wireString(r["summary"]) != "none") || (r["effort"] != nil && wireString(r["effort"]) == "") {
 			return bad()
 		}
+		effort = wireString(r["effort"])
 	}
 	if a := o["include"]; a != nil {
 		items, ok := wireArray(a, 1)
@@ -136,7 +148,7 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 		stream = string(a) == "true"
 	}
 	noStore := false
-	c := chatRequest{PromptCacheKey: wireString(o["prompt_cache_key"]), Model: wireString(o["model"]), Stream: true, Store: &noStore, StreamOptions: &streamOptions{IncludeUsage: true}}
+	c := chatRequest{ReasoningEffort: effort, PromptCacheKey: wireString(o["prompt_cache_key"]), Model: wireString(o["model"]), Stream: true, Store: &noStore, StreamOptions: &streamOptions{IncludeUsage: true}}
 	for k, d := range map[string]any{"max_output_tokens": &c.MaxTokens, "temperature": &c.Temperature, "top_p": &c.TopP, "parallel_tool_calls": &c.ParallelToolCalls} {
 		if v := o[k]; v != nil && json.Unmarshal(v, d) != nil {
 			return bad()
@@ -256,7 +268,8 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 		}
 		flush()
 	}
-	if validateChatRequest(&c) != nil {
+	c.Messages = projectToolMedia(c.Messages)
+	if validateChatRequest(&c) != nil || len(raw)-c.media.encodedBytes > maximumChatRequestBytes {
 		return bad()
 	}
 	return c, stream, nil
@@ -270,16 +283,16 @@ func (s *Service) ServeResponses(w http.ResponseWriter, r *http.Request, p apike
 	}
 	media, _, e := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	bad := func() {
-		writeChatError(w, 400, "validation_failed", "Unsupported Responses request: use stateless text, full history and client function tools.")
+		writeChatError(w, 400, "validation_failed", "Unsupported Responses request: use stateless input, full history and client function tools.")
 	}
 	if e != nil || media != "application/json" || r.URL.RawQuery != "" || r.Header.Get("Content-Encoding") != "" || r.Body == nil {
 		bad()
 		return
 	}
 	at := s.now()
-	raw, e := io.ReadAll(io.LimitReader(r.Body, maximumChatRequestBytes+1))
+	raw, e := io.ReadAll(io.LimitReader(r.Body, maximumVisionRequestBytes+1))
 	defer clear(raw)
-	if e != nil || len(raw) == 0 || len(raw) > maximumChatRequestBytes {
+	if e != nil || len(raw) == 0 || len(raw) > maximumVisionRequestBytes {
 		bad()
 		return
 	}
@@ -288,9 +301,9 @@ func (s *Service) ServeResponses(w http.ResponseWriter, r *http.Request, p apike
 		bad()
 		return
 	}
-	s.proxyInference(w, r, p, c.Model, estimatedChatWork(c, len(raw)), estimatedChatTokens(c, len(raw)), at, metering.ProtocolOpenAI, metering.EndpointResponses, stream, c.usesTools(), chatMedia{}, sessionAffinity(r, p.APIKeyID, c),
+	s.proxyInference(w, r, p, c.Model, estimatedChatWork(c, len(raw)), estimatedChatTokens(c, len(raw)), at, metering.ProtocolOpenAI, metering.EndpointResponses, stream, c.usesTools(), c.media, sessionAffinity(r, p.APIKeyID, c),
 		func(t catalog.DispatchTarget) ([]byte, error) {
-			return rewriteChatUpstreamRequest(c, t.UpstreamModelID)
+			return rewriteThinkingChat(c, t, r.UserAgent())
 		},
 		func(w http.ResponseWriter, u upstreamhttp.StreamingResponse, model string, now func() time.Time) (responseObservation, error) {
 			return forwardResponses(w, u, model, stream, c, now)

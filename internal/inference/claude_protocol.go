@@ -41,8 +41,8 @@ func readClaudeRequest(request *http.Request) (claudeRequest, []byte, float64, e
 	if err != nil || mediaType != "application/json" {
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
-	raw, err := io.ReadAll(io.LimitReader(request.Body, maximumChatRequestBytes+1))
-	if err != nil || len(raw) == 0 || len(raw) > maximumChatRequestBytes {
+	raw, err := io.ReadAll(io.LimitReader(request.Body, maximumVisionRequestBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > maximumVisionRequestBytes {
 		clear(raw)
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
@@ -62,7 +62,7 @@ func readClaudeRequest(request *http.Request) (claudeRequest, []byte, float64, e
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
 	parsed.translated, err = translateClaude(parsed)
-	if err != nil {
+	if err != nil || len(raw)-parsed.translated.media.encodedBytes > maximumChatRequestBytes {
 		clear(raw)
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
@@ -95,11 +95,11 @@ func validateClaudeRequest(request claudeRequest) error {
 }
 
 func estimatedClaudeWork(request claudeRequest, rawBytes int) float64 {
-	return float64(max(1, (rawBytes+3)/4) + min(request.MaxTokens, maximumEstimatedOutput))
+	return float64(max(1, (rawBytes-request.translated.media.encodedBytes+3)/4) + request.translated.media.estimatedTokens + min(request.MaxTokens, maximumEstimatedOutput))
 }
 
 func estimatedClaudeTokens(request claudeRequest, rawBytes int) int64 {
-	return int64(max(1, (rawBytes+3)/4)) + int64(request.MaxTokens)
+	return int64(max(1, (rawBytes-request.translated.media.encodedBytes+3)/4)+request.translated.media.estimatedTokens) + int64(request.MaxTokens)
 }
 
 func translateClaude(request claudeRequest) (chatRequest, error) {
@@ -128,6 +128,7 @@ func translateClaude(request claudeRequest) (chatRequest, error) {
 	// The incoming Messages limit excludes its optional system instruction.
 	// Validate tool correlation after expansion without rejecting a previously
 	// valid 1024-message text request just because system is prepended.
+	translated.Messages = projectToolMedia(translated.Messages)
 	if len(translated.Messages) > maximumMessages+1 || !validChatTools(translated.Tools, translated.ToolChoice) || !validChatHistory(translated.Messages, &translated.media) {
 		return chatRequest{}, errInvalidChatRequest
 	}

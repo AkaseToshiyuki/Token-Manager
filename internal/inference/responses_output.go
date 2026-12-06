@@ -271,7 +271,13 @@ func (s *responseRelay) consume(raw []byte) error {
 	if !ok {
 		return errInvalidUpstreamResponse
 	}
-	for _, k := range []string{"reasoning_content", "reasoning", "reasoning_text", "reasoning_details", "refusal", "function_call"} {
+	// Local backends stream private reasoning before their answer or tool call.
+	for _, k := range []string{"reasoning_content", "reasoning", "reasoning_text"} {
+		if a := d[k]; a != nil && a[0] != '"' && string(a) != "null" {
+			return errInvalidUpstreamResponse
+		}
+	}
+	for _, k := range []string{"reasoning_details", "refusal", "function_call"} {
 		a := d[k]
 		if a != nil && !bytes.Equal(a, []byte("null")) && !bytes.Equal(a, []byte("\"\"")) && !bytes.Equal(a, []byte("[]")) {
 			return errInvalidUpstreamResponse

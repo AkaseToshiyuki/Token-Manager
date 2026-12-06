@@ -131,3 +131,46 @@ func (media *chatMedia) addVideo(url string) bool {
 	media.estimatedTokens += (len(data) + 3) / 4
 	return true
 }
+
+// Chat templates commonly accept media only in user turns. Preserve the tool
+// result ID and keep parallel results together before adding their attachments.
+func projectToolMedia(messages []chatMessage) []chatMessage {
+	var out []chatMessage
+	var attachments []userPart
+	flush := func() {
+		if len(attachments) != 0 {
+			raw, _ := json.Marshal(attachments)
+			out = append(out, chatMessage{Role: "user", Content: raw})
+			attachments = nil
+		}
+	}
+	for i, m := range messages {
+		if m.Role != "tool" {
+			flush()
+		} else if len(m.Content) > 0 && m.Content[0] == '[' {
+			var parts []userPart
+			if json.Unmarshal(m.Content, &parts) == nil {
+				for _, part := range parts {
+					if part.Image != nil {
+						if out == nil {
+							out = append(make([]chatMessage, 0, len(messages)+1), messages[:i]...)
+						}
+						label := "Tool result " + m.ToolCallID + ":"
+						attachments = append(attachments, userPart{Type: "text", Text: &label})
+						attachments = append(attachments, parts...)
+						m.Content = jsonString("See attached tool result.")
+						break
+					}
+				}
+			}
+		}
+		if out != nil {
+			out = append(out, m)
+		}
+	}
+	if out == nil {
+		return messages
+	}
+	flush()
+	return out
+}

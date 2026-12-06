@@ -42,7 +42,8 @@ func rewriteThinkingChat(r chatRequest, t catalog.DispatchTarget, agent string) 
 	// Apply harness-specific defaults only to DSH requests.
 	dsh := strings.HasPrefix(strings.ToLower(agent), "deepseek-harness/")
 	name := strings.ToLower(path.Base(t.UpstreamModelID))
-	if dsh && t.Provider == catalog.ProviderVLLM && isGLM53Flash(name) {
+	explicit := r.ReasoningEffort != "" || r.EnableThinking != nil || (r.Template != nil && r.Template.Enable != nil)
+	if (dsh || explicit) && t.Provider == catalog.ProviderVLLM && isGLM53Flash(name) {
 		return rewriteGLM53Chat(r, t.UpstreamModelID)
 	}
 	qwen := strings.HasPrefix(name, "qwen3") && !strings.Contains(name, "thinking") && !strings.Contains(name, "instruct-2507") && !strings.Contains(name, "coder") && !strings.Contains(name, "embedding") && !strings.Contains(name, "reranker")

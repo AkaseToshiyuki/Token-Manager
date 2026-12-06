@@ -89,3 +89,13 @@ func TestGLMExplicitThinkingControls(t *testing.T) {
 		t.Fatal("accepted negative vLLM thinking token budget")
 	}
 }
+
+func TestGLM53ExplicitClientEffort(t *testing.T) {
+	for effort, want := range map[string]string{"": "", "off": "low", "medium": "high"} {
+		raw, err := rewriteThinkingChat(chatRequest{ReasoningEffort: effort}, catalog.DispatchTarget{Provider: catalog.ProviderVLLM, UpstreamModelID: "GLM-5.3-Flash"}, "ai-sdk/openai-compatible")
+		var body chatRequest
+		if err != nil || json.Unmarshal(raw, &body) != nil || body.ReasoningEffort != want || (effort == "off") != (body.ThinkingTokenBudget != nil) {
+			t.Fatalf("mapping for %q", effort)
+		}
+	}
+}

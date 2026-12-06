@@ -38,3 +38,9 @@ vLLM 上的 GLM-5.3-Flash 使用 `low`、`high`、`max` 三档思考预算。DSH
 这里测的是**网关流解析和编码开销**，不含排队、数据库、网络写阻塞或模型生成；不是生产 TTFT、应用 RSS 或模型 tokens/s。未以生产流量压测。
 
 DSH 并行工具验收覆盖两个交错传输的调用、分片参数、逆序工具结果，以及包含缓存命中和推理 Token 的完整 usage。按调用 ID 关联工具结果。
+
+### 0.2.2 客户端请求
+
+自定义 OpenAI Chat Completions 客户端使用带 `/v1` 的推理地址、逻辑模型名及获准访问该模型的 OpenAI Key。ZCode 可在个人提供商中选择 `openai-chat-completions`。GLM-5.3-Flash 的显式关闭和档位转换按所选物理目标执行；省略档位时仅 DSH 应用约定的中档默认值。
+
+Messages 支持用户消息中的 base64 图片块；Responses 支持用户消息中的 data URL 图片和显式 effort。工具结果中的图片随对应调用 ID 投影到后续用户消息，并行结果保持相邻。两者保留媒体顺序，复用 Chat 的内容检查、目标能力与数量限制。Gemini 桥可转换用户 inlineData 图片和 MP4。
