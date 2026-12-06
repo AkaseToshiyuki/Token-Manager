@@ -29,6 +29,7 @@ var errInvalidChatRequest = errors.New("invalid chat request")
 type chatRequest struct {
 	images              chatImages
 	PromptCacheKey      string            `json:"prompt_cache_key,omitempty"`
+	ThinkingTokenBudget *int              `json:"thinking_token_budget,omitempty"`
 	ThinkingBudget      *int              `json:"thinking_budget_tokens,omitempty"`
 	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
 	EnableThinking      *bool             `json:"enable_thinking,omitempty"`

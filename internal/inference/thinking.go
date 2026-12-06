@@ -10,12 +10,16 @@ import (
 )
 
 type thinkingTemplate struct {
+	Clear    *bool `json:"clear_thinking,omitempty"`
 	Thinking *bool `json:"thinking,omitempty"`
 	Enable   *bool `json:"enable_thinking,omitempty"`
 	Preserve *bool `json:"preserve_thinking,omitempty"`
 }
 
 func validThinking(r chatRequest) bool {
+	if r.ThinkingTokenBudget != nil && (*r.ThinkingTokenBudget < 0 || *r.ThinkingTokenBudget > 1048576) {
+		return false
+	}
 	if r.ThinkingBudget != nil && (*r.ThinkingBudget < -1 || *r.ThinkingBudget > 1048576) {
 		return false
 	}
@@ -38,6 +42,9 @@ func rewriteThinkingChat(r chatRequest, t catalog.DispatchTarget, agent string) 
 	// Only DSH's configurable OpenAI adapter uses an omitted effort to mean Off.
 	dsh := strings.HasPrefix(strings.ToLower(agent), "deepseek-harness/")
 	name := strings.ToLower(path.Base(t.UpstreamModelID))
+	if dsh && t.Provider == catalog.ProviderVLLM && isGLM53Flash(name) {
+		return rewriteGLM53Chat(r, t.UpstreamModelID)
+	}
 	qwen := strings.HasPrefix(name, "qwen3") && !strings.Contains(name, "thinking") && !strings.Contains(name, "instruct-2507") && !strings.Contains(name, "coder") && !strings.Contains(name, "embedding") && !strings.Contains(name, "reranker")
 	deepseek := t.Provider == catalog.ProviderVLLM && strings.HasPrefix(name, "deepseek-v3.1")
 	templateBackend := t.Provider == catalog.ProviderVLLM || t.Provider == catalog.ProviderSGLang || t.Provider == catalog.ProviderLlamaCPP
@@ -91,4 +98,62 @@ func rewriteThinkingChat(r chatRequest, t catalog.DispatchTarget, agent string) 
 		r.ReasoningEffort = ""
 	}
 	return rewriteChatUpstreamRequest(r, t.UpstreamModelID)
+}
+
+func isGLM53Flash(name string) bool {
+	name = strings.Replace(name, "glm-", "glm", 1)
+	return name == "glm5.3-flash" || strings.HasPrefix(name, "glm5.3-flash-")
+}
+
+func rewriteGLM53Chat(r chatRequest, model string) ([]byte, error) {
+	// The template defaults unknown efforts to Max. Off also needs a sampler budget.
+	enabled := r.EnableThinking
+	if r.Template != nil && r.Template.Enable != nil {
+		enabled = r.Template.Enable
+	}
+	switch r.ReasoningEffort {
+	case "":
+		if enabled != nil && *enabled {
+			r.ReasoningEffort = "max"
+		} else if enabled == nil && r.ThinkingTokenBudget != nil {
+			r.ReasoningEffort = "low"
+		} else {
+			r.ReasoningEffort = "off"
+		}
+	case "medium":
+		r.ReasoningEffort = "high"
+	case "minimal":
+		r.ReasoningEffort = "low"
+	case "xhigh":
+		r.ReasoningEffort = "max"
+	}
+	if r.ReasoningEffort == "off" || r.ReasoningEffort == "none" {
+		zero := 0
+		r.ThinkingTokenBudget = &zero
+		r.ReasoningEffort = "low"
+	}
+	r.EnableThinking = nil
+	if r.Template != nil {
+		template := *r.Template
+		template.Enable = nil
+		r.Template = &template
+	}
+	// A retry may use a different model family with another replay field.
+	var copied bool
+	for i, m := range r.Messages {
+		if m.Role != "assistant" || m.Reasoning != nil || (m.ReasoningContent == nil && m.ReasoningText == nil) {
+			continue
+		}
+		if !copied {
+			r.Messages = slices.Clone(r.Messages)
+			copied = true
+		}
+		m.Reasoning = m.ReasoningContent
+		if m.Reasoning == nil {
+			m.Reasoning = m.ReasoningText
+		}
+		m.ReasoningContent, m.ReasoningText = nil, nil
+		r.Messages[i] = m
+	}
+	return rewriteChatUpstreamRequest(r, model)
 }

@@ -14,6 +14,12 @@
 
 网关不执行工具，不将提示词、参数、工具结果或响应写入账本。有新一轮结果时仍要携带完整历史并通过原有 ACL、配额和优先级调度。支持的字段、大小限制和并行流行为见[推理契约 §8.3](INFERENCE_ACCESS_CONTRACT.md#83-harness-工具互操作实现验收契约)。能列出模型并不能证明物理后端能生成工具调用。
 
+## GLM-5.3-Flash 与 DSH
+
+vLLM 上的 GLM-5.3-Flash 使用 `low`、`high`、`max` 三档思考预算。DSH 的 Off（省略 effort）、`off`、`none`、`minimal` 和 `low` 使用原生 `low`，`medium` 和 `high` 使用 `high`，`xhigh` 和 `max` 使用 `max`。Off、`off`、`none` 还向 vLLM 发送 `thinking_token_budget=0`，阻止生成思考 Token。显式开启思考且未指定档位时使用原生默认档 `max`。普通客户端省略档位时沿用后端默认值。
+
+工具续轮保留助手的思考和工具调用 ID。DSH 的字符串思考历史按该后端的 `reasoning` 字段回传。调用方可显式设置 `chat_template_kwargs.clear_thinking` 控制模板是否清除过去用户轮次的思考。[官方模型卡](https://huggingface.co/zai-org/GLM-5.3-Flash)
+
 ## 验证方法
 
 推理入口在把数组展开为消息或工具对象前检查长度：每请求最多 1024 条消息、128 个工具、4 个停止串；每消息最多 128 个工具调用、128 个思考细节，文本或工具结果内容数组最多 1024 个块。工具的 JSON Schema 和用户传给工具的 JSON 对象不套用这些协议字段的计数规则，仍受整包大小、深度和重复键限制。
