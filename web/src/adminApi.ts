@@ -127,7 +127,7 @@ export interface CapabilityEvidence {
 export interface PhysicalModelMetadata {
   capabilities: Partial<
     Record<
-      'openai_models' | 'chat_completions' | 'streaming' | 'tool_calling' | 'vision',
+      'openai_models' | 'chat_completions' | 'streaming' | 'tool_calling' | 'vision' | 'video',
       CapabilityEvidence
     >
   >;
@@ -140,7 +140,12 @@ export interface PhysicalModelMetadata {
 }
 
 export interface LogicalModelTarget {
-  policy?: { tags?: string[]; capabilities?: Record<string, boolean> };
+  policy?: {
+    max_images?: number;
+    max_videos?: number;
+    tags?: string[];
+    capabilities?: Record<string, boolean>;
+  };
   auto_concurrency?: boolean;
   physical_model_id: string;
   backend_id: string;
@@ -180,7 +185,12 @@ export interface LogicalModelResource {
 }
 
 export interface LogicalModelTargetInput {
-  policy?: { tags?: string[]; capabilities?: Record<string, boolean> };
+  policy?: {
+    max_images?: number;
+    max_videos?: number;
+    tags?: string[];
+    capabilities?: Record<string, boolean>;
+  };
   auto_concurrency?: boolean;
   physical_model_id: string;
   enabled: boolean;
@@ -801,9 +811,14 @@ function parsePhysicalModel(body: unknown): PhysicalModelResource {
       if (!isRecord(body.metadata.capabilities)) return invalidBackendResponse();
       for (const [name, evidence] of Object.entries(body.metadata.capabilities)) {
         if (
-          !['openai_models', 'chat_completions', 'streaming', 'tool_calling', 'vision'].includes(
-            name,
-          ) ||
+          ![
+            'openai_models',
+            'chat_completions',
+            'streaming',
+            'tool_calling',
+            'vision',
+            'video',
+          ].includes(name) ||
           !isRecord(evidence) ||
           !['supported', 'unsupported', 'unknown'].includes(String(evidence.state)) ||
           !['models_endpoint', 'provider_contract', 'not_observed'].includes(

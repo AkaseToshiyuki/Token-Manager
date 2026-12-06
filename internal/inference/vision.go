@@ -3,6 +3,7 @@ package inference
 import (
 	"bufio"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"image"
 	_ "image/gif"
@@ -16,7 +17,6 @@ import (
 
 const (
 	maximumVisionRequestBytes = 16 << 20
-	maximumChatImages         = 16
 	maximumImagePixels        = 16 << 20
 )
 
@@ -25,17 +25,21 @@ type imageInput struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+type videoInput struct {
+	URL string `json:"url"`
+}
 type userPart struct {
+	Video *videoInput `json:"video_url,omitempty"`
 	Type  string      `json:"type"`
 	Text  *string     `json:"text,omitempty"`
 	Image *imageInput `json:"image_url,omitempty"`
 }
 
-type chatImages struct {
-	count, encodedBytes, estimatedTokens int
+type chatMedia struct {
+	imageCount, videos, encodedBytes, estimatedTokens int
 }
 
-func (images *chatImages) validUserContent(raw json.RawMessage) bool {
+func (media *chatMedia) validUserContent(raw json.RawMessage) bool {
 	if len(raw) == 0 {
 		return false
 	}
@@ -49,11 +53,15 @@ func (images *chatImages) validUserContent(raw json.RawMessage) bool {
 	for _, p := range parts {
 		switch p.Type {
 		case "text":
-			if p.Text == nil || p.Image != nil {
+			if p.Text == nil || p.Image != nil || p.Video != nil {
 				return false
 			}
 		case "image_url":
-			if p.Text != nil || p.Image == nil || !images.add(*p.Image) {
+			if p.Video != nil || p.Text != nil || p.Image == nil || !media.addImage(*p.Image) {
+				return false
+			}
+		case "video_url":
+			if p.Text != nil || p.Image != nil || p.Video == nil || !media.addVideo(p.Video.URL) {
 				return false
 			}
 		default:
@@ -63,10 +71,7 @@ func (images *chatImages) validUserContent(raw json.RawMessage) bool {
 	return true
 }
 
-func (images *chatImages) add(input imageInput) bool {
-	if images.count >= maximumChatImages {
-		return false
-	}
+func (media *chatMedia) addImage(input imageInput) bool {
 	switch input.Detail {
 	case "", "auto", "low", "high":
 	default:
@@ -97,10 +102,32 @@ func (images *chatImages) add(input imageInput) bool {
 	if _, err = io.Copy(io.Discard, reader); err != nil {
 		return false
 	}
-	images.count++
-	images.encodedBytes += len(data)
+	media.imageCount++
+	media.encodedBytes += len(data)
 	// The encoder-specific Token count comes from upstream usage. Reserve
 	// approximate visual patches separately from the JSON text.
-	images.estimatedTokens += ((cfg.Width + 15) / 16) * ((cfg.Height + 15) / 16)
+	media.estimatedTokens += ((cfg.Width + 15) / 16) * ((cfg.Height + 15) / 16)
+	return true
+}
+
+func (media *chatMedia) addVideo(url string) bool {
+	data, ok := strings.CutPrefix(url, "data:video/mp4;base64,")
+	if !ok {
+		return false
+	}
+	reader := base64.NewDecoder(base64.StdEncoding.Strict(), strings.NewReader(data))
+	var header [16]byte
+	if _, err := io.ReadFull(reader, header[:]); err != nil || string(header[4:8]) != "ftyp" {
+		return false
+	}
+	box := binary.BigEndian.Uint32(header[:4])
+	rest, err := io.Copy(io.Discard, reader)
+	if err != nil || box < 16 || int64(box) > rest+16 {
+		return false
+	}
+	media.videos++
+	media.encodedBytes += len(data)
+	// Compressed bytes are only an admission estimate; actual usage comes from the engine.
+	media.estimatedTokens += (len(data) + 3) / 4
 	return true
 }

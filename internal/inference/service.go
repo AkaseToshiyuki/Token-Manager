@@ -111,7 +111,7 @@ func (service *Service) ServeChat(
 	defer clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedChatTokens(parsed, len(raw)), acceptedAt,
-		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(), parsed.images.count > 0, sessionAffinity(request, principal.APIKeyID, parsed),
+		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(), parsed.media, sessionAffinity(request, principal.APIKeyID, parsed),
 		func(target catalog.DispatchTarget) ([]byte, error) {
 			return rewriteThinkingChat(parsed, target, request.UserAgent())
 		},
@@ -135,7 +135,7 @@ func (service *Service) proxyInference(
 	acceptedAt time.Time,
 	protocol metering.Protocol,
 	endpoint metering.Endpoint,
-	stream, tools, vision bool, affinity string,
+	stream, tools bool, media chatMedia, affinity string,
 	buildBody upstreamBodyBuilder,
 	forward upstreamResponseForwarder,
 	writeError protocolErrorWriter,
@@ -160,7 +160,10 @@ func (service *Service) proxyInference(
 	if stream {
 		caps = append(caps, "streaming")
 	}
-	if vision {
+	if media.videos > 0 {
+		caps = append(caps, "video")
+	}
+	if media.imageCount > 0 {
 		caps = append(caps, "vision")
 	}
 	if tools {
@@ -171,7 +174,7 @@ func (service *Service) proxyInference(
 		if err != nil {
 			return model, err
 		}
-		model, _, err = model.ResolveRules(catalog.RouteRequest{KeyGroup: principal.GroupID, Capabilities: caps, KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimatedTokens})
+		model, _, err = model.ResolveRules(catalog.RouteRequest{ImageCount: media.imageCount, VideoCount: media.videos, KeyGroup: principal.GroupID, Capabilities: caps, KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimatedTokens})
 		return model, err
 	}
 	dispatch, err := resolve()
@@ -450,6 +453,12 @@ func (service *Service) writeDispatchError(
 	writeError protocolErrorWriter,
 ) {
 	switch {
+	case errors.Is(err, catalog.ErrImageLimit):
+		writeError(response, request, 400, "image_limit_exceeded", "Image count exceeds the per-request limit for eligible targets.")
+	case errors.Is(err, catalog.ErrVideoLimit):
+		writeError(response, request, 400, "video_limit_exceeded", "Video count exceeds the per-request limit for eligible targets.")
+	case errors.Is(err, catalog.ErrVideoUnavailable):
+		writeError(response, request, 400, "video_unavailable", "No eligible model target accepts this video input.")
 	case errors.Is(err, catalog.ErrVisionUnavailable):
 		writeError(response, request, http.StatusBadRequest, "vision_unavailable", "No available target for this model accepts image input.")
 	case errors.Is(err, catalog.ErrLogicalModelNotFound):

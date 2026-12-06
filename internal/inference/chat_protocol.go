@@ -27,7 +27,7 @@ const (
 var errInvalidChatRequest = errors.New("invalid chat request")
 
 type chatRequest struct {
-	images              chatImages
+	media               chatMedia
 	PromptCacheKey      string            `json:"prompt_cache_key,omitempty"`
 	ThinkingTokenBudget *int              `json:"thinking_token_budget,omitempty"`
 	ThinkingBudget      *int              `json:"thinking_budget_tokens,omitempty"`
@@ -115,7 +115,7 @@ func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error
 		clear(raw)
 		return chatRequest{}, nil, 0, err
 	}
-	if len(raw)-parsed.images.encodedBytes > maximumChatRequestBytes {
+	if len(raw)-parsed.media.encodedBytes > maximumChatRequestBytes {
 		clear(raw)
 		return chatRequest{}, nil, 0, errInvalidChatRequest
 	}
@@ -123,14 +123,14 @@ func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error
 }
 
 func validateChatRequest(request *chatRequest) error {
-	request.images = chatImages{}
+	request.media = chatMedia{}
 	if len(request.PromptCacheKey) > 512 || !validThinking(*request) {
 		return errInvalidChatRequest
 	}
 	if request.Model == "" || len(request.Model) > 128 || len(request.Messages) == 0 || len(request.Messages) > maximumMessages {
 		return errInvalidChatRequest
 	}
-	if request.Store != nil && *request.Store || !validChatTools(request.Tools, request.ToolChoice) || !validChatHistory(request.Messages, &request.images) {
+	if request.Store != nil && *request.Store || !validChatTools(request.Tools, request.ToolChoice) || !validChatHistory(request.Messages, &request.media) {
 		return errInvalidChatRequest
 	}
 	if request.Temperature != nil && (!finiteRange(*request.Temperature, 0, 2)) ||
@@ -198,7 +198,7 @@ func estimatedChatWork(request chatRequest, rawBytes int) float64 {
 	if request.MaxCompletionTokens != nil {
 		output = min(*request.MaxCompletionTokens, maximumEstimatedOutput)
 	}
-	input := max(1, (rawBytes-request.images.encodedBytes+3)/4) + request.images.estimatedTokens
+	input := max(1, (rawBytes-request.media.encodedBytes+3)/4) + request.media.estimatedTokens
 	return float64(input + output)
 }
 
@@ -210,7 +210,7 @@ func estimatedChatTokens(request chatRequest, rawBytes int) int64 {
 	if request.MaxCompletionTokens != nil {
 		output = *request.MaxCompletionTokens
 	}
-	input := max(1, (rawBytes-request.images.encodedBytes+3)/4) + request.images.estimatedTokens
+	input := max(1, (rawBytes-request.media.encodedBytes+3)/4) + request.media.estimatedTokens
 	return int64(input) + int64(output)
 }
 
@@ -222,7 +222,7 @@ func rewriteChatModel(request chatRequest, upstreamModel string) ([]byte, error)
 	request.Model = upstreamModel
 	encoded, err := json.Marshal(request)
 	limit := maximumChatRequestBytes
-	if request.images.count > 0 {
+	if request.media.encodedBytes > 0 {
 		limit = maximumVisionRequestBytes + maximumChatRequestBytes
 	}
 	if err != nil || len(encoded) == 0 || len(encoded) > limit {

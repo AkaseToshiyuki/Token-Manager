@@ -322,7 +322,13 @@ function Caps({
   target?: boolean;
 }) {
   const choices = target
-    ? { streaming: '流式', tool_calling: '工具', vision: '视觉', chat_completions: '对话' }
+    ? {
+        streaming: '流式',
+        tool_calling: '工具',
+        vision: '图片',
+        video: '视频',
+        chat_completions: '对话',
+      }
     : { streaming: '流式', tool_calling: '工具' };
   return (
     <fieldset className="rule-targets">

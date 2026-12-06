@@ -41,12 +41,15 @@ func safeModelMetadata(kind provider.Kind, model provider.Model) string {
 		"tool_calling":     {State: "unknown", Source: "not_observed", Confidence: "low"},
 		"vision":           {State: "unknown", Source: "not_observed", Confidence: "low"},
 	}}
-	if model.VisionInput != nil {
+	for modality, supported := range map[string]*bool{"vision": model.VisionInput, "video": model.VideoInput} {
+		if supported == nil {
+			continue
+		}
 		state := "unsupported"
-		if *model.VisionInput {
+		if *supported {
 			state = "supported"
 		}
-		metadata.Capabilities["vision"] = capabilityEvidence{State: state, Source: "models_endpoint", Confidence: "high"}
+		metadata.Capabilities[modality] = capabilityEvidence{State: state, Source: "models_endpoint", Confidence: "high"}
 	}
 	if kind == provider.KindLlamaCPP {
 		metadata.ReasoningLevels = model.ReasoningLevels

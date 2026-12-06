@@ -36,6 +36,8 @@ type TargetDraft = {
   weight: string;
   maxConcurrency: string;
   tags: string;
+  maxImages?: number;
+  maxVideos?: number;
   capabilities: Record<string, boolean>;
 };
 type TargetDrafts = Record<string, TargetDraft>;
@@ -78,6 +80,8 @@ function targetDrafts(
         model.id,
         {
           selected: Boolean(target),
+          maxImages: target?.policy?.max_images,
+          maxVideos: target?.policy?.max_videos,
           tags: target?.policy?.tags?.join(', ') ?? '',
           capabilities: target?.policy?.capabilities ?? {},
           enabled: target?.enabled ?? true,
@@ -145,9 +149,14 @@ function ModelEditor({
       const draft = targets[model.id];
       return {
         physical_model_id: model.id,
-        ...(draft.tags.trim() || Object.keys(draft.capabilities).length
+        ...(draft.maxImages ||
+        draft.maxVideos ||
+        draft.tags.trim() ||
+        Object.keys(draft.capabilities).length
           ? {
               policy: {
+                max_images: draft.maxImages,
+                max_videos: draft.maxVideos,
                 tags: draft.tags
                   .split(/[,，]/)
                   .map((t) => t.trim())
@@ -423,7 +432,8 @@ function ModelEditor({
                         {Object.entries({
                           streaming: '流式',
                           tool_calling: '工具',
-                          vision: '视觉',
+                          vision: '图片',
+                          video: '视频',
                           chat_completions: '对话',
                         }).map(([k, label]) => (
                           <label className="form-field" key={k}>

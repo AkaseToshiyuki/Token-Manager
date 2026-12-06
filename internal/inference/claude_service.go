@@ -29,7 +29,7 @@ func (service *Service) ServeMessage(
 	defer clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedClaudeTokens(parsed, len(raw)), acceptedAt,
-		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream, parsed.translated.usesTools(), false, sessionAffinity(request, principal.APIKeyID, parsed.translated),
+		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream, parsed.translated.usesTools(), chatMedia{}, sessionAffinity(request, principal.APIKeyID, parsed.translated),
 		func(t catalog.DispatchTarget) ([]byte, error) { return rewriteClaudeRequest(parsed, t.UpstreamModelID) },
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
 			return forwardClaudeResponse(response, upstream, parsed.Stream, logicalModel, now)

@@ -336,7 +336,7 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 
 #### OpenAI Chat 图片输入
 
-DSH 的读图结果和后续历史可在 user 消息中同时携带文本块与内联 `image_url`。支持 PNG、JPEG、WebP 和 GIF 的 base64 data URL。网关保留图片顺序和内容，由推理服务解码。普通请求体上限 1 MiB，含图片请求体上限 16 MiB，最多 16 张。图片字节不进入日志、历史库和账单。预留额度按文本与图片分别估算，最终采用上游回报的 Token 用量。
+Chat Completions 的 user 消息可混排文本、内联 `image_url`（PNG、JPEG、WebP、GIF）和 `video_url`（base64 MP4）。保持原顺序。整包最多 16 MiB，扣除媒体编码后的 JSON 最多 1 MiB；仅接受内联媒体。按每条请求的全部历史统计图像和视频数。目标须明确支持所需的每种能力（`vision`、`video`），路由目标的显式声明优先于模型发现。目标策略 `max_images`、`max_videos` 为每请求上限，省略时分别为 16、1。超限在派发前返回 400。媒体正文不入日志或账本，最终 Token 用量使用上游计量。
 
 调度只将带图请求交给启用视觉的目标。目标沿用「标签与能力」中的视觉设置以及后端模型目录明确上报的输入模态。vLLM 实例未上报时，在确认实例可接收图片后对该路由目标启用视觉。无可用视觉目标时返回 `vision_unavailable`。纯文本会话仍可使用其他目标。
 

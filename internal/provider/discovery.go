@@ -63,6 +63,8 @@ func parseModelListing(document []byte, kind Kind) (Discovery, error) {
 		if json.Unmarshal(item["input_modalities"], &modalities) == nil && len(modalities) > 0 {
 			vision := slices.Contains(modalities, "image")
 			model.VisionInput = &vision
+			video := slices.Contains(modalities, "video")
+			model.VideoInput = &video
 		}
 		if kind == KindVLLM || kind == KindSGLang {
 			if value, ok := positiveBoundedInteger(item["max_model_len"], (1<<31)-1); ok {

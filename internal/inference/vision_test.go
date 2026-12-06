@@ -96,7 +96,6 @@ func TestImageContentAndTextBudgets(t *testing.T) {
 		imageHistory(imageBlock("https://example.invalid/a.png")),
 		imageHistory(imageBlock(strings.Replace(url, "image/png", "image/jpeg", 1))),
 		imageHistory(imageBlock(url + "!!!!")),
-		imageHistory(strings.Join(makeRepeatedParts(part, maximumChatImages+1), ",")),
 		strings.Replace(imageHistory(part), `"type":"text","text":"image"`, `"type":"text","text":"`+strings.Repeat("x", maximumChatRequestBytes)+`"`, 1),
 		strings.Replace(imageHistory(part), `"role":"user","content":[`, `"role":"system","content":[`, 1),
 	} {
@@ -108,10 +107,29 @@ func TestImageContentAndTextBudgets(t *testing.T) {
 	}
 }
 
-func makeRepeatedParts(part string, count int) []string {
-	parts := make([]string, count)
-	for i := range parts {
-		parts[i] = part
+func TestChatVideoURLPreservesMixedHistoryAndRejectsInvalidMedia(t *testing.T) {
+	raw := []byte("\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41")
+	video := "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(raw)
+	block := func(url string) string { return fmt.Sprintf(`{"type":"video_url","video_url":{"url":%q}}`, url) }
+	image := imageBlock(visionPNG(t, 16))
+	body := imageHistory(block(video) + "," + image)
+	parse := func(body string) (chatRequest, error) {
+		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		v, _, _, err := readChatRequest(r)
+		return v, err
 	}
-	return parts
+	v, err := parse(body)
+	if err != nil || v.media.imageCount != 1 || v.media.videos != 1 {
+		t.Fatal("mixed request", err)
+	}
+	out, err := rewriteChatUpstreamRequest(v, "physical")
+	if err != nil || !bytes.Contains(out, []byte(block(video)+","+image)) {
+		t.Fatal("content order or payload changed")
+	}
+	for _, bad := range []string{"https://example.invalid/video.mp4", strings.Replace(video, "video/mp4", "video/webm", 1), video + "!", "data:video/mp4;base64,bm90YW5tcDQ="} {
+		if _, err := parse(imageHistory(block(bad))); err == nil {
+			t.Fatal("accepted invalid video")
+		}
+	}
 }
