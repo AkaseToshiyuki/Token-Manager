@@ -38,7 +38,7 @@ func forwardResponses(w http.ResponseWriter, u upstreamhttp.StreamingResponse, m
 	case u.StatusCode == 429:
 		return responseObservation{}, errUpstreamOverloaded
 	case u.StatusCode >= 400 && u.StatusCode < 500:
-		return responseObservation{}, errUpstreamRejected
+		return responseObservation{}, classifyInputRejection(u)
 	case u.StatusCode != 200:
 		return responseObservation{}, errUpstreamFailed
 	}

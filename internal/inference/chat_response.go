@@ -83,7 +83,7 @@ func forwardChatResponse(
 		return responseObservation{}, errUpstreamOverloaded
 	}
 	if upstream.StatusCode >= 400 && upstream.StatusCode < 500 {
-		return responseObservation{}, errUpstreamRejected
+		return responseObservation{}, classifyInputRejection(upstream)
 	}
 	if upstream.StatusCode != http.StatusOK {
 		return responseObservation{}, errUpstreamFailed

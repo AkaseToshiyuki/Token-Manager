@@ -483,6 +483,11 @@ func (service *Service) writeProxyError(
 		writeError(response, request, http.StatusTooManyRequests, "upstream_overloaded", "The selected model target is overloaded.")
 		return
 	}
+	var inputErr *upstreamInputError
+	if errors.As(err, &inputErr) {
+		writeError(response, request, inputErr.status, inputErr.code, inputErr.message)
+		return
+	}
 	if errors.Is(err, errUpstreamRejected) {
 		writeError(response, request, http.StatusBadGateway, "upstream_rejected_request", "The model target rejected the translated request.")
 		return
