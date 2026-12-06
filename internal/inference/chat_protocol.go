@@ -26,7 +26,16 @@ const (
 
 var errInvalidChatRequest = errors.New("invalid chat request")
 
+type clientThinking struct {
+	Type string `json:"type"`
+}
+type clientReasoning struct {
+	Effort  string `json:"effort,omitempty"`
+	Enabled *bool  `json:"enabled,omitempty"`
+}
 type chatRequest struct {
+	ClientThinking      *clientThinking  `json:"thinking,omitempty"`
+	ClientReasoning     *clientReasoning `json:"reasoning,omitempty"`
 	media               chatMedia
 	PromptCacheKey      string            `json:"prompt_cache_key,omitempty"`
 	ThinkingTokenBudget *int              `json:"thinking_token_budget,omitempty"`
@@ -124,7 +133,7 @@ func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error
 
 func validateChatRequest(request *chatRequest) error {
 	request.media = chatMedia{}
-	if len(request.PromptCacheKey) > 512 || !validThinking(*request) {
+	if len(request.PromptCacheKey) > 512 || !normalizeClientThinking(request) || !validThinking(*request) {
 		return errInvalidChatRequest
 	}
 	if request.Model == "" || len(request.Model) > 128 || len(request.Messages) == 0 || len(request.Messages) > maximumMessages {

@@ -99,3 +99,27 @@ func TestGLM53ExplicitClientEffort(t *testing.T) {
 		}
 	}
 }
+
+func TestZCodeChatThinkingAliases(t *testing.T) {
+	for _, tc := range []struct {
+		fields string
+		valid  bool
+	}{
+		{`"thinking":{"type":"enabled"},"enable_thinking":true,"reasoning_effort":"high","reasoning":{"effort":"high"}`, true},
+		{`"thinking":{"type":"disabled"},"enable_thinking":false,"reasoning_effort":"none","reasoning":{"effort":"none"}`, true},
+		{`"thinking":{"type":"enabled"},"reasoning":{"enabled":false}`, false},
+		{`"reasoning_effort":"high","reasoning":{"effort":"medium"}`, false},
+		{`"thinking":{"type":"other"}`, false},
+	} {
+		var req chatRequest
+		if err := json.Unmarshal([]byte(`{"model":"m","messages":[{"role":"user","content":"fixture"}],`+tc.fields+`}`), &req); err != nil {
+			t.Fatal(err)
+		}
+		if valid := validateChatRequest(&req) == nil; valid != tc.valid {
+			t.Fatalf("aliases %s valid=%v", tc.fields, valid)
+		}
+		if tc.valid && (req.ClientReasoning != nil || req.ClientThinking != nil) {
+			t.Fatal("client aliases forwarded")
+		}
+	}
+}

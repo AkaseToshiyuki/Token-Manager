@@ -16,6 +16,36 @@ type thinkingTemplate struct {
 	Preserve *bool `json:"preserve_thinking,omitempty"`
 }
 
+// Clients may encode one selection using both provider and OpenAI conventions.
+func normalizeClientThinking(r *chatRequest) bool {
+	mergeEnabled := func(v bool) bool {
+		if r.EnableThinking != nil && *r.EnableThinking != v {
+			return false
+		}
+		r.EnableThinking = &v
+		return true
+	}
+	if t := r.ClientThinking; t != nil {
+		if t.Type != "enabled" && t.Type != "disabled" || !mergeEnabled(t.Type == "enabled") {
+			return false
+		}
+	}
+	if t := r.ClientReasoning; t != nil {
+		if t.Enabled == nil && t.Effort == "" || t.Enabled != nil && !mergeEnabled(*t.Enabled) {
+			return false
+		}
+		if t.Effort != "" {
+			if r.ReasoningEffort != "" && r.ReasoningEffort != t.Effort {
+				return false
+			}
+			r.ReasoningEffort = t.Effort
+		}
+	}
+	r.ClientThinking = nil
+	r.ClientReasoning = nil
+	return true
+}
+
 func validThinking(r chatRequest) bool {
 	if r.ThinkingTokenBudget != nil && (*r.ThinkingTokenBudget < 0 || *r.ThinkingTokenBudget > 1048576) {
 		return false
