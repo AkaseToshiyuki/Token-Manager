@@ -37,9 +37,14 @@ if (mode === 'cache') {
       if (event.type === 'finish') finished = true;
     }
     assert.ok(finished);
-    // DSH emits its optional cache counter only for positive measurements.
-    assert.equal(usage.cacheReadTokens, read || undefined);
-    assert.equal(usage.inputTokens, 7 - (read ?? 0));
+    const written = read === 4 ? 1 : read;
+    if (read === 0 && !process.env.TOKENMANAGER_DSH_ZERO_PATCH) {
+      assert.ok(usage.cacheReadTokens === 0 || usage.cacheReadTokens === undefined);
+    } else {
+      assert.equal(usage.cacheReadTokens, read);
+    }
+    if (read !== 0 || process.env.TOKENMANAGER_DSH_ZERO_PATCH) assert.equal(usage.cacheWriteTokens, written);
+    assert.equal(usage.inputTokens, 7 - (read ?? 0) - (written ?? 0));
     assert.equal(usage.outputTokens, 2);
     assert.equal(usage.totalTokens, 9);
   }

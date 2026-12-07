@@ -78,3 +78,5 @@ Chat Completions 的逐请求命中数使用 `usage.prompt_tokens_details.cached
 ### 推理入口的 Prometheus 指标
 
 管理员在 YAML 的 `upstream.metrics_backend_ids` 中列出允许共享实例级指标的 vLLM 后端 ID。两个推理端口的 `GET /metrics` 使用对应协议权限和模型授权；9091 接受 Bearer，9092 接受 Bearer 或单个 x-api-key。Key 只能抓取其已启用逻辑路由所关联、已验证并获准共享的后端。指标包含整个实例的计数及配置标签。可见后端唯一时直接抓取；多个时使用 `?backend=<后端 ID>` 选择实例。每次成功抓取保留原始 Prometheus 文本与 Content-Type，上限 2 MiB。
+
+Chat Completions 同时提供 vLLM 的 `created_cache_tokens` 和 pi-ai 读取的 `cache_write_tokens`，二者表示同一份输入，计费只计一次。对于会省略零值的 DSH pi-ai 客户端，可在客户端运行 `node scripts/dsh_cache_usage.mjs` 后重启 DSH。脚本针对已验证的安装版本保留上游明确报告的零值，缺报仍保持缺失。

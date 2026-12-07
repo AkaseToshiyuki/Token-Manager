@@ -133,14 +133,9 @@ func (c promptCacheUsage) messagesUsage(input, output int64) map[string]int64 {
 	return usage
 }
 
-// Chat normally forwards the original usage document. Only add a canonical field
-// when a compatible upstream reports a read count under a different name.
+// Add compatible counter names without discarding the provider's own fields.
 func (f cacheUsageFields) canonicalChatUsage(raw json.RawMessage, prompt int64) json.RawMessage {
-	if len(f.DeepSeekRead) == 0 && len(f.TopLevelRead) == 0 {
-		return raw
-	}
-	counts := f.counts(prompt)
-	if counts.read == nil {
+	if len(f.DeepSeekRead) == 0 && len(f.TopLevelRead) == 0 && len(f.Details) == 0 {
 		return raw
 	}
 	details := map[string]json.RawMessage{}
@@ -148,15 +143,22 @@ func (f cacheUsageFields) canonicalChatUsage(raw json.RawMessage, prompt int64) 
 		if json.Unmarshal(f.Details, &details) != nil {
 			return raw
 		}
-		if v := details["cached_tokens"]; len(v) > 0 && string(v) != "null" {
-			return raw
+	}
+	counts := f.counts(prompt)
+	changed := false
+	for key, count := range map[string]*int64{"cached_tokens": counts.read, "cache_write_tokens": counts.write} {
+		if v := details[key]; count != nil && (len(v) == 0 || string(v) == "null") {
+			details[key], _ = json.Marshal(*count)
+			changed = true
 		}
+	}
+	if !changed {
+		return raw
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(raw, &obj) != nil {
 		return raw
 	}
-	details["cached_tokens"], _ = json.Marshal(*counts.read)
 	obj["prompt_tokens_details"], _ = json.Marshal(details)
 	normalized, _ := json.Marshal(obj)
 	return normalized

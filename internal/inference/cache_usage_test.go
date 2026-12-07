@@ -132,7 +132,7 @@ func TestInstalledDSHCacheUsage(t *testing.T) {
 		t.Skip("set TOKENMANAGER_DSH_MODULES")
 	}
 	var calls atomic.Int32
-	fields := []string{`,"prompt_tokens_details":{"cached_tokens":4}`, `,"prompt_tokens_details":{"cached_tokens":0}`, ""}
+	fields := []string{`,"prompt_tokens_details":{"cached_tokens":4,"created_cache_tokens":1}`, `,"prompt_tokens_details":{"cached_tokens":0,"created_cache_tokens":0}`, ""}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		i := int(calls.Add(1)) - 1
 		if i >= len(fields) {
@@ -153,7 +153,7 @@ func TestInstalledDSHCacheUsage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "../../scripts/dsh_adapter_smoke.mjs", modules, gw.URL, "cache")
-	cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
+	cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"), "TOKENMANAGER_DSH_ZERO_PATCH=" + os.Getenv("TOKENMANAGER_DSH_ZERO_PATCH")}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
