@@ -319,10 +319,11 @@ type LogicalModel struct {
 // RoutableLogicalModel is the minimal inference-safe projection. It omits the
 // internal target and Backend topology that must not cross the inference API.
 type RoutableLogicalModel struct {
-	ID            string
-	Name          string
-	CreatedAt     int64
-	ContextLength int64 // minimum runtime window across usable targets; zero means unknown
+	ID             string
+	Name           string
+	CreatedAt      int64
+	SupportsVision bool  // all currently eligible targets accept image input
+	ContextLength  int64 // minimum runtime window across usable targets; zero means unknown
 }
 
 // DispatchModel is an inference-internal snapshot. Unlike management or

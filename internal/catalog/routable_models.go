@@ -52,6 +52,12 @@ SELECT lm.id, lm.name, lm.created_at,
                    OR (b.effective_provider = 'lmstudio' AND json_extract(p.metadata_json, '$.runtime_context_window.source') = 'lmstudio_loaded_context')
                    OR (b.effective_provider = 'llama_cpp' AND json_extract(p.metadata_json, '$.runtime_context_window.source') = 'llama_props_slot_n_ctx'))
                 THEN json_extract(p.metadata_json, '$.runtime_context_window.value')
+                ELSE 0 END),
+       MIN(CASE WHEN NOT json_valid(rt.policy) THEN 0
+                WHEN json_type(rt.policy, '$.capabilities.vision') IS NOT NULL
+                  THEN json_type(rt.policy, '$.capabilities.vision') = 'true'
+                WHEN json_valid(p.metadata_json)
+                  THEN COALESCE(json_extract(p.metadata_json, '$.capabilities.vision.state') = 'supported', 0)
                 ELSE 0 END)
 FROM logical_models AS lm
 JOIN route_targets AS rt ON rt.logical_model_id = lm.id
@@ -81,7 +87,7 @@ LIMIT ?`
 	models := make([]RoutableLogicalModel, 0)
 	for rows.Next() {
 		var model RoutableLogicalModel
-		if err := rows.Scan(&model.ID, &model.Name, &model.CreatedAt, &model.ContextLength); err != nil {
+		if err := rows.Scan(&model.ID, &model.Name, &model.CreatedAt, &model.ContextLength, &model.SupportsVision); err != nil {
 			return nil, fmt.Errorf("scan routable LogicalModel: %w", err)
 		}
 		models = append(models, model)
