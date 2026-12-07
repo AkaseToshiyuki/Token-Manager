@@ -156,6 +156,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	schedulerBroker.ApplyQueueLimits(settings.Revision, settings.MaxQueued, settings.MaxQueueWork)
 	quotaLimiter := quota.NewLimiter(meteringRepository)
 	chatService, err := inference.NewService(catalogRepository, schedulerBroker, inference.Options{
+		MetricsBackendIDs:      cfg.Upstream.MetricsBackendIDs,
 		AdditionalAllowedCIDRs: allowedPrefixes,
 		Meter:                  meteringRepository,
 		Limiter:                quotaLimiter,

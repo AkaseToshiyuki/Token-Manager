@@ -29,6 +29,7 @@ func NewAnthropicHandler(
 		messages = messageHandlers[0]
 	}
 	mux := http.NewServeMux()
+	registerMetrics(mux, authenticator, apikey.ScopeClaude, messages)
 	mux.Handle("POST /v1/messages", requireAnthropicPrincipal(authenticator, http.HandlerFunc(
 		func(response http.ResponseWriter, request *http.Request) {
 			principal, ok := request.Context().Value(anthropicPrincipalKey{}).(apikey.Principal)

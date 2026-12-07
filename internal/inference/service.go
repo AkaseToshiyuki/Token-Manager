@@ -34,6 +34,7 @@ type Catalog interface {
 }
 
 type Options struct {
+	MetricsBackendIDs      []string
 	AdditionalAllowedCIDRs []netip.Prefix
 	Resolver               upstreamhttp.Resolver
 	DialContext            upstreamhttp.DialContextFunc
@@ -44,17 +45,18 @@ type Options struct {
 }
 
 type Service struct {
-	catalog         Catalog
-	broker          *scheduler.Broker
-	additional      []netip.Prefix
-	resolver        upstreamhttp.Resolver
-	dial            upstreamhttp.DialContextFunc
-	now             func() time.Time
-	meter           Meter
-	quota           *quota.Limiter
-	onMeteringError func(error)
-	onHealthError   func(error)
-	requestTimeout  time.Duration
+	metricsBackendIDs []string
+	catalog           Catalog
+	broker            *scheduler.Broker
+	additional        []netip.Prefix
+	resolver          upstreamhttp.Resolver
+	dial              upstreamhttp.DialContextFunc
+	now               func() time.Time
+	meter             Meter
+	quota             *quota.Limiter
+	onMeteringError   func(error)
+	onHealthError     func(error)
+	requestTimeout    time.Duration
 }
 
 type upstreamBodyBuilder func(catalog.DispatchTarget) ([]byte, error)
@@ -82,7 +84,8 @@ func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options)
 		limiter = quota.NewLimiter(nil)
 	}
 	return &Service{
-		catalog: modelCatalog, broker: broker, additional: additional,
+		metricsBackendIDs: append([]string(nil), options.MetricsBackendIDs...),
+		catalog:           modelCatalog, broker: broker, additional: additional,
 		resolver: options.Resolver, dial: options.DialContext, now: time.Now,
 		meter: options.Meter, quota: limiter, onMeteringError: options.OnMeteringError, onHealthError: options.OnHealthError,
 		requestTimeout: maximumInferenceDuration,

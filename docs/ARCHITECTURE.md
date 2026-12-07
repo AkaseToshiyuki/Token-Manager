@@ -68,7 +68,8 @@ V1 采用模块化单体，而不是微服务：
 | admin | 127.0.0.1:9090 | /、/api/admin/v1、/healthz、/readyz |
 | openai | 127.0.0.1:9091 | /v1/models、/v1/chat/completions |
 | anthropic | 127.0.0.1:9092 | /v1/messages |
-| metrics（规划） | 与 admin 共用且限制来源 | /metrics |
+| 后端原生 metrics | 推理端口，API Key 及显式准入的后端 | /metrics |
+| 网关自身 metrics（规划） | 与 admin 共用且限制来源 | /metrics |
 
 三个端口都可以由安装脚本指定，管理员监听只允许回环地址。推理监听默认同样只对网关本机开放；用户可显式设置推理监听地址，已有显式配置不会被迁移。远程调用优先通过同机 TLS 反向代理；原生推理 HTTP 直连需要另行保护传输。管理页只展示原生监听信息，不把远程 TLS 代理地址当作已知事实。
 

@@ -44,6 +44,7 @@ func NewOpenAIHandler(
 		chats = chatHandlers[0]
 	}
 	mux := http.NewServeMux()
+	registerMetrics(mux, authenticator, apikey.ScopeOpenAI, chats)
 	mux.Handle("GET /v1/models", requireOpenAIPrincipal(authenticator, http.HandlerFunc(
 		func(response http.ResponseWriter, request *http.Request) {
 			principal, ok := request.Context().Value(inferencePrincipalKey{}).(apikey.Principal)
@@ -149,6 +150,10 @@ type openAIModel struct {
 }
 
 func requireOpenAIPrincipal(authenticator OpenAIAuthenticator, next http.Handler) http.Handler {
+	return requireBearerScope(authenticator, apikey.ScopeOpenAI, next)
+}
+
+func requireBearerScope(authenticator InferenceAuthenticator, scope apikey.Scope, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		raw, ok := openAIBearerCredential(request.Header)
 		if !ok || authenticator == nil {
@@ -165,8 +170,8 @@ func requireOpenAIPrincipal(authenticator OpenAIAuthenticator, next http.Handler
 			writeOpenAIError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 			return
 		}
-		if !principalHasScope(principal, apikey.ScopeOpenAI) {
-			writeOpenAIError(response, http.StatusForbidden, "scope_denied", "API key is not authorized for the OpenAI API.")
+		if !principalHasScope(principal, scope) {
+			writeOpenAIError(response, http.StatusForbidden, "scope_denied", "API key is not authorized for this listener.")
 			return
 		}
 		ctx := context.WithValue(request.Context(), inferencePrincipalKey{}, principal)

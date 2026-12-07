@@ -74,3 +74,7 @@ zcode
 Chat Completions 的逐请求命中数使用 `usage.prompt_tokens_details.cached_tokens`。对报告 `usage.prompt_cache_hit_tokens` 或顶层 `usage.cached_tokens` 的后端，网关同时补充标准字段。Responses 将命中数放在 `usage.input_tokens_details.cached_tokens`；Messages 以 `cache_read_input_tokens` 报告命中，并从普通 `input_tokens` 中扣除已单列的缓存读写量。流式客户端应读取结束事件的 usage。计量和账单仍使用上游总输入量。
 
 缺少逐请求明细时，网关省略对应字段。数值 0 表示上游明确报告零命中；TTFT 和实例级累计指标均不能用来填补单次请求。vLLM 提供 `--enable-prompt-tokens-details` 启动选项；开关生效后可用两次相同前缀的请求核对 SSE usage。DSH 的 pi-ai 适配器和 ZCode 的 OpenAI-compatible 适配器均读取 Chat 的标准字段，客户端统计页可能将缺失计为零。
+
+### 推理入口的 Prometheus 指标
+
+管理员在 YAML 的 `upstream.metrics_backend_ids` 中列出允许共享实例级指标的 vLLM 后端 ID。两个推理端口的 `GET /metrics` 使用对应协议权限和模型授权；9091 接受 Bearer，9092 接受 Bearer 或单个 x-api-key。Key 只能抓取其已启用逻辑路由所关联、已验证并获准共享的后端。指标包含整个实例的计数及配置标签。可见后端唯一时直接抓取；多个时使用 `?backend=<后端 ID>` 选择实例。每次成功抓取保留原始 Prometheus 文本与 Content-Type，上限 2 MiB。

@@ -198,7 +198,11 @@ func (client *Client) Get(ctx context.Context, input Request) (Response, error) 
 	if err != nil {
 		return Response{}, newError(CodeInvalidRequest)
 	}
-	request.Header.Set("Accept", "application/json")
+	if input.Path == "/metrics" {
+		request.Header.Set("Accept", "text/plain, application/openmetrics-text;q=0.9")
+	} else {
+		request.Header.Set("Accept", "application/json")
+	}
 	request.Header.Set("User-Agent", probeUserAgent)
 	if len(input.BearerToken) != 0 {
 		request.Header.Set("Authorization", "Bearer "+string(input.BearerToken))
