@@ -2,8 +2,8 @@
 
 ## 0.2.3
 
-- 增加 ZCode 4.0.0 的本地 GLM 接入配置生成器，按已授权逻辑模型填入实际窗口、输出上限、图片能力和思考档位。
-- OpenAI 模型目录可返回 `supports_vision`。新增官方 ZCode CLI 流式文件工具续轮回归。
+- 增加 ZCode 4.0.0 的本地 GLM 接入配置生成器，按已授权逻辑模型填入实际窗口、输出上限、图片与视频能力和思考档位。
+- OpenAI 模型目录可返回 `supports_vision` 和 `supports_video`。新增官方 ZCode CLI 流式文件工具续轮回归。
 
 ## 0.2.2
 

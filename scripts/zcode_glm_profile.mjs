@@ -25,7 +25,13 @@ export async function writeGLMProfile(path, base, modelId, key) {
         providerModelRules: [{
           providerId, modelId,
           config: {
-            properties: { contextWindow, inputFormat: { supportsImage: model.supports_vision === true } },
+            properties: {
+              contextWindow,
+              inputFormat: {
+                supportsImage: model.supports_vision === true,
+                supportsVideo: model.supports_video === true,
+              },
+            },
             optionSpecs: {
               reasoningLevel: { values: ['disabled', 'low', 'medium', 'high', 'max'] },
               maxOutputTokens: { max: Math.min(32768, Math.floor(contextWindow / 2)) },

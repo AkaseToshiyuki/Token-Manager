@@ -60,7 +60,7 @@ func NewOpenAIHandler(
 			for index, model := range routable {
 				data[index] = openAIModel{
 					ID: model.Name, Object: "model", Created: model.CreatedAt / 1000, OwnedBy: "tokenmanager",
-					ContextLength: model.ContextLength, SupportsVision: model.SupportsVision,
+					ContextLength: model.ContextLength, SupportsVision: model.SupportsVision, SupportsVideo: model.SupportsVideo,
 				}
 			}
 			writeJSON(response, http.StatusOK, openAIModelList{Object: "list", Data: data})
@@ -139,6 +139,7 @@ type openAIModelList struct {
 }
 
 type openAIModel struct {
+	SupportsVideo  bool   `json:"supports_video,omitempty"`
 	SupportsVision bool   `json:"supports_vision,omitempty"`
 	ID             string `json:"id"`
 	Object         string `json:"object"`

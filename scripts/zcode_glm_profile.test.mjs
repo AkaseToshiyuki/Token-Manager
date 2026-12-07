@@ -19,7 +19,7 @@ test('ZCode personal provider uses the granted window, image capability and GLM 
   t.after(() => rm(dir, { recursive: true, force: true }));
   const url = 'http://127.0.0.1:' + server.address().port + '/v1/';
   for (const [i, window, image, limit] of [[0, 358400, true, 32768], [1, 8192, false, 4096]]) {
-    if (i) row = { id: 'glm', context_length: window };
+    if (i) row = { id: 'glm', context_length: window, supports_video: true };
     const path = join(dir, String(i));
     await writeGLMProfile(path, url, 'glm', 'fixture');
     const original = await readFile(path, 'utf8');
@@ -27,6 +27,7 @@ test('ZCode personal provider uses the granted window, image capability and GLM 
     const rule = config.modelConfigRules.providerModelRules[0];
     assert.equal(rule.config.properties.contextWindow, window);
     assert.equal(rule.config.properties.inputFormat.supportsImage, image);
+    assert.equal(rule.config.properties.inputFormat.supportsVideo, i === 1);
     assert.equal(rule.config.optionSpecs.maxOutputTokens.max, limit);
     assert.ok(rule.config.optionSpecs.reasoningLevel.values.includes(config.defaultModelSelection.options.reasoningLevel));
     const provider = config.providerConfigRules.providerRules[0];

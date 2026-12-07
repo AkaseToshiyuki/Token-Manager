@@ -322,6 +322,7 @@ type RoutableLogicalModel struct {
 	ID             string
 	Name           string
 	CreatedAt      int64
+	SupportsVideo  bool
 	SupportsVision bool  // all currently eligible targets accept image input
 	ContextLength  int64 // minimum runtime window across usable targets; zero means unknown
 }

@@ -49,7 +49,7 @@ ZCode 4.0.0 的 Chat 请求会同时提供 `thinking.type`、`enable_thinking`�
 
 ### ZCode 与本地 GLM 路由
 
-0.2.3 在已授权的 OpenAI 模型目录中提供可选字段 `supports_vision`。当该逻辑模型所有当前可路由目标都支持图片时返回 true。目标的显式覆盖优先于物理模型的探测结果。客户端使用 `context_length` 获取这些目标中最小的已验证窗口。
+0.2.3 在已授权的 OpenAI 模型目录中提供可选字段 `supports_vision` 与 `supports_video`。当该逻辑模型所有当前可路由目标都支持相应媒体时，该字段返回 true。目标的显式覆盖优先于物理模型的探测结果。客户端使用 `context_length` 获取这些目标中最小的已验证窗口。
 
 ZCode 4.0.0 的自定义逻辑模型名默认使用通用配置（100 万上下文、128000 输出、纯文本）。GLM-5.3-Flash 可通过以下命令生成独立的个人提供商配置。使用有模型授权的 OpenAI Key 和 HTTPS 推理地址，也可以通过 SSH 转发至回环 HTTP。已有同名文件时命令会报错。
 
@@ -65,6 +65,6 @@ export ZCODE_PERSONAL_PROVIDER_CONFIG_FILE="$HOME/.config/tokenmanager/zcode-glm
 zcode
 ~~~
 
-如使用示例回环地址，先用 `ssh -N -L 127.0.0.1:19091:127.0.0.1:9091 xulab@192.168.50.54` 建立隧道。生成文件包含推理 Key，保存在工作区与版本库之外。配置使用 OpenAI Chat Completions，提供关闭、低、中、高和最大档，默认高档；输出上限取 32768 与窗口一半中的较小值。模型窗口或能力变更后，生成新文件并切换配置路径。ZCode CLI 的读图工具通过用户消息中的图片块回传附件。
+如使用示例回环地址，先用 `ssh -N -L 127.0.0.1:19091:127.0.0.1:9091 xulab@192.168.50.54` 建立隧道。生成文件包含推理 Key，保存在工作区与版本库之外。配置使用 OpenAI Chat Completions，提供关闭、低、中、高和最大档，默认高档；输出上限取 32768 与窗口一半中的较小值。模型窗口或能力变更后，生成新文件并切换配置路径。ZCode CLI 的 Read 工具读取图片和 MP4 后通过用户消息中的 image_url、video_url 分别回传附件。
 
 本地自动回归可设置 `TOKENMANAGER_ZCODE_BUNDLE` 为官方构建的 `zcode.cjs` 绝对路径，再运行 `go test ./internal/inference -run '^TestInstalledZCodeToolRoundTrip$' -count=1 -v`。测试为客户端创建独立配置，检查文件读取工具的流式分片、调用 ID 和续轮答案。
