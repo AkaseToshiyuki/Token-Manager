@@ -163,17 +163,9 @@ export default function RouteRulesEditor({
           </label>
           <label className="form-field">
             目标标签
-            <input
-              defaultValue={r.target_tags?.join(', ')}
-              placeholder="gpu, long-context"
-              onChange={(e) =>
-                update(i, {
-                  target_tags: e.target.value
-                    .split(/[,，]/)
-                    .map((v) => v.trim())
-                    .filter(Boolean),
-                })
-              }
+            <TagInput
+              values={r.target_tags ?? []}
+              change={(tags) => update(i, { target_tags: tags })}
             />
           </label>
           <Caps
@@ -330,7 +322,13 @@ function Caps({
   target?: boolean;
 }) {
   const choices = target
-    ? { streaming: '流式', tool_calling: '工具', vision: '视觉', chat_completions: '对话' }
+    ? {
+        streaming: '流式',
+        tool_calling: '工具',
+        vision: '图片',
+        video: '视频',
+        chat_completions: '对话',
+      }
     : { streaming: '流式', tool_calling: '工具' };
   return (
     <fieldset className="rule-targets">
@@ -348,5 +346,27 @@ function Caps({
         </label>
       ))}
     </fieldset>
+  );
+}
+
+function TagInput({ values, change }: { values: string[]; change: (v: string[]) => void }) {
+  const [text, setText] = useState(values.join(', '));
+  const split = (raw: string) =>
+    raw
+      .split(/[,，]/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+  useEffect(() => {
+    if (split(text).join(',') !== values.join(',')) setText(values.join(', '));
+  }, [text, values]);
+  return (
+    <input
+      value={text}
+      placeholder="gpu, long-context"
+      onChange={(e) => {
+        setText(e.target.value);
+        change(split(e.target.value));
+      }}
+    />
   );
 }

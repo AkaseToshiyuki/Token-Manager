@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { usePagePolling, withSignal } from './pagePolling';
+import { useRef, useState } from 'react';
 import { statisticsRetention, adminErrorMessage } from './adminApi';
 
 export default function RetentionEditor() {
@@ -6,30 +7,36 @@ export default function RetentionEditor() {
     [days, setDays] = useState(''),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState('');
-  async function load() {
-    setBusy(true);
-    try {
-      const s = await statisticsRetention();
-      setSettings(s);
-      setDays(s.days ? String(s.days) : '');
-      setMessage('');
-    } catch (e) {
-      setMessage(adminErrorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const [open, setOpen] = useState(false);
+  const dirty = useRef(false);
+  usePagePolling(
+    async (signal) => {
+      try {
+        const v = await statisticsRetention(undefined, withSignal(signal));
+        if (!signal.aborted && !dirty.current) {
+          setSettings(v);
+          setDays(v.days ? String(v.days) : '');
+        }
+      } catch (e) {
+        if (!signal.aborted) setMessage(adminErrorMessage(e));
+      }
+    },
+    0,
+    open,
+    busy,
+  );
   return (
     <details
-      className="panel management-section"
-      onToggle={(e) => {
-        if (e.currentTarget.open && !settings && !busy) void load();
-      }}
+      className="panel management-section policy-panel"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
     >
       <summary>性能明细保留期</summary>
       {settings && (
         <form
-          className="invoice-form"
+          className="policy-form"
+          onChangeCapture={() => {
+            dirty.current = true;
+          }}
           onSubmit={async (e) => {
             e.preventDefault();
             setBusy(true);
@@ -39,6 +46,7 @@ export default function RetentionEditor() {
                 revision: settings.revision,
               });
               setSettings(saved);
+              dirty.current = false;
               setMessage('保留期已保存');
             } catch (err) {
               setMessage(adminErrorMessage(err));
@@ -47,7 +55,7 @@ export default function RetentionEditor() {
             }
           }}
         >
-          <label>
+          <label className="form-field">
             逐请求耗时（天）
             <input
               type="number"

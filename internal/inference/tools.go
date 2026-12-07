@@ -92,7 +92,7 @@ func validText(raw json.RawMessage) bool {
 	}
 	return true
 }
-func validChatHistory(messages []chatMessage) bool {
+func validChatHistory(messages []chatMessage, media *chatMedia) bool {
 	pending := map[string]bool{}
 	for _, m := range messages {
 		if m.Name != nil && !validMessageName(*m.Name) || len(m.ToolCalls) > maxToolCalls || !m.validReasoningReplay() {
@@ -126,6 +126,12 @@ func validChatHistory(messages []chatMessage) bool {
 			if len(m.Content) == 0 || bytes.Equal(m.Content, []byte("null")) {
 				continue
 			}
+		}
+		if m.Role == "user" {
+			if !media.validUserContent(m.Content) {
+				return false
+			}
+			continue
 		}
 		if !validText(m.Content) {
 			return false

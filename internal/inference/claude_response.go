@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
@@ -29,16 +28,11 @@ type openAIClaudeChoice struct {
 	FinishReason *string `json:"finish_reason"`
 }
 
-type openAIClaudeUsage struct {
-	PromptTokens     *int64 `json:"prompt_tokens"`
-	CompletionTokens *int64 `json:"completion_tokens"`
-}
-
 type openAIClaudeDocument struct {
 	Error   json.RawMessage      `json:"error"`
 	ID      string               `json:"id"`
 	Choices []openAIClaudeChoice `json:"choices"`
-	Usage   *openAIClaudeUsage   `json:"usage"`
+	Usage   *upstreamUsage       `json:"usage"`
 }
 
 func forwardClaudeResponse(
@@ -52,7 +46,7 @@ func forwardClaudeResponse(
 		return responseObservation{}, errUpstreamOverloaded
 	}
 	if upstream.StatusCode >= 400 && upstream.StatusCode < 500 {
-		return responseObservation{}, errUpstreamRejected
+		return responseObservation{}, classifyInputRejection(upstream)
 	}
 	if upstream.StatusCode != http.StatusOK {
 		return responseObservation{}, errUpstreamFailed
@@ -97,7 +91,7 @@ func forwardClaudeJSON(
 	if err != nil {
 		return responseObservation{}, err
 	}
-	inputTokens, outputTokens, err := claudeUsage(document.Usage, true)
+	inputTokens, outputTokens, err := document.Usage.totals(true)
 	if err != nil {
 		return responseObservation{}, err
 	}
@@ -105,7 +99,7 @@ func forwardClaudeJSON(
 		"id": claudeMessageID(document.ID), "type": "message", "role": "assistant",
 		"content": content,
 		"model":   logicalModel, "stop_reason": stopReason, "stop_sequence": nil,
-		"usage": map[string]int64{"input_tokens": inputTokens, "output_tokens": outputTokens},
+		"usage": document.Usage.counts(inputTokens).messagesUsage(inputTokens, outputTokens),
 	})
 	if err != nil {
 		return responseObservation{}, errInvalidUpstreamResponse
@@ -134,7 +128,7 @@ type claudeStreamState struct {
 	id            string
 	opened        bool
 	finishReason  *string
-	inputTokens   int64
+	prompt        streamPromptUsage
 	outputTokens  int64
 	textOpened    bool
 	blockIndex    int
@@ -184,14 +178,12 @@ func (state *claudeStreamState) consume(raw []byte) error {
 	if (!state.opened && chunk.ID == "") || (state.opened && chunk.ID != "" && chunk.ID != state.id) {
 		return errInvalidUpstreamResponse
 	}
-	input, output, err := claudeUsage(chunk.Usage, false)
+	input, output, err := chunk.Usage.totals(false)
 	if err != nil {
 		return err
 	}
 	if chunk.Usage != nil {
-		if chunk.Usage.PromptTokens != nil {
-			state.inputTokens = input
-		}
+		state.prompt.observe(chunk.Usage)
 		if chunk.Usage.CompletionTokens != nil {
 			state.outputTokens = output
 		}
@@ -210,7 +202,7 @@ func (state *claudeStreamState) consume(raw []byte) error {
 			"message": map[string]any{
 				"id": claudeMessageID(state.id), "type": "message", "role": "assistant", "content": []any{},
 				"model": state.logicalModel, "stop_reason": nil, "stop_sequence": nil,
-				"usage": map[string]int64{"input_tokens": state.inputTokens, "output_tokens": state.outputTokens},
+				"usage": state.prompt.messagesUsage(state.prompt.input, state.outputTokens),
 			},
 		}); err != nil {
 			return err
@@ -288,7 +280,7 @@ func (state *claudeStreamState) finish() error {
 	}
 	if err := state.write("message_delta", map[string]any{
 		"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
-		"usage": map[string]int64{"input_tokens": state.inputTokens, "output_tokens": state.outputTokens},
+		"usage": state.prompt.messagesUsage(state.prompt.input, state.outputTokens),
 	}); err != nil {
 		return err
 	}
@@ -330,32 +322,6 @@ func (state *claudeStreamState) write(event string, value any) error {
 		state.observation.delivered(state.now())
 	}
 	return nil
-}
-
-func claudeUsage(usage *openAIClaudeUsage, required bool) (int64, int64, error) {
-	if usage == nil {
-		if required {
-			return 0, 0, errInvalidUpstreamResponse
-		}
-		return 0, 0, nil
-	}
-	if usage.PromptTokens != nil && *usage.PromptTokens < 0 || usage.CompletionTokens != nil && *usage.CompletionTokens < 0 {
-		return 0, 0, errInvalidUpstreamResponse
-	}
-	if required && (usage.PromptTokens == nil || usage.CompletionTokens == nil) {
-		return 0, 0, errInvalidUpstreamResponse
-	}
-	var input, output int64
-	if usage.PromptTokens != nil {
-		input = *usage.PromptTokens
-	}
-	if usage.CompletionTokens != nil {
-		output = *usage.CompletionTokens
-	}
-	if input > metering.MaximumMeteredTokens || output > metering.MaximumMeteredTokens {
-		return 0, 0, errInvalidUpstreamResponse
-	}
-	return input, output, nil
 }
 
 func claudeStopReason(reason *string) (string, error) {

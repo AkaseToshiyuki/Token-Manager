@@ -1,38 +1,47 @@
-import { useState } from 'react';
+import { usePagePolling, withSignal } from './pagePolling';
+import { useRef, useState } from 'react';
 import { healthRule, adminErrorMessage, type HealthRule } from './adminApi';
 
 export default function HealthRuleEditor() {
   const [rule, setRule] = useState<HealthRule | null>(null),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState('');
-  async function load() {
-    setBusy(true);
-    try {
-      setRule(await healthRule());
-      setMessage('');
-    } catch (e) {
-      setMessage(adminErrorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const [open, setOpen] = useState(false);
+  const dirty = useRef(false);
+  usePagePolling(
+    async (signal) => {
+      try {
+        const v = await healthRule(undefined, withSignal(signal));
+        if (!signal.aborted && !dirty.current) {
+          setRule(v);
+        }
+      } catch (e) {
+        if (!signal.aborted) setMessage(adminErrorMessage(e));
+      }
+    },
+    0,
+    open,
+    busy,
+  );
   return (
     <details
-      className="panel"
-      onToggle={(e) => {
-        if (e.currentTarget.open && !rule && !busy) void load();
-      }}
+      className="panel management-section policy-panel"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
     >
       <summary>健康告警阈值</summary>
       {message && <p role="status">{message}</p>}
       {rule && (
         <form
-          className="management-form"
+          className="policy-form"
+          onChangeCapture={() => {
+            dirty.current = true;
+          }}
           onSubmit={async (e) => {
             e.preventDefault();
             setBusy(true);
             try {
               setRule(await healthRule(rule));
+              dirty.current = false;
               setMessage('已保存');
             } catch (err) {
               setMessage(adminErrorMessage(err));
@@ -41,7 +50,7 @@ export default function HealthRuleEditor() {
             }
           }}
         >
-          <label>
+          <label className="management-check policy-toggle">
             <input
               type="checkbox"
               checked={rule.enabled}

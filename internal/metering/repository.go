@@ -28,6 +28,9 @@ var allowedErrorCodes = map[string]struct{}{
 	"logical_model_not_found": {}, "model_unavailable": {}, "process_interrupted": {},
 	"queue_full": {}, "queue_timeout": {}, "request_timeout": {}, "response_write_failed": {},
 	"upstream_canceled": {}, "upstream_error": {}, "upstream_overloaded": {},
+	"request_too_large": {}, "unsupported_media_type": {}, "context_length_exceeded": {},
+	"image_limit_exceeded": {}, "video_limit_exceeded": {}, "invalid_output_token_limit": {},
+	"invalid_request_parameter": {}, "invalid_media_input": {}, "invalid_sampling_parameter": {},
 	"upstream_rejected_request": {}, "upstream_timeout": {},
 }
 

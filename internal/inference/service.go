@@ -34,6 +34,7 @@ type Catalog interface {
 }
 
 type Options struct {
+	MetricsBackendIDs      []string
 	AdditionalAllowedCIDRs []netip.Prefix
 	Resolver               upstreamhttp.Resolver
 	DialContext            upstreamhttp.DialContextFunc
@@ -44,20 +45,21 @@ type Options struct {
 }
 
 type Service struct {
-	catalog         Catalog
-	broker          *scheduler.Broker
-	additional      []netip.Prefix
-	resolver        upstreamhttp.Resolver
-	dial            upstreamhttp.DialContextFunc
-	now             func() time.Time
-	meter           Meter
-	quota           *quota.Limiter
-	onMeteringError func(error)
-	onHealthError   func(error)
-	requestTimeout  time.Duration
+	metricsBackendIDs []string
+	catalog           Catalog
+	broker            *scheduler.Broker
+	additional        []netip.Prefix
+	resolver          upstreamhttp.Resolver
+	dial              upstreamhttp.DialContextFunc
+	now               func() time.Time
+	meter             Meter
+	quota             *quota.Limiter
+	onMeteringError   func(error)
+	onHealthError     func(error)
+	requestTimeout    time.Duration
 }
 
-type upstreamBodyBuilder func(string) ([]byte, error)
+type upstreamBodyBuilder func(catalog.DispatchTarget) ([]byte, error)
 type upstreamResponseForwarder func(
 	http.ResponseWriter,
 	upstreamhttp.StreamingResponse,
@@ -82,7 +84,8 @@ func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options)
 		limiter = quota.NewLimiter(nil)
 	}
 	return &Service{
-		catalog: modelCatalog, broker: broker, additional: additional,
+		metricsBackendIDs: append([]string(nil), options.MetricsBackendIDs...),
+		catalog:           modelCatalog, broker: broker, additional: additional,
 		resolver: options.Resolver, dial: options.DialContext, now: time.Now,
 		meter: options.Meter, quota: limiter, onMeteringError: options.OnMeteringError, onHealthError: options.OnHealthError,
 		requestTimeout: maximumInferenceDuration,
@@ -111,8 +114,10 @@ func (service *Service) ServeChat(
 	defer clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedChatTokens(parsed, len(raw)), acceptedAt,
-		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, len(parsed.Tools) > 0,
-		func(upstreamModel string) ([]byte, error) { return rewriteChatUpstreamRequest(parsed, upstreamModel) },
+		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(), parsed.media, sessionAffinity(request, principal.APIKeyID, parsed),
+		func(target catalog.DispatchTarget) ([]byte, error) {
+			return rewriteThinkingChat(parsed, target, request.UserAgent())
+		},
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
 			exposeUsage := parsed.StreamOptions != nil && parsed.StreamOptions.IncludeUsage
 			return forwardChatResponse(response, upstream, parsed.Stream, exposeUsage, logicalModel, now)
@@ -133,7 +138,7 @@ func (service *Service) proxyInference(
 	acceptedAt time.Time,
 	protocol metering.Protocol,
 	endpoint metering.Endpoint,
-	stream bool, tools bool,
+	stream, tools bool, media chatMedia, affinity string,
 	buildBody upstreamBodyBuilder,
 	forward upstreamResponseForwarder,
 	writeError protocolErrorWriter,
@@ -158,6 +163,12 @@ func (service *Service) proxyInference(
 	if stream {
 		caps = append(caps, "streaming")
 	}
+	if media.videos > 0 {
+		caps = append(caps, "video")
+	}
+	if media.imageCount > 0 {
+		caps = append(caps, "vision")
+	}
 	if tools {
 		caps = append(caps, "tool_calling")
 	}
@@ -166,7 +177,7 @@ func (service *Service) proxyInference(
 		if err != nil {
 			return model, err
 		}
-		model, _, err = model.ResolveRules(catalog.RouteRequest{KeyGroup: principal.GroupID, Capabilities: caps, KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimatedTokens})
+		model, _, err = model.ResolveRules(catalog.RouteRequest{ImageCount: media.imageCount, VideoCount: media.videos, KeyGroup: principal.GroupID, Capabilities: caps, KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimatedTokens})
 		return model, err
 	}
 	dispatch, err := resolve()
@@ -211,13 +222,13 @@ func (service *Service) proxyInference(
 		var target catalog.DispatchTarget
 		for {
 			if failedBackend != "" {
-				lease, err = service.broker.TryAlternate(candidates, estimatedWork, failedBackend)
+				lease, err = service.broker.TryAlternateForSession(candidates, estimatedWork, failedBackend, affinity)
 				if err != nil {
 					service.writeProxyError(response, request, operationErr, writeError)
 					return
 				}
 			} else {
-				lease, err = service.broker.AcquireForKey(ctx, candidates, estimatedWork, principal.Priority, principal.APIKeyID)
+				lease, err = service.broker.AcquireForSession(ctx, candidates, estimatedWork, principal.Priority, principal.APIKeyID, affinity)
 			}
 			if err != nil {
 				if errors.Is(err, scheduler.ErrQueueFull) {
@@ -255,7 +266,7 @@ func (service *Service) proxyInference(
 			candidates = schedulerCandidates(dispatch)
 		}
 		defer lease.Release()
-		upstreamBody, err := buildBody(target.UpstreamModelID)
+		upstreamBody, err := buildBody(target)
 		if err != nil {
 			lease.Release()
 			writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
@@ -445,6 +456,14 @@ func (service *Service) writeDispatchError(
 	writeError protocolErrorWriter,
 ) {
 	switch {
+	case errors.Is(err, catalog.ErrImageLimit):
+		writeError(response, request, 400, "image_limit_exceeded", "Image count exceeds the per-request limit for eligible targets.")
+	case errors.Is(err, catalog.ErrVideoLimit):
+		writeError(response, request, 400, "video_limit_exceeded", "Video count exceeds the per-request limit for eligible targets.")
+	case errors.Is(err, catalog.ErrVideoUnavailable):
+		writeError(response, request, 400, "video_unavailable", "No eligible model target accepts this video input.")
+	case errors.Is(err, catalog.ErrVisionUnavailable):
+		writeError(response, request, http.StatusBadRequest, "vision_unavailable", "No available target for this model accepts image input.")
 	case errors.Is(err, catalog.ErrLogicalModelNotFound):
 		writeError(response, request, http.StatusNotFound, "logical_model_not_found", "The requested model does not exist or is not accessible.")
 	case errors.Is(err, catalog.ErrLogicalModelUnavailable), errors.Is(err, catalog.ErrBackendNotEnabled),
@@ -465,6 +484,11 @@ func (service *Service) writeProxyError(
 	if errors.Is(err, errUpstreamOverloaded) {
 		response.Header().Set("Retry-After", "1")
 		writeError(response, request, http.StatusTooManyRequests, "upstream_overloaded", "The selected model target is overloaded.")
+		return
+	}
+	var inputErr *upstreamInputError
+	if errors.As(err, &inputErr) {
+		writeError(response, request, inputErr.status, inputErr.code, inputErr.message)
 		return
 	}
 	if errors.Is(err, errUpstreamRejected) {

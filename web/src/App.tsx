@@ -1,3 +1,5 @@
+import { RefreshSeconds, refreshChoices, useRefreshPreference } from './pagePolling';
+import { version as appVersion } from '../package.json';
 import SettingsPage from './SettingsPage';
 import AuditPage from './AuditPage';
 import {
@@ -218,6 +220,7 @@ function Sidebar({
             </span>
             <span>
               <strong>TokenManager</strong>
+              <small className="brand-version">v{appVersion}</small>
             </span>
           </a>
           <button className="icon-button sidebar__close" onClick={onClose} aria-label="关闭导航">
@@ -265,6 +268,8 @@ function Header({
   session,
   onLogout,
   logoutPending,
+  seconds,
+  onSeconds,
 }: {
   page: PageId;
   health: HealthState;
@@ -274,6 +279,8 @@ function Header({
   session: AuthSession;
   onLogout: () => void;
   logoutPending: boolean;
+  seconds: number;
+  onSeconds: (n: number) => void;
 }) {
   const title =
     page === 'overview'
@@ -291,11 +298,27 @@ function Header({
           <Menu size={21} />
         </button>
         <div>
-          <span>TokenManager</span>
+          <span className="mobile-brand">
+            TokenManager <small>v{appVersion}</small>
+          </span>
           <h1>{title}</h1>
         </div>
       </div>
       <div className="topbar__actions">
+        <label className="refresh-choice">
+          <RefreshCw size={14} aria-hidden="true" />
+          <select
+            aria-label="自动刷新间隔"
+            value={seconds}
+            onChange={(e) => onSeconds(Number(e.target.value))}
+          >
+            {refreshChoices.map((n) => (
+              <option key={n} value={n}>
+                {n} 秒
+              </option>
+            ))}
+          </select>
+        </label>
         <button
           className="health-pill"
           type="button"
@@ -316,7 +339,7 @@ function Header({
           <RefreshCw className={health === 'checking' ? 'spin' : ''} size={15} aria-hidden="true" />
         </button>
         <div className="account-chip" aria-label="当前管理员">
-          <span>{session.user.display_name || session.user.username}</span>
+          <span>{session.user.username}</span>
           <small>{session.user.role === 'owner' ? 'Owner' : session.user.role}</small>
         </div>
         <button
@@ -341,6 +364,7 @@ function AuthBrand() {
       </span>
       <span>
         <strong>TokenManager</strong>
+        <small className="brand-version">v{appVersion}</small>
       </span>
     </div>
   );
@@ -401,8 +425,8 @@ function SetupPage({
       setError('请填写所有必填项。');
       return;
     }
-    if (password.length < 12) {
-      setError('Owner 密码至少需要 12 个字符。');
+    if (Array.from(password).length < 8) {
+      setError('Owner 密码至少需要 8 个字符。');
       return;
     }
     if (password !== passwordConfirmation) {
@@ -498,10 +522,10 @@ function SetupPage({
                 onChange={(event) => setPassword(event.target.value)}
                 disabled={pending}
                 required
-                minLength={12}
+                minLength={8}
                 aria-describedby="setup-password-help"
               />
-              <small id="setup-password-help">至少 12 个字符。</small>
+              <small id="setup-password-help">至少 8 个字符。</small>
             </div>
             <div className="form-field">
               <label htmlFor="setup-password-confirmation">确认密码</label>
@@ -669,6 +693,7 @@ function PageContent({ page }: { page: 'overview' | DashboardPage }) {
 
 export default function App() {
   const page = useHashPage();
+  const preference = useRefreshPreference();
   const [auth, setAuth] = useState<AuthState>({ status: 'loading' });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [logoutPending, setLogoutPending] = useState(false);
@@ -699,8 +724,22 @@ export default function App() {
 
   useEffect(() => {
     if (auth.status !== 'authenticated') return;
+    let active = true;
+    let checking = false;
     const checkSession = () => {
-      void getAdminSession().catch(() => {});
+      if (checking || document.hidden) return;
+      checking = true;
+      void getAdminSession()
+        .then((session) => {
+          if (active)
+            setAuth((current) =>
+              current.status === 'authenticated' ? { ...current, session } : current,
+            );
+        })
+        .catch(() => {})
+        .finally(() => {
+          checking = false;
+        });
     };
     const checkCookies = () => {
       if (!readCookie('tm_admin_csrf')) checkSession();
@@ -712,6 +751,7 @@ export default function App() {
     window.addEventListener('focus', checkSession);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      active = false;
       window.clearInterval(interval);
       window.removeEventListener('focus', checkSession);
       document.removeEventListener('visibilitychange', onVisible);
@@ -854,6 +894,8 @@ export default function App() {
       />
       <div className="app-main">
         <Header
+          seconds={preference.seconds}
+          onSeconds={preference.change}
           page={activePage}
           health={health}
           checkedAt={checkedAt}
@@ -878,7 +920,9 @@ export default function App() {
               <Check size={17} aria-hidden="true" /> {auth.notice}
             </div>
           )}
-          <PageContent page={activePage} />
+          <RefreshSeconds.Provider value={preference.seconds}>
+            <PageContent key={auth.session.user.id} page={activePage} />
+          </RefreshSeconds.Provider>
         </main>
       </div>
     </div>

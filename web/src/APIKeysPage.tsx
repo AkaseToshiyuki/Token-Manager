@@ -1,3 +1,5 @@
+import { usePagePolling, withSignal } from './pagePolling';
+import { getKeyActivity, type KeyActivity } from './adminApi';
 import {
   AlertTriangle,
   Check,
@@ -562,6 +564,23 @@ function RotationDialog({
 }
 
 export default function APIKeysPage() {
+  const [view, setView] = useState<'cards' | 'list'>(() => {
+    try {
+      return localStorage.getItem('tokenmanager.keyView') === 'list' ? 'list' : 'cards';
+    } catch {
+      return 'cards';
+    }
+  });
+  const [activity, setActivity] = useState(new Map<string, KeyActivity>());
+  const [activityError, setActivityError] = useState('');
+  const changeView = (next: 'cards' | 'list') => {
+    setView(next);
+    try {
+      localStorage.setItem('tokenmanager.keyView', next);
+    } catch {
+      /* In-memory view. */
+    }
+  };
   const [items, setItems] = useState<APIKeyResource[]>([]);
   const [logicalModels, setLogicalModels] = useState<LogicalModelResource[]>([]);
   const [keysReady, setKeysReady] = useState(false);
@@ -597,21 +616,34 @@ export default function APIKeysPage() {
     };
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal, background = false) => {
+    const fetcher = signal ? withSignal(signal) : undefined;
     const attempt = ++loadAttempt.current;
+    if (!background) {
+      setLoading(true);
+      setError('');
+    }
     const listenerRequest = ++listenerAttempt.current;
-    void getInferenceListeners().then(
-      (result) => {
-        if (active.current && listenerRequest === listenerAttempt.current) setListeners(result);
+    const endpoints = getInferenceListeners(fetcher).then(
+      (value) => {
+        if (active.current && !signal?.aborted && listenerRequest === listenerAttempt.current)
+          setListeners(value);
       },
       () => {
-        if (active.current && listenerRequest === listenerAttempt.current) setListeners(null);
+        if (active.current && !signal?.aborted && listenerRequest === listenerAttempt.current)
+          setListeners(null);
       },
     );
-    setLoading(true);
-    setError('');
-    const [keys, models] = await Promise.allSettled([listAPIKeys(), listLogicalModels()]);
-    if (!active.current || attempt !== loadAttempt.current) return;
+    const [keys, models, stats] = await Promise.allSettled([
+      listAPIKeys(fetcher),
+      listLogicalModels(fetcher),
+      getKeyActivity(fetcher),
+    ]);
+    if (!active.current || signal?.aborted || attempt !== loadAttempt.current) return;
+    if (stats.status === 'fulfilled') {
+      setActivity(stats.value);
+      setActivityError('');
+    } else setActivityError('活跃度读取失败');
     setKeysReady(keys.status === 'fulfilled');
     setModelsReady(models.status === 'fulfilled');
     setItems(keys.status === 'fulfilled' ? keys.value : []);
@@ -625,9 +657,10 @@ export default function APIKeysPage() {
         .join('；'),
     );
     setLoading(false);
+    await endpoints;
   }, []);
 
-  useEffect(() => void load(), [load]);
+  const refreshPage = usePagePolling(load, 0, true, Boolean(busyID) || rotationPending);
   useEffect(() => () => setSecret(null), []);
 
   const scopes = useMemo(() => new Set(items.flatMap((item) => item.scopes)).size, [items]);
@@ -745,6 +778,75 @@ export default function APIKeysPage() {
     }
   };
 
+  const actions = (resource: APIKeyResource) => (
+    <div className="key-card__actions">
+      <button
+        className="button button--secondary"
+        type="button"
+        onClick={() => void reveal(resource)}
+        disabled={busyID !== '' || rotationPending}
+      >
+        <Eye size={15} />
+        查看 Key
+      </button>
+      <button
+        className="icon-button"
+        type="button"
+        onClick={() => {
+          setEditing(resource);
+          setEditorOpen(true);
+        }}
+        disabled={!modelsReady || busyID !== '' || rotationPending}
+        aria-label={`编辑 ${resource.name}`}
+      >
+        <Pencil size={16} />
+      </button>
+      <button
+        className="icon-button"
+        type="button"
+        onClick={() => setRotationTarget(resource)}
+        disabled={busyID !== '' || rotationPending}
+        aria-label={`轮换 ${resource.name}`}
+      >
+        <RotateCw size={16} />
+      </button>
+      <button
+        type="button"
+        className="button button--secondary"
+        disabled={busyID !== '' || rotationPending}
+        aria-label={`${resource.paused ? '恢复' : '暂停'} ${resource.name}`}
+        onClick={() => void togglePause(resource)}
+      >
+        {resource.paused ? '恢复' : '暂停'}
+      </button>
+      <button
+        className="icon-button key-card__revoke"
+        type="button"
+        onClick={() => void revoke(resource)}
+        disabled={busyID !== '' || rotationPending}
+        aria-label={`撤销 ${resource.name}`}
+      >
+        <Trash2 size={16} />
+      </button>
+    </div>
+  );
+  const activityText = (id: string) => {
+    const v = activity.get(id);
+    return {
+      time: v
+        ? v.last_active_at === null
+          ? '尚无请求'
+          : new Date(v.last_active_at).toLocaleString('zh-CN', { hour12: false })
+        : '—',
+      requests: v?.requests.toLocaleString() ?? '—',
+      tokens: v?.tokens.toLocaleString() ?? '—',
+    };
+  };
+  const bill = (id: string) => (
+    <a className="text-button" href={'#/billing?key=' + encodeURIComponent(id)}>
+      计费明细
+    </a>
+  );
   return (
     <div className="page key-page">
       <header className="key-heading">
@@ -843,16 +945,23 @@ export default function APIKeysPage() {
           <div>
             <h2 id="key-list-title">活动 API Keys</h2>
           </div>
-          <button
-            className="text-button"
-            type="button"
-            onClick={() => void load()}
-            disabled={loading}
-          >
+          <div className="view-toggle" role="group" aria-label="Key 视图">
+            {(['cards', 'list'] as const).map((v) => (
+              <button key={v} type="button" aria-pressed={view === v} onClick={() => changeView(v)}>
+                {v === 'cards' ? '卡片' : '列表'}
+              </button>
+            ))}
+          </div>
+          <button className="text-button" type="button" onClick={refreshPage} disabled={loading}>
             <RefreshCw size={14} />
             刷新
           </button>
         </div>
+        {activityError && (
+          <p className="form-alert" role="status">
+            {activityError}
+          </p>
+        )}
         {loading ? (
           <div className="backend-loading" role="status">
             <RefreshCw size={20} className="spin" />
@@ -866,6 +975,46 @@ export default function APIKeysPage() {
               <KeyRound size={23} />
             </span>
             <h3>尚未创建 API Key</h3>
+          </div>
+        ) : view === 'list' ? (
+          <div className="key-table-wrap">
+            <table className="key-table">
+              <thead>
+                <tr>
+                  {['Key', '状态', '最近活跃', '24h 请求', '24h Token', '操作'].map((label) => (
+                    <th key={label} scope="col">
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((resource) => (
+                  <tr key={resource.id}>
+                    <th scope="row">
+                      {resource.name}
+                      <small>
+                        {resource.prefix} · P{resource.priority}
+                      </small>
+                    </th>
+                    <td data-label="状态">
+                      {resource.paused
+                        ? '已暂停'
+                        : resource.expires_at !== null && Number(resource.expires_at) <= Date.now()
+                          ? '已过期'
+                          : '启用'}
+                    </td>
+                    <td data-label="最近活跃">{activityText(resource.id).time}</td>
+                    <td data-label="24h 请求">{activityText(resource.id).requests}</td>
+                    <td data-label="24h Token">{activityText(resource.id).tokens}</td>
+                    <td data-label="操作">
+                      {actions(resource)}
+                      {bill(resource.id)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         ) : (
           <div className="key-grid">
@@ -906,57 +1055,21 @@ export default function APIKeysPage() {
                     <dt>版本</dt>
                     <dd>r{resource.revision}</dd>
                   </div>
+                  <div>
+                    <dt>最近活跃</dt>
+                    <dd>{activityText(resource.id).time}</dd>
+                  </div>
+                  <div>
+                    <dt>24h 请求</dt>
+                    <dd>{activityText(resource.id).requests}</dd>
+                  </div>
+                  <div>
+                    <dt>24h Token</dt>
+                    <dd>{activityText(resource.id).tokens}</dd>
+                  </div>
                 </dl>
-                <div className="key-card__actions">
-                  <button
-                    className="button button--secondary"
-                    type="button"
-                    onClick={() => void reveal(resource)}
-                    disabled={busyID !== '' || rotationPending}
-                  >
-                    <Eye size={15} />
-                    查看 Key
-                  </button>
-                  <button
-                    className="icon-button"
-                    type="button"
-                    onClick={() => {
-                      setEditing(resource);
-                      setEditorOpen(true);
-                    }}
-                    disabled={!modelsReady || busyID !== '' || rotationPending}
-                    aria-label={`编辑 ${resource.name}`}
-                  >
-                    <Pencil size={16} />
-                  </button>
-                  <button
-                    className="icon-button"
-                    type="button"
-                    onClick={() => setRotationTarget(resource)}
-                    disabled={busyID !== '' || rotationPending}
-                    aria-label={`轮换 ${resource.name}`}
-                  >
-                    <RotateCw size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    className="button button--secondary"
-                    disabled={busyID !== '' || rotationPending}
-                    aria-label={`${resource.paused ? '恢复' : '暂停'} ${resource.name}`}
-                    onClick={() => void togglePause(resource)}
-                  >
-                    {resource.paused ? '恢复' : '暂停'}
-                  </button>
-                  <button
-                    className="icon-button key-card__revoke"
-                    type="button"
-                    onClick={() => void revoke(resource)}
-                    disabled={busyID !== '' || rotationPending}
-                    aria-label={`撤销 ${resource.name}`}
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                </div>
+                {bill(resource.id)}
+                {actions(resource)}
               </article>
             ))}
           </div>

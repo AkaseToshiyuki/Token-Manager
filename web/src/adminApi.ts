@@ -127,7 +127,7 @@ export interface CapabilityEvidence {
 export interface PhysicalModelMetadata {
   capabilities: Partial<
     Record<
-      'openai_models' | 'chat_completions' | 'streaming' | 'tool_calling' | 'vision',
+      'openai_models' | 'chat_completions' | 'streaming' | 'tool_calling' | 'vision' | 'video',
       CapabilityEvidence
     >
   >;
@@ -140,7 +140,12 @@ export interface PhysicalModelMetadata {
 }
 
 export interface LogicalModelTarget {
-  policy?: { tags?: string[]; capabilities?: Record<string, boolean> };
+  policy?: {
+    max_images?: number;
+    max_videos?: number;
+    tags?: string[];
+    capabilities?: Record<string, boolean>;
+  };
   auto_concurrency?: boolean;
   physical_model_id: string;
   backend_id: string;
@@ -180,7 +185,12 @@ export interface LogicalModelResource {
 }
 
 export interface LogicalModelTargetInput {
-  policy?: { tags?: string[]; capabilities?: Record<string, boolean> };
+  policy?: {
+    max_images?: number;
+    max_videos?: number;
+    tags?: string[];
+    capabilities?: Record<string, boolean>;
+  };
   auto_concurrency?: boolean;
   physical_model_id: string;
   enabled: boolean;
@@ -801,9 +811,14 @@ function parsePhysicalModel(body: unknown): PhysicalModelResource {
       if (!isRecord(body.metadata.capabilities)) return invalidBackendResponse();
       for (const [name, evidence] of Object.entries(body.metadata.capabilities)) {
         if (
-          !['openai_models', 'chat_completions', 'streaming', 'tool_calling', 'vision'].includes(
-            name,
-          ) ||
+          ![
+            'openai_models',
+            'chat_completions',
+            'streaming',
+            'tool_calling',
+            'vision',
+            'video',
+          ].includes(name) ||
           !isRecord(evidence) ||
           !['supported', 'unsupported', 'unknown'].includes(String(evidence.state)) ||
           !['models_endpoint', 'provider_contract', 'not_observed'].includes(
@@ -2011,12 +2026,16 @@ export interface SchedulerSettings {
   max_queued: number;
   max_queue_work: number;
 }
-export async function schedulerSettings(input?: SchedulerSettings): Promise<SchedulerSettings> {
+export async function schedulerSettings(
+  input?: SchedulerSettings,
+  fetcher?: Fetcher,
+): Promise<SchedulerSettings> {
   const body = await request(
     '/api/admin/v1/settings/scheduler',
     input
       ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
       : { method: 'GET', cache: 'no-store' },
+    fetcher,
   );
   if (
     !isRecord(body) ||
@@ -2036,12 +2055,13 @@ export interface HealthRule {
   duration_seconds: number;
   cooldown_seconds: number;
 }
-export async function healthRule(input?: HealthRule): Promise<HealthRule> {
+export async function healthRule(input?: HealthRule, fetcher?: Fetcher): Promise<HealthRule> {
   const body = await request(
     '/api/admin/v1/notification-settings/health',
     input
       ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
       : { method: 'GET', cache: 'no-store' },
+    fetcher,
   );
   if (
     !isRecord(body) ||
@@ -2066,12 +2086,14 @@ export async function moneyBudget(
   key: string,
   currency: string,
   input?: { revision: number; limit_micros: number | null },
+  fetcher?: Fetcher,
 ): Promise<MoneyBudget> {
   const body = await request(
     `/api/admin/v1/money-budgets/${encodeURIComponent(key)}/${encodeURIComponent(currency)}`,
     input
       ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
       : { method: 'GET', cache: 'no-store' },
+    fetcher,
   );
   if (
     !isRecord(body) ||
@@ -2094,12 +2116,16 @@ export type InvoiceAdjustment = {
   reason: string;
   created_at: number;
 };
-export async function invoiceDetail(id: string) {
+export async function invoiceDetail(id: string, fetcher?: Fetcher) {
   return parseInvoice(
-    await request(`/api/admin/v1/invoices/${encodeURIComponent(id)}`, {
-      method: 'GET',
-      cache: 'no-store',
-    }),
+    await request(
+      `/api/admin/v1/invoices/${encodeURIComponent(id)}`,
+      {
+        method: 'GET',
+        cache: 'no-store',
+      },
+      fetcher,
+    ),
   );
 }
 export async function adjustInvoice(
@@ -2121,17 +2147,134 @@ export async function adjustInvoice(
   );
 }
 
-export async function statisticsRetention(input?: {
-  revision: number;
-  days: number;
-}): Promise<{ revision: number; days: number }> {
+export async function statisticsRetention(
+  input?: {
+    revision: number;
+    days: number;
+  },
+  fetcher?: Fetcher,
+): Promise<{ revision: number; days: number }> {
   const body = await request(
     '/api/admin/v1/settings/statistics-retention',
     input
       ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
       : { method: 'GET', cache: 'no-store' },
+    fetcher,
   );
   if (!isRecord(body) || !Number.isSafeInteger(body.days) || !Number.isSafeInteger(body.revision))
     throw new Error('保留期响应无效');
   return body as { revision: number; days: number };
+}
+
+export type PerformanceMetric =
+  | 'rpm'
+  | 'inflight'
+  | 'ttft_ms'
+  | 'output_tps'
+  | 'input_tokens'
+  | 'output_tokens';
+export type MetricHistory = (number | null)[];
+export interface PerformanceSnapshot {
+  generated_at: number;
+  waiting: number;
+  inflight: number;
+  times: number[];
+  waiting_history: number[];
+  inflight_history: number[];
+  resources: {
+    kind: 'route' | 'backend';
+    id: string;
+    name: string;
+    state: string;
+    rpm: number;
+    inflight: number;
+    input_tokens: number;
+    output_tokens: number;
+    history: Record<PerformanceMetric, MetricHistory>;
+    ttft_ms: number | null;
+    output_tps: number | null;
+  }[];
+}
+export async function getPerformance(signal: AbortSignal): Promise<PerformanceSnapshot> {
+  const body = await request('/api/admin/v1/runtime/performance', {
+    method: 'GET',
+    cache: 'no-store',
+    signal,
+  });
+  const times = isRecord(body) && Array.isArray(body.times) ? body.times : [];
+  function validSeries(values: unknown, allowNull = true) {
+    return (
+      Array.isArray(values) &&
+      values.length === times.length &&
+      values.every(
+        (n) => (n === null && allowNull) || (typeof n === 'number' && Number.isFinite(n) && n >= 0),
+      )
+    );
+  }
+  if (
+    !isRecord(body) ||
+    !nonnegativeInteger(body.generated_at) ||
+    times.length === 0 ||
+    times.length > 60 ||
+    !times.every((t, i) => nonnegativeInteger(t) && (!i || t > times[i - 1])) ||
+    times[times.length - 1] !== body.generated_at ||
+    times[0] <= body.generated_at - 60000 ||
+    !validSeries(body.waiting_history, false) ||
+    !validSeries(body.inflight_history, false) ||
+    !nonnegativeInteger(body.waiting) ||
+    !nonnegativeInteger(body.inflight) ||
+    !Array.isArray(body.resources) ||
+    !body.resources.every(
+      (v) =>
+        isRecord(v) &&
+        (v.kind === 'route' || v.kind === 'backend') &&
+        ['id', 'name', 'state'].every((k) => typeof v[k] === 'string') &&
+        nonnegativeInteger(v.input_tokens) &&
+        nonnegativeInteger(v.output_tokens) &&
+        isRecord(v.history) &&
+        Object.values({
+          rpm: v.history.rpm,
+          inflight: v.history.inflight,
+          input: v.history.input_tokens,
+          output: v.history.output_tokens,
+          ttft: v.history.ttft_ms,
+          tps: v.history.output_tps,
+        }).every((series) => validSeries(series)) &&
+        nonnegativeInteger(v.rpm) &&
+        nonnegativeInteger(v.inflight) &&
+        [v.ttft_ms, v.output_tps].every(
+          (n) => n === null || (typeof n === 'number' && Number.isFinite(n) && n >= 0),
+        ),
+    )
+  )
+    return invalidUsageResponse();
+  return body as unknown as PerformanceSnapshot;
+}
+
+export interface KeyActivity {
+  id: string;
+  last_active_at: number | null;
+  requests: number;
+  tokens: number;
+}
+export async function getKeyActivity(fetcher?: Fetcher): Promise<Map<string, KeyActivity>> {
+  const body = await request(
+    '/api/admin/v1/key-activity',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (
+    !isRecord(body) ||
+    !Array.isArray(body.items) ||
+    !body.items.every(
+      (v) =>
+        isRecord(v) &&
+        typeof v.id === 'string' &&
+        (v.last_active_at === null || nonnegativeInteger(v.last_active_at)) &&
+        nonnegativeInteger(v.requests) &&
+        nonnegativeInteger(v.tokens),
+    )
+  )
+    return invalidUsageResponse();
+  return new Map((body.items as KeyActivity[]).map((v) => [v.id, v]));
 }

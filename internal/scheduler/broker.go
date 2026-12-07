@@ -72,6 +72,7 @@ type targetState struct {
 
 // Broker owns all live target capacity for one TokenManager process.
 type Broker struct {
+	sessions         sessionBindings
 	mu               sync.Mutex
 	states           map[generationKey]*targetState
 	physical         map[string]*physicalCapacity
@@ -111,6 +112,7 @@ type queueClass struct {
 }
 
 type waiter struct {
+	affinity        string
 	key             string
 	class           queueClass
 	round, sequence uint64
@@ -177,7 +179,7 @@ func (broker *Broker) TryAcquire(candidates []Candidate, estimatedWork float64) 
 
 	broker.mu.Lock()
 	defer broker.mu.Unlock()
-	return broker.tryAcquireLocked(candidates, keys, estimatedWork, "")
+	return broker.tryAcquireLocked(candidates, keys, estimatedWork, "", "")
 }
 
 // Acquire joins the bounded process-local queue and waits for a capacity
@@ -192,6 +194,10 @@ func (broker *Broker) Acquire(
 }
 
 func (broker *Broker) AcquireForKey(ctx context.Context, candidates []Candidate, estimatedWork float64, priority int, key string) (*Lease, error) {
+	return broker.AcquireForSession(ctx, candidates, estimatedWork, priority, key, "")
+}
+
+func (broker *Broker) AcquireForSession(ctx context.Context, candidates []Candidate, estimatedWork float64, priority int, key, affinity string) (*Lease, error) {
 	if broker == nil || broker.states == nil || ctx == nil ||
 		!finitePositive(estimatedWork) || priority < 0 || priority > maximumPriority {
 		return nil, ErrInvalidInput
@@ -206,7 +212,7 @@ func (broker *Broker) AcquireForKey(ctx context.Context, candidates []Candidate,
 	broker.mu.Lock()
 	hadWaiters := len(broker.waiters) > 0
 	if !hadWaiters {
-		lease, err := broker.tryAcquireLocked(candidates, keys, estimatedWork, "")
+		lease, err := broker.tryAcquireLocked(candidates, keys, estimatedWork, "", affinity)
 		if !errors.Is(err, ErrNoCapacity) {
 			broker.mu.Unlock()
 			if canceled := ctx.Err(); canceled != nil {
@@ -218,7 +224,7 @@ func (broker *Broker) AcquireForKey(ctx context.Context, candidates []Candidate,
 			return lease, err
 		}
 	}
-	waiting := &waiter{
+	waiting := &waiter{affinity: affinity,
 		priority: priority, candidates: append([]Candidate(nil), candidates...),
 		keys: keys, work: estimatedWork,
 		result: make(chan acquireResult, 1),
@@ -277,8 +283,18 @@ func (broker *Broker) tryAcquireLocked(
 	candidates []Candidate,
 	keys []generationKey,
 	estimatedWork float64,
-	excludedBackend string,
+	excludedBackend, affinity string,
 ) (*Lease, error) {
+	pinned := ""
+	if affinity != "" {
+		preferred := broker.sessions.lookup(affinity, broker.now())
+		for _, c := range candidates {
+			if c.TargetID == preferred && c.BackendID != excludedBackend {
+				pinned = preferred
+				break
+			}
+		}
+	}
 	active := make(map[generationKey]struct{}, len(keys))
 	predict := true
 	for i, key := range keys {
@@ -305,6 +321,7 @@ func (broker *Broker) tryAcquireLocked(
 	broker.cursor++
 	selected := -1
 	selectedScore := math.Inf(1)
+	bestLoad, bestSessions := math.Inf(1), math.Inf(1)
 	for offset := 0; offset < len(candidates); offset++ {
 		index := (start + offset) % len(candidates)
 		candidate := candidates[index]
@@ -319,17 +336,28 @@ func (broker *Broker) tryAcquireLocked(
 			state = &targetState{candidate: candidate, capacity: capacity}
 			broker.states[keys[index]] = state
 		}
-		if candidate.BackendID == excludedBackend || !broker.hasCapacity(candidate, state) {
+		if candidate.BackendID == excludedBackend || (pinned != "" && candidate.TargetID != pinned) || !broker.hasCapacity(candidate, state) {
 			continue
 		}
 		score := predictionScore(state, estimatedWork, predict)
-		if score+scoreEpsilon < selectedScore {
+		// A new session first considers occupied slots, then the weighted count of
+		// existing session bindings. Prediction breaks remaining ties.
+		load, sessions := 0.0, 0.0
+		if affinity != "" && pinned == "" {
+			load = float64(state.capacity.inflight) / float64(candidate.MaxConcurrency)
+			sessions = float64(broker.sessions.byTarget[candidate.TargetID]+1) / float64(candidate.Weight)
+		}
+		if load < bestLoad || (load == bestLoad && (sessions < bestSessions || (sessions == bestSessions && score+scoreEpsilon < selectedScore))) {
+			bestLoad, bestSessions = load, sessions
 			selected = index
 			selectedScore = score
 		}
 	}
 	if selected < 0 {
 		return nil, ErrNoCapacity
+	}
+	if affinity != "" {
+		broker.sessions.bind(affinity, candidates[selected].TargetID, broker.now())
 	}
 	state := broker.states[keys[selected]]
 	state.candidate.MaxConcurrency = candidates[selected].MaxConcurrency
@@ -382,7 +410,7 @@ func (broker *Broker) dispatchWaitersLocked() {
 	}
 	for index := 0; index < len(broker.waiters); {
 		waiting := broker.waiters[index]
-		lease, err := broker.tryAcquireLocked(waiting.candidates, waiting.keys, waiting.work, "")
+		lease, err := broker.tryAcquireLocked(waiting.candidates, waiting.keys, waiting.work, "", waiting.affinity)
 		if errors.Is(err, ErrNoCapacity) {
 			index++
 			continue
@@ -626,6 +654,10 @@ func durationSeconds(value float64) time.Duration {
 
 // TryAlternate checks immediately available capacity without overtaking queued requests.
 func (broker *Broker) TryAlternate(candidates []Candidate, work float64, failedBackend string) (*Lease, error) {
+	return broker.TryAlternateForSession(candidates, work, failedBackend, "")
+}
+
+func (broker *Broker) TryAlternateForSession(candidates []Candidate, work float64, failedBackend, affinity string) (*Lease, error) {
 	if broker == nil || !finitePositive(work) || failedBackend == "" {
 		return nil, ErrInvalidInput
 	}
@@ -638,5 +670,5 @@ func (broker *Broker) TryAlternate(candidates []Candidate, work float64, failedB
 	if len(broker.waiters) != 0 {
 		return nil, ErrNoCapacity
 	}
-	return broker.tryAcquireLocked(candidates, keys, work, failedBackend)
+	return broker.tryAcquireLocked(candidates, keys, work, failedBackend, affinity)
 }

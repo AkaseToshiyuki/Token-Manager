@@ -1,6 +1,7 @@
+import { usePagePolling, withSignal } from './pagePolling';
 import HealthRuleEditor from './HealthRuleEditor';
 import { Bell, Check, Mail, RefreshCw, Save, Send } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useRef, useState } from 'react';
 import {
   type Incident,
   type NotificationDelivery,
@@ -88,18 +89,25 @@ export default function AlertsPage() {
   const [testing, setTesting] = useState(false);
   const [acknowledging, setAcknowledging] = useState('');
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const dirty = useRef(false);
+  const refresh = useCallback(async (signal?: AbortSignal, background = false) => {
+    const fetcher = signal ? withSignal(signal) : undefined;
+    if (!background) {
+      setLoading(true);
+      setError('');
+    }
     const [events, smtp, mail] = await Promise.allSettled([
-      listIncidents(),
-      getSMTPSettings(),
-      listNotificationDeliveries(),
+      listIncidents(fetcher),
+      getSMTPSettings(fetcher),
+      listNotificationDeliveries(fetcher),
     ]);
+    if (signal?.aborted) return;
     setIncidents(events.status === 'fulfilled' ? events.value : null);
     setDeliveries(mail.status === 'fulfilled' ? mail.value : null);
-    setSettings(smtp.status === 'fulfilled' ? smtp.value : null);
-    if (smtp.status === 'fulfilled') setForm(formFromSettings(smtp.value));
+    if (!dirty.current) {
+      setSettings(smtp.status === 'fulfilled' ? smtp.value : null);
+      if (smtp.status === 'fulfilled') setForm(formFromSettings(smtp.value));
+    }
     const missing = [
       events.status === 'rejected' && '健康事件',
       smtp.status === 'rejected' && 'SMTP 设置',
@@ -108,9 +116,7 @@ export default function AlertsPage() {
     if (missing.length) setError(missing.join('、') + '加载失败。');
     setLoading(false);
   }, []);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  const refreshPage = usePagePolling(refresh, 0, true, saving || testing || Boolean(acknowledging));
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -152,6 +158,7 @@ export default function AlertsPage() {
     setNotice('');
     try {
       const saved = await updateSMTPSettings(input);
+      dirty.current = false;
       setSettings(saved);
       setForm(formFromSettings(saved));
       setNotice('SMTP 设置已保存。');
@@ -201,7 +208,7 @@ export default function AlertsPage() {
         <button
           className="button button--secondary"
           type="button"
-          onClick={() => void refresh()}
+          onClick={refreshPage}
           disabled={loading}
         >
           <RefreshCw size={16} />
@@ -279,7 +286,13 @@ export default function AlertsPage() {
             )}
           </div>
           {settings && (
-            <form className="management-form" onSubmit={(event) => void save(event)}>
+            <form
+              onChangeCapture={() => {
+                dirty.current = true;
+              }}
+              className="management-form"
+              onSubmit={(event) => void save(event)}
+            >
               <label className="management-check">
                 <input
                   type="checkbox"

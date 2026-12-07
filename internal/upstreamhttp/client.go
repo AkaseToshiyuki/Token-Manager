@@ -24,7 +24,7 @@ const (
 	defaultIdleConnTimeout       = 30 * time.Second
 	defaultMaxResponseHeaders    = 64 << 10
 	maximumProbeBodyBytes        = 2 << 20
-	maximumInferenceBodyBytes    = 1 << 20
+	maximumInferenceBodyBytes    = 17 << 20 // 16 MiB Chat input plus room for upstream JSON rewriting
 	maximumBearerTokenBytes      = 4096
 	maximumInferenceDuration     = 10 * time.Minute
 	probeUserAgent               = "TokenManager/1"
@@ -198,7 +198,11 @@ func (client *Client) Get(ctx context.Context, input Request) (Response, error) 
 	if err != nil {
 		return Response{}, newError(CodeInvalidRequest)
 	}
-	request.Header.Set("Accept", "application/json")
+	if input.Path == "/metrics" {
+		request.Header.Set("Accept", "text/plain, application/openmetrics-text;q=0.9")
+	} else {
+		request.Header.Set("Accept", "application/json")
+	}
 	request.Header.Set("User-Agent", probeUserAgent)
 	if len(input.BearerToken) != 0 {
 		request.Header.Set("Authorization", "Bearer "+string(input.BearerToken))

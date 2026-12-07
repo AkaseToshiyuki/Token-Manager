@@ -1,3 +1,4 @@
+import { usePagePolling, withSignal } from './pagePolling';
 import RouteRulesEditor from './RouteRulesEditor';
 import {
   AlertTriangle,
@@ -35,9 +36,20 @@ type TargetDraft = {
   weight: string;
   maxConcurrency: string;
   tags: string;
+  maxImages?: number;
+  maxVideos?: number;
   capabilities: Record<string, boolean>;
 };
 type TargetDrafts = Record<string, TargetDraft>;
+
+function isAvailableInstance({ backend, model }: PhysicalOption): boolean {
+  return (
+    backend.enabled &&
+    (backend.health.state === 'healthy' || backend.health.state === 'degraded') &&
+    backend.health.circuit === 'closed' &&
+    model.availability === 'available'
+  );
+}
 
 function capabilitySummary(model: PhysicalModelResource): string {
   const chat = model.metadata.capabilities.chat_completions?.state;
@@ -68,6 +80,8 @@ function targetDrafts(
         model.id,
         {
           selected: Boolean(target),
+          maxImages: target?.policy?.max_images,
+          maxVideos: target?.policy?.max_videos,
           tags: target?.policy?.tags?.join(', ') ?? '',
           capabilities: target?.policy?.capabilities ?? {},
           enabled: target?.enabled ?? true,
@@ -99,6 +113,7 @@ function ModelEditor({
   const [rules, setRules] = useState<RouteRule[]>(editing?.rules ?? []);
   const [showRules, setShowRules] = useState(false);
   const [filter, setFilter] = useState('');
+  const [showUnavailable, setShowUnavailable] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -113,11 +128,14 @@ function ModelEditor({
 
   const visibleOptions = useMemo(() => {
     const query = filter.trim().toLocaleLowerCase();
-    if (!query) return options;
-    return options.filter(({ backend, model }) =>
-      `${backend.name} ${model.upstream_model_id}`.toLocaleLowerCase().includes(query),
-    );
-  }, [filter, options]);
+    return options.filter((option) => {
+      const { backend, model } = option;
+      return (
+        (isAvailableInstance(option) || targets[model.id]?.selected || showUnavailable) &&
+        `${backend.name} ${model.upstream_model_id}`.toLocaleLowerCase().includes(query)
+      );
+    });
+  }, [filter, options, targets, showUnavailable]);
 
   const setTarget = (id: string, patch: Partial<TargetDraft>) => {
     setTargets((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
@@ -131,9 +149,14 @@ function ModelEditor({
       const draft = targets[model.id];
       return {
         physical_model_id: model.id,
-        ...(draft.tags.trim() || Object.keys(draft.capabilities).length
+        ...(draft.maxImages ||
+        draft.maxVideos ||
+        draft.tags.trim() ||
+        Object.keys(draft.capabilities).length
           ? {
               policy: {
+                max_images: draft.maxImages,
+                max_videos: draft.maxVideos,
                 tags: draft.tags
                   .split(/[,，]/)
                   .map((t) => t.trim())
@@ -272,6 +295,18 @@ function ModelEditor({
           <div className="target-picker__heading">
             <div>
               <h3>选择物理模型</h3>
+              {options.some(
+                (option) => !isAvailableInstance(option) && !targets[option.model.id]?.selected,
+              ) && (
+                <button
+                  type="button"
+                  className="text-button"
+                  aria-pressed={showUnavailable}
+                  onClick={() => setShowUnavailable(!showUnavailable)}
+                >
+                  {showUnavailable ? '收起不可用实例' : '显示不可用实例'}
+                </button>
+              )}
               {Object.values(targets).some((t) => t.selected && t.maxConcurrency !== '') && (
                 <button
                   type="button"
@@ -299,14 +334,22 @@ function ModelEditor({
               placeholder="搜索后端或 model id"
             />
           </div>
-          {options.length === 0 ? (
+          {visibleOptions.length === 0 ? (
             <div className="model-target-empty">
               <Server size={20} />
-              <span>尚无已发现的物理模型，请先接入并探测后端。</span>
+              <span>{options.length === 0 ? '尚无已发现的物理模型' : '没有匹配的实例'}</span>
             </div>
           ) : (
             <div className="target-list">
-              {visibleOptions.map(({ backend, model }) => {
+              {visibleOptions.map((option) => {
+                const { backend, model } = option;
+                const available = isAvailableInstance(option);
+                const detected =
+                  available &&
+                  model.metadata.reported_concurrency &&
+                  Math.abs(Date.now() - model.last_seen_at) <= 300000
+                    ? model.metadata.reported_concurrency.value
+                    : undefined;
                 const draft = targets[model.id] ?? {
                   selected: false,
                   enabled: true,
@@ -330,8 +373,7 @@ function ModelEditor({
                       <span>
                         <strong>{model.upstream_model_id}</strong>
                         <small>
-                          {backend.name} ·{' '}
-                          {model.availability === 'available' ? '可用' : '当前不可用'}
+                          {backend.name} · {available ? '可用' : '当前不可用'}
                         </small>
                         <small className="target-row__capabilities">
                           {capabilitySummary(model)}
@@ -360,19 +402,14 @@ function ModelEditor({
                       />
                     </label>
                     <label>
-                      并发
+                      {draft.maxConcurrency ? '手动并发' : '自动并发'}
+                      {draft.maxConcurrency && detected ? ` · 后端 ${detected}` : ''}
                       <input
                         aria-label={`${model.upstream_model_id} 并发`}
                         type="number"
                         min="1"
                         max="1024"
-                        placeholder={
-                          model.metadata.reported_concurrency &&
-                          model.availability === 'available' &&
-                          Math.abs(Date.now() - model.last_seen_at) <= 300000
-                            ? `自动 · ${model.metadata.reported_concurrency.value}`
-                            : '自动 · 1'
-                        }
+                        placeholder={available ? String(detected ?? 1) : '—'}
                         value={draft.maxConcurrency}
                         onChange={(event) =>
                           setTarget(model.id, { maxConcurrency: event.target.value })
@@ -382,43 +419,46 @@ function ModelEditor({
                     </label>
                     <details className="target-policy">
                       <summary>标签与能力</summary>
-                      <label>
-                        目标标签
-                        <input
-                          placeholder="gpu, long-context"
-                          disabled={!draft.selected || saving}
-                          value={draft.tags}
-                          onChange={(e) => setTarget(model.id, { tags: e.target.value })}
-                        />
-                      </label>
-                      {Object.entries({
-                        streaming: '流式',
-                        tool_calling: '工具',
-                        vision: '视觉',
-                        chat_completions: '对话',
-                      }).map(([k, label]) => (
-                        <label key={k}>
-                          {label}
-                          <select
+                      <div className="target-policy-grid">
+                        <label className="form-field">
+                          目标标签
+                          <input
+                            placeholder="gpu, long-context"
                             disabled={!draft.selected || saving}
-                            value={
-                              draft.capabilities[k] === undefined
-                                ? 'auto'
-                                : String(draft.capabilities[k])
-                            }
-                            onChange={(e) => {
-                              const caps = { ...draft.capabilities };
-                              if (e.target.value === 'auto') delete caps[k];
-                              else caps[k] = e.target.value === 'true';
-                              setTarget(model.id, { capabilities: caps });
-                            }}
-                          >
-                            <option value="auto">自动</option>
-                            <option value="true">支持</option>
-                            <option value="false">不支持</option>
-                          </select>
+                            value={draft.tags}
+                            onChange={(e) => setTarget(model.id, { tags: e.target.value })}
+                          />
                         </label>
-                      ))}
+                        {Object.entries({
+                          streaming: '流式',
+                          tool_calling: '工具',
+                          vision: '图片',
+                          video: '视频',
+                          chat_completions: '对话',
+                        }).map(([k, label]) => (
+                          <label className="form-field" key={k}>
+                            {label}
+                            <select
+                              disabled={!draft.selected || saving}
+                              value={
+                                draft.capabilities[k] === undefined
+                                  ? 'auto'
+                                  : String(draft.capabilities[k])
+                              }
+                              onChange={(e) => {
+                                const caps = { ...draft.capabilities };
+                                if (e.target.value === 'auto') delete caps[k];
+                                else caps[k] = e.target.value === 'true';
+                                setTarget(model.id, { capabilities: caps });
+                              }}
+                            >
+                              <option value="auto">自动</option>
+                              <option value="true">支持</option>
+                              <option value="false">不支持</option>
+                            </select>
+                          </label>
+                        ))}
+                      </div>
                     </details>
                   </article>
                 );
@@ -484,15 +524,18 @@ export default function ModelsPage() {
   const [physicalReady, setPhysicalReady] = useState(false);
   const [catalogIssue, setCatalogIssue] = useState('');
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal, background = false) => {
+    const fetcher = signal ? withSignal(signal) : undefined;
     const current = ++generation.current;
-    const active = () => current === generation.current;
-    setLoading(true);
-    setLogicalState('loading');
-    setPhysicalReady(false);
-    setCatalogIssue('');
-    setError('');
-    const logical = listLogicalModels()
+    const active = () => current === generation.current && !signal?.aborted;
+    if (!background) {
+      setLoading(true);
+      setLogicalState('loading');
+      setPhysicalReady(false);
+      setCatalogIssue('');
+      setError('');
+    }
+    const logical = listLogicalModels(fetcher)
       .then((models) => {
         if (active()) {
           setItems(models);
@@ -505,10 +548,10 @@ export default function ModelsPage() {
           setError(adminErrorMessage(cause));
         }
       });
-    const catalog = listBackends()
+    const catalog = listBackends(fetcher)
       .then(async (backends) => {
         const pages = await Promise.allSettled(
-          backends.map((backend) => listBackendModels(backend.id)),
+          backends.map((backend) => listBackendModels(backend.id, fetcher)),
         );
         if (!active()) return;
         const missing: string[] = [];
@@ -528,11 +571,12 @@ export default function ModelsPage() {
           ),
         );
         setPhysicalReady(missing.length === 0);
-        if (missing.length) setCatalogIssue('物理目录加载失败：' + missing.join('、') + '。');
+        setCatalogIssue(missing.length ? '物理目录加载失败：' + missing.join('、') + '。' : '');
       })
       .catch((cause) => {
         if (active()) {
           setPhysical([]);
+          setPhysicalReady(false);
           setCatalogIssue('后端目录加载失败：' + adminErrorMessage(cause));
         }
       });
@@ -540,13 +584,7 @@ export default function ModelsPage() {
     if (active()) setLoading(false);
   }, []);
 
-  useEffect(() => {
-    void load();
-    const invalidate = () => {
-      generation.current++;
-    };
-    return invalidate;
-  }, [load]);
+  const refreshPage = usePagePolling(load, 0, true, editorOpen || Boolean(busyID));
 
   const replace = (resource: LogicalModelResource) => {
     setItems((current) => {
@@ -584,9 +622,8 @@ export default function ModelsPage() {
   };
 
   const enabledCount = items.filter((item) => item.enabled).length;
-  const availableTargets = physical.filter(
-    ({ model }) => model.availability === 'available',
-  ).length;
+  const availableInstances = physical.filter(isAvailableInstance);
+  const modelKinds = new Set(availableInstances.map(({ model }) => model.upstream_model_id)).size;
 
   return (
     <div className="page model-page">
@@ -643,13 +680,9 @@ export default function ModelsPage() {
         <article>
           <Server size={18} />
           <span>
-            物理模型<strong>{physicalReady ? physical.length : '—'}</strong>
+            可用模型实例<strong>{physicalReady ? availableInstances.length : '—'}</strong>
             <small>
-              {physicalReady
-                ? availableTargets + ' 个当前可用'
-                : loading
-                  ? '正在读取目录'
-                  : '已读取 ' + physical.length + ' 个'}
+              {physicalReady ? modelKinds + ' 种模型' : loading ? '正在读取目录' : '目录不完整'}
             </small>
           </span>
         </article>
@@ -686,8 +719,8 @@ export default function ModelsPage() {
           <button
             className="text-button"
             type="button"
-            onClick={() => void load()}
-            disabled={loading || editorOpen || !!busyID}
+            onClick={refreshPage}
+            disabled={loading || editorOpen || Boolean(busyID)}
           >
             <RefreshCw size={14} />
             刷新

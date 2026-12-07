@@ -142,6 +142,10 @@ func (session *meterSession) finalize(
 }
 
 func meteringErrorCode(err error, responseStarted bool) string {
+	var inputErr *upstreamInputError
+	if errors.As(err, &inputErr) {
+		return inputErr.code
+	}
 	switch {
 	case errors.Is(err, errUpstreamOverloaded):
 		return "upstream_overloaded"

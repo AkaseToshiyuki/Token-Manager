@@ -2,7 +2,7 @@
 
 实现契约：OpenAI listener 的 `POST /v1/responses` 用原有 API Key、OpenAI scope 和逻辑模型 grant 鉴权；在同一次配额、调度、复核、计量生命周期内将请求转换成一次固定的 Chat Completions 出站调用。不会转发调用者的请求头、安装/会话标识或缓存键；不把 Prompt、响应正文或工具参数写入账本。账本端点为 `responses`，只对完整、合规的上游用量按既有规则结算。
 
-支持范围限于本地文本编码：显式全历史、文本输入/输出、客户端函数声明、并行工具参数与按 call_id 回传的结果、同步或 SSE 文本响应。网关不执行工具。需要服务端状态、远端工具、原生加密思考回放、图片、专有推理配置或 hosted compaction 的操作明确拒绝；不把这些语义伪装成 Chat。协议参照 [Responses 流式事件](https://developers.openai.com/api/docs/guides/streaming-responses/) 和 [无状态会话](https://developers.openai.com/api/docs/guides/conversation-state/)。
+支持范围限于无状态本地编码：显式全历史、用户文本及图片输入、文本输出、客户端函数声明、并行工具参数与按 call_id 回传的结果、同步或 SSE 文本响应。网关不执行工具。需要服务端状态、远端工具、原生加密思考回放、专有推理配置或 hosted compaction 的操作明确拒绝；不把这些语义伪装成 Chat。协议参照 [Responses 流式事件](https://developers.openai.com/api/docs/guides/streaming-responses/) 和 [无状态会话](https://developers.openai.com/api/docs/guides/conversation-state/)。
 
 ## 使用 Codex CLI（已验收 0.170.0）
 
@@ -23,7 +23,7 @@ node scripts/codex_local.mjs
 
 ## 传输与验证
 
-每个被接纳请求只对 Chat 端点发一次流式调用，含 `stream_options.include_usage`；因此物理后端须支持 OpenAI Chat SSE 和实际所用的工具。同步调用从相同有界分片组装 JSON，流式调用逐事件刷新；窗口、声明、长度终止、工具调用及 usage 分开处理。生成的协议 ID 不使用物理模型名；保留客户端工具原始 call_id、参数字符串与结果关联。1 MiB 请求体；每次回复重组文本和工具参数各最多 1 MiB；既有 SSE 单事件及整条流上限仍适用。中途畸形流不会返回成功，断开客户端会取消上游，不做自动重发。
+每个被接纳请求只对 Chat 端点发一次流式调用，含 `stream_options.include_usage`；因此物理后端须支持 OpenAI Chat SSE 和实际所用的工具。同步调用从相同有界分片组装 JSON，流式调用逐事件刷新；窗口、声明、长度终止、工具调用及 usage 分开处理。生成的协议 ID 不使用物理模型名；保留客户端工具原始 call_id、参数字符串与结果关联。文本部分 1 MiB，含图片请求共 16 MiB；每次回复重组文本和工具参数各最多 1 MiB；既有 SSE 单事件及整条流上限仍适用。中途畸形流不会返回成功，断开客户端会取消上游，不做自动重发。
 
 自动化验收仅访问回环合成上游，不使用真实密钥、生产模型或用户 profile：
 

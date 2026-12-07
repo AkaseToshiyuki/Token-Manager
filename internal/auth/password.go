@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	minimumPasswordRunes = 12
+	minimumPasswordRunes = 8
 	maximumPasswordBytes = 1024
 	argonMemoryKiB       = 64 * 1024
 	argonIterations      = 3

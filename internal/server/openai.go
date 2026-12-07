@@ -44,6 +44,7 @@ func NewOpenAIHandler(
 		chats = chatHandlers[0]
 	}
 	mux := http.NewServeMux()
+	registerMetrics(mux, authenticator, apikey.ScopeOpenAI, chats)
 	mux.Handle("GET /v1/models", requireOpenAIPrincipal(authenticator, http.HandlerFunc(
 		func(response http.ResponseWriter, request *http.Request) {
 			principal, ok := request.Context().Value(inferencePrincipalKey{}).(apikey.Principal)
@@ -60,7 +61,7 @@ func NewOpenAIHandler(
 			for index, model := range routable {
 				data[index] = openAIModel{
 					ID: model.Name, Object: "model", Created: model.CreatedAt / 1000, OwnedBy: "tokenmanager",
-					ContextLength: model.ContextLength,
+					ContextLength: model.ContextLength, SupportsVision: model.SupportsVision, SupportsVideo: model.SupportsVideo,
 				}
 			}
 			writeJSON(response, http.StatusOK, openAIModelList{Object: "list", Data: data})
@@ -139,14 +140,20 @@ type openAIModelList struct {
 }
 
 type openAIModel struct {
-	ID            string `json:"id"`
-	Object        string `json:"object"`
-	Created       int64  `json:"created"`
-	OwnedBy       string `json:"owned_by"`
-	ContextLength int64  `json:"context_length,omitempty"`
+	SupportsVideo  bool   `json:"supports_video,omitempty"`
+	SupportsVision bool   `json:"supports_vision,omitempty"`
+	ID             string `json:"id"`
+	Object         string `json:"object"`
+	Created        int64  `json:"created"`
+	OwnedBy        string `json:"owned_by"`
+	ContextLength  int64  `json:"context_length,omitempty"`
 }
 
 func requireOpenAIPrincipal(authenticator OpenAIAuthenticator, next http.Handler) http.Handler {
+	return requireBearerScope(authenticator, apikey.ScopeOpenAI, next)
+}
+
+func requireBearerScope(authenticator InferenceAuthenticator, scope apikey.Scope, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		raw, ok := openAIBearerCredential(request.Header)
 		if !ok || authenticator == nil {
@@ -163,8 +170,8 @@ func requireOpenAIPrincipal(authenticator OpenAIAuthenticator, next http.Handler
 			writeOpenAIError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 			return
 		}
-		if !principalHasScope(principal, apikey.ScopeOpenAI) {
-			writeOpenAIError(response, http.StatusForbidden, "scope_denied", "API key is not authorized for the OpenAI API.")
+		if !principalHasScope(principal, scope) {
+			writeOpenAIError(response, http.StatusForbidden, "scope_denied", "API key is not authorized for this listener.")
 			return
 		}
 		ctx := context.WithValue(request.Context(), inferencePrincipalKey{}, principal)

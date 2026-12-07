@@ -77,6 +77,7 @@ type SecurityConfig struct {
 // UpstreamConfig contains process-wide outbound policy. It is deliberately
 // static: Backend records cannot expand the SSRF allowlist.
 type UpstreamConfig struct {
+	MetricsBackendIDs      []string `yaml:"metrics_backend_ids"`
 	AdditionalAllowedCIDRs []string `yaml:"additional_allowed_cidrs"`
 }
 

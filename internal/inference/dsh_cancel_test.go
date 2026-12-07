@@ -70,7 +70,7 @@ func TestInstalledDSHPartialStreamCancellation(t *testing.T) {
 	defer gw.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "../../scripts/dsh_cancel_smoke.mjs", modules, gw.URL)
+	cmd := exec.CommandContext(ctx, "node", "../../scripts/dsh_adapter_smoke.mjs", modules, gw.URL)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "HTTP_PROXY=http://127.0.0.1:1", "HTTPS_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost"}
 	if out, e := cmd.CombinedOutput(); e != nil {
 		t.Fatalf("installed DSH stream cancellation: %v %s", e, out)

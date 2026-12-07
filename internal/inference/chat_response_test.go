@@ -202,3 +202,29 @@ func TestMixedReasoningDetailsDoNotHideDeliveredOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestUpstreamParameterErrorsAreSafeAndNonRetryable(t *testing.T) {
+	for _, tc := range []struct {
+		status     int
+		body, code string
+		want       int
+	}{
+		{400, `{"error":{"code":"context_length_exceeded","message":"private sample"}}`, "context_length_exceeded", 400},
+		{400, `{"error":{"message":"At most 1 video(s) may be provided; private sample"}}`, "video_limit_exceeded", 400},
+		{422, `{"error":{"param":"max_tokens","message":"private sample"}}`, "invalid_output_token_limit", 400},
+		{422, `{"detail":[{"loc":["body","messages",0],"type":"value_error","input":"private sample"}]}`, "invalid_request_parameter", 400},
+		{413, "private sample", "request_too_large", 413},
+		{401, `{"error":{"code":"context_length_exceeded","message":"private sample"}}`, "upstream_rejected_request", 502},
+		{400, `{"error":{"message":"private sample"}}`, "upstream_rejected_request", 502},
+	} {
+		svc := Service{}
+		res := httptest.NewRecorder()
+		err := classifyInputRejection(upstreamhttp.StreamingResponse{StatusCode: tc.status, Body: strings.NewReader(tc.body)})
+		svc.writeProxyError(res, httptest.NewRequest("POST", "/", nil), err, func(w http.ResponseWriter, _ *http.Request, status int, code, msg string) {
+			writeChatError(w, status, code, msg)
+		})
+		if res.Code != tc.want || !strings.Contains(res.Body.String(), tc.code) || strings.Contains(res.Body.String(), "private sample") || meteringErrorCode(err, false) != tc.code {
+			t.Fatalf("unexpected error %d %s", res.Code, res.Body)
+		}
+	}
+}

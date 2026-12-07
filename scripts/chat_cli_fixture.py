@@ -55,7 +55,7 @@ def confirm_single_fixture_read(binary, args, env, work):
 
 
 def main():
-    client, command, work, sockdir, lib, mode = sys.argv[1:]
+    client, command, work, sockdir, lib, mode = sys.argv[1:7]
     binary = Path(command).absolute()
     work = Path(work).resolve(strict=True)
     sockdir = Path(sockdir).resolve(strict=True)
@@ -75,18 +75,20 @@ def main():
     url = "http://127.0.0.1:12345/v1"  # socket_wrapper maps it to sockdir/T013039
     prompt = "Read the supplied local synthetic fixture." if mode == "tools" else "Synthetic local request."
     if client == "opencode":
-        config = {"enabled_providers": ["tm"], "permission": {"*": "deny", "read": "allow"},
-                  "provider": {"tm": {"npm": "@ai-sdk/openai-compatible",
-                               "options": {"baseURL": url, "apiKey": "fixture", "includeUsage": True},
-                               "models": {"logical/chat": {"name": "Local fixture",
-                                "limit": {"context": 16384, "output": 1024}}}}},
-                  "model": "tm/logical/chat", "small_model": "tm/logical/chat"}
-        env.update(OPENCODE_CONFIG_CONTENT=json.dumps(config), OPENCODE_DISABLE_AUTOUPDATE="1",
+        config = json.loads((work / "opencode.json").read_text())
+        config["provider"]["tokenmanager"]["options"]["baseURL"] = url
+        config.update(enabled_providers=["tokenmanager"], permission={"*": "deny", "read": "allow"})
+        env.update(TOKENMANAGER_API_KEY="fixture", OPENCODE_CONFIG_CONTENT=json.dumps(config), OPENCODE_DISABLE_AUTOUPDATE="1",
                    OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_DEFAULT_PLUGINS="1",
                    OPENCODE_DISABLE_LSP_DOWNLOAD="1", OPENCODE_DISABLE_CLAUDE_CODE="1",
                    OPENCODE_DISABLE_SHARE="1", OPENCODE_DISABLE_EXPERIMENTAL_MODELS="1")
-        args = ["run", "--pure", "--model", "tm/logical/chat", "--title", "fixture",
-                "--format", "json", prompt]
+        args = ["run", "--pure", "--model", "tokenmanager/logical/chat", "--title", "fixture",
+                "--format", "json"]
+        if mode == "image":
+            args += ["--variant", "off", "--file", str(work / "fixture.png"), "--"]
+        if mode == "resume":
+            args += ["--session", sys.argv[7]]
+        args.append(prompt)
     elif client == "aider":
         env.update(OPENAI_API_KEY="fixture", OPENAI_API_BASE=url, AIDER_ANALYTICS="false",
                    LITELLM_LOCAL_MODEL_COST_MAP="True", PYTHONNOUSERSITE="1")

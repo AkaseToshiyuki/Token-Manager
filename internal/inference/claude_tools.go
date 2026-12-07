@@ -118,6 +118,8 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 			return errInvalidChatRequest
 		}
 		sm := chatMessage{Role: m.Role}
+		var parts []userPart
+		var hasImage bool
 		var texts strings.Builder
 		hasText := false
 		for _, block := range blocks {
@@ -133,8 +135,16 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 				if !strictValue(block, &b) || b.Text == nil || !b.Cache.valid() || len(sm.ToolCalls) > 0 {
 					return errInvalidChatRequest
 				}
+				parts = append(parts, userPart{Type: "text", Text: b.Text})
 				texts.WriteString(*b.Text)
 				hasText = true
+			case "image":
+				part, ok := claudeImagePart(block)
+				if m.Role != "user" || !ok {
+					return errInvalidChatRequest
+				}
+				parts = append(parts, part)
+				hasImage = true
 			case "tool_use":
 				var b claudeUse
 				if m.Role != "assistant" || !strictValue(block, &b) || !object(b.Input) || !b.Cache.valid() {
@@ -143,7 +153,7 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 				sm.ToolCalls = append(sm.ToolCalls, chatToolCall{b.ID, "function", functionCall{b.Name, string(b.Input)}})
 			case "tool_result":
 				var b claudeResult
-				if m.Role != "user" || hasText || !strictValue(block, &b) || !b.Cache.valid() {
+				if m.Role != "user" || hasText || hasImage || !strictValue(block, &b) || !b.Cache.valid() {
 					return errInvalidChatRequest
 				}
 				s := ""
@@ -151,7 +161,17 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 					var ok bool
 					s, ok = claudeTextValue(b.Content)
 					if !ok {
-						return errInvalidChatRequest
+						resultParts, ok := claudeResultParts(b.Content)
+						if !ok {
+							return errInvalidChatRequest
+						}
+						if b.IsError {
+							msg := "Tool error"
+							resultParts = append([]userPart{{Type: "text", Text: &msg}}, resultParts...)
+						}
+						raw, _ := json.Marshal(resultParts)
+						out.Messages = append(out.Messages, chatMessage{Role: "tool", Content: raw, ToolCallID: b.ID})
+						continue
 					}
 				}
 				if b.IsError {
@@ -162,12 +182,49 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 				return errInvalidChatRequest
 			}
 		}
-		if hasText {
+		if hasImage {
+			sm.Content, _ = json.Marshal(parts)
+		} else if hasText {
 			sm.Content = jsonString(texts.String())
 		}
-		if hasText || len(sm.ToolCalls) > 0 {
+		if hasImage || hasText || len(sm.ToolCalls) > 0 {
 			out.Messages = append(out.Messages, sm)
 		}
 	}
 	return nil
+}
+
+func claudeImagePart(block json.RawMessage) (userPart, bool) {
+	var b struct {
+		Type   string
+		Source struct {
+			Type      string
+			MediaType string `json:"media_type"`
+			Data      string
+		}
+		Cache *cacheHint `json:"cache_control"`
+	}
+	if !strictValue(block, &b) || b.Type != "image" || !b.Cache.valid() || b.Source.Type != "base64" {
+		return userPart{}, false
+	}
+	return userPart{Type: "image_url", Image: &imageInput{URL: "data:" + b.Source.MediaType + ";base64," + b.Source.Data}}, true
+}
+
+func claudeResultParts(block json.RawMessage) ([]userPart, bool) {
+	var blocks []json.RawMessage
+	if json.Unmarshal(block, &blocks) != nil || len(blocks) == 0 || len(blocks) > maximumMessages {
+		return nil, false
+	}
+	parts := make([]userPart, 0, len(blocks))
+	for _, b := range blocks {
+		var text claudeText
+		if strictValue(b, &text) && text.Type == "text" && text.Text != nil && text.Cache.valid() {
+			parts = append(parts, userPart{Type: "text", Text: text.Text})
+		} else if img, ok := claudeImagePart(b); ok {
+			parts = append(parts, img)
+		} else {
+			return nil, false
+		}
+	}
+	return parts, true
 }

@@ -143,3 +143,37 @@ func newUsageHTTPFixture(t *testing.T) usageHTTPFixture {
 		session: &http.Cookie{Name: SessionCookieName, Value: setup.Session.Token},
 	}
 }
+
+func TestKeyActivityRollingWindowAndLastUse(t *testing.T) {
+	f := newUsageHTTPFixture(t)
+	defer f.database.Close()
+	const path = "/api/admin/v1/key-activity"
+	assertErrorCode(t, serve(t, f.handler, "GET", path, "", nil), 401, "unauthorized")
+	resp := serve(t, f.handler, "GET", path, "", nil, f.session)
+	var got struct {
+		Items []metering.KeyActivity `json:"items"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &got); err != nil || len(got.Items) != 1 {
+		t.Fatalf("activity %d %v", resp.Code, err)
+	}
+	first := got.Items[0]
+	if first.LastActiveAt == nil || *first.LastActiveAt != f.now.Add(-20*time.Millisecond).UnixMilli() || first.Requests != 1 || first.Tokens != 7 {
+		t.Fatalf("activity %+v", first)
+	}
+	for _, later := range []time.Duration{time.Hour, 25 * time.Hour} {
+		repo, err := metering.NewRepository(f.database.DB(), metering.WithClock(func() time.Time { return f.now.Add(later) }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := repo.KeyActivity(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(data) != 1 || data[0].LastActiveAt == nil || *data[0].LastActiveAt != *first.LastActiveAt {
+			t.Fatalf("last activity: %+v", data)
+		}
+		if later == time.Hour && (data[0].Requests != 1 || data[0].Tokens != 7) || later > 24*time.Hour && (data[0].Requests != 0 || data[0].Tokens != 0) {
+			t.Fatalf("window: %+v", data)
+		}
+	}
+}

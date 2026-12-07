@@ -319,10 +319,12 @@ type LogicalModel struct {
 // RoutableLogicalModel is the minimal inference-safe projection. It omits the
 // internal target and Backend topology that must not cross the inference API.
 type RoutableLogicalModel struct {
-	ID            string
-	Name          string
-	CreatedAt     int64
-	ContextLength int64 // minimum runtime window across usable targets; zero means unknown
+	ID             string
+	Name           string
+	CreatedAt      int64
+	SupportsVideo  bool
+	SupportsVision bool  // all currently eligible targets accept image input
+	ContextLength  int64 // minimum runtime window across usable targets; zero means unknown
 }
 
 // DispatchModel is an inference-internal snapshot. Unlike management or
@@ -337,6 +339,7 @@ type DispatchModel struct {
 }
 
 type DispatchTarget struct {
+	Provider        Provider
 	PolicyJSON      string
 	MetadataJSON    string
 	PhysicalModelID string
@@ -424,5 +427,9 @@ var (
 	ErrProbeLeaseExpired       = errors.New("backend health probe lease expired")
 	ErrLogicalModelNotFound    = errors.New("logical model not found")
 	ErrLogicalModelConflict    = errors.New("logical model conflict")
+	ErrVideoUnavailable        = errors.New("no video-capable target")
+	ErrImageLimit              = errors.New("image count exceeds target limit")
+	ErrVideoLimit              = errors.New("video count exceeds target limit")
+	ErrVisionUnavailable       = errors.New("no vision-capable target")
 	ErrLogicalModelUnavailable = errors.New("logical model unavailable")
 )

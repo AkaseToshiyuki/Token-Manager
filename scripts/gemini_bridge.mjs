@@ -125,14 +125,16 @@ function boundedBytes(limit, errorCode) {
     },
   };
 }
-async function bodyJson(body, limit, failure) {
+async function bodyJson(body, limit, failure, measure) {
   const bytes = boundedBytes(limit, failure === 400 ? 413 : failure);
   if (!body) reject(failure);
   for await (const chunk of body) bytes.append(chunk);
+  const payload = bytes.take();
+  if (measure) measure.size = payload.byteLength;
   try {
-    return strictJSON(new TextDecoder('utf-8', { fatal: true }).decode(bytes.take()), limit);
+    return strictJSON(new TextDecoder('utf-8', { fatal: true }).decode(payload), limit);
   } catch {
-    reject(failure);
+    reject(measure && measure.size > MiB ? 413 : failure);
   }
 }
 function authorizedModels(result) {
@@ -261,15 +263,20 @@ async function relay(req, res, base) {
         req.headers['content-encoding']
       )
         reject(415);
-      if (Number(req.headers['content-length']) > MiB) reject(413);
-      const doc = await bodyJson(req.iterator({ destroyOnReturn: false }), MiB, 400);
+      if (Number(req.headers['content-length']) > 16 * MiB) reject(413);
+      const measure = {};
+      const doc = await bodyJson(req.iterator({ destroyOnReturn: false }), 16 * MiB, 400, measure);
       try {
         body = JSON.stringify(toChat(doc, id, stream));
         thoughts = doc.generationConfig?.thinkingConfig?.includeThoughts === true;
       } catch {
         reject(400);
       }
-      if (Buffer.byteLength(body) > MiB) reject(413);
+      let mediaBytes = 0;
+      for (const msg of doc.contents) {
+        for (const p of msg.parts) mediaBytes += p.inlineData?.data.length ?? 0;
+      }
+      if (measure.size - mediaBytes > MiB || Buffer.byteLength(body) - mediaBytes > MiB || Buffer.byteLength(body) > 16 * MiB) reject(413);
       headers['content-type'] = 'application/json';
     }
     const reply = await fetch(base + (action ? '/chat/completions' : '/models'), {

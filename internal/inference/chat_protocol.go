@@ -26,26 +26,42 @@ const (
 
 var errInvalidChatRequest = errors.New("invalid chat request")
 
+type clientThinking struct {
+	Type string `json:"type"`
+}
+type clientReasoning struct {
+	Effort  string `json:"effort,omitempty"`
+	Enabled *bool  `json:"enabled,omitempty"`
+}
 type chatRequest struct {
-	Model               string          `json:"model"`
-	Messages            []chatMessage   `json:"messages"`
-	Stream              bool            `json:"stream,omitempty"`
-	Temperature         *float64        `json:"temperature,omitempty"`
-	TopP                *float64        `json:"top_p,omitempty"`
-	TopK                *int            `json:"top_k,omitempty"`
-	MaxTokens           *int            `json:"max_tokens,omitempty"`
-	MaxCompletionTokens *int            `json:"max_completion_tokens,omitempty"`
-	Stop                json.RawMessage `json:"stop,omitempty"`
-	N                   *int            `json:"n,omitempty"`
-	PresencePenalty     *float64        `json:"presence_penalty,omitempty"`
-	FrequencyPenalty    *float64        `json:"frequency_penalty,omitempty"`
-	Seed                *int64          `json:"seed,omitempty"`
-	User                string          `json:"user,omitempty"`
-	StreamOptions       *streamOptions  `json:"stream_options,omitempty"`
-	Tools               []chatTool      `json:"tools,omitempty"`
-	ToolChoice          json.RawMessage `json:"tool_choice,omitempty"`
-	ParallelToolCalls   *bool           `json:"parallel_tool_calls,omitempty"`
-	Store               *bool           `json:"store,omitempty"`
+	ClientThinking      *clientThinking  `json:"thinking,omitempty"`
+	ClientReasoning     *clientReasoning `json:"reasoning,omitempty"`
+	media               chatMedia
+	PromptCacheKey      string            `json:"prompt_cache_key,omitempty"`
+	ThinkingTokenBudget *int              `json:"thinking_token_budget,omitempty"`
+	ThinkingBudget      *int              `json:"thinking_budget_tokens,omitempty"`
+	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
+	EnableThinking      *bool             `json:"enable_thinking,omitempty"`
+	Template            *thinkingTemplate `json:"chat_template_kwargs,omitempty"`
+	Model               string            `json:"model"`
+	Messages            []chatMessage     `json:"messages"`
+	Stream              bool              `json:"stream,omitempty"`
+	Temperature         *float64          `json:"temperature,omitempty"`
+	TopP                *float64          `json:"top_p,omitempty"`
+	TopK                *int              `json:"top_k,omitempty"`
+	MaxTokens           *int              `json:"max_tokens,omitempty"`
+	MaxCompletionTokens *int              `json:"max_completion_tokens,omitempty"`
+	Stop                json.RawMessage   `json:"stop,omitempty"`
+	N                   *int              `json:"n,omitempty"`
+	PresencePenalty     *float64          `json:"presence_penalty,omitempty"`
+	FrequencyPenalty    *float64          `json:"frequency_penalty,omitempty"`
+	Seed                *int64            `json:"seed,omitempty"`
+	User                string            `json:"user,omitempty"`
+	StreamOptions       *streamOptions    `json:"stream_options,omitempty"`
+	Tools               []chatTool        `json:"tools,omitempty"`
+	ToolChoice          json.RawMessage   `json:"tool_choice,omitempty"`
+	ParallelToolCalls   *bool             `json:"parallel_tool_calls,omitempty"`
+	Store               *bool             `json:"store,omitempty"`
 }
 
 type chatMessage struct {
@@ -60,6 +76,18 @@ type chatMessage struct {
 	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
 }
 
+func (r chatRequest) usesTools() bool {
+	if len(r.Tools) > 0 {
+		return true
+	}
+	for _, m := range r.Messages {
+		if m.Role == "tool" || len(m.ToolCalls) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 type streamOptions struct {
 	IncludeUsage bool `json:"include_usage,omitempty"`
 }
@@ -72,8 +100,8 @@ func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error
 	if err != nil || mediaType != "application/json" {
 		return chatRequest{}, nil, 0, errInvalidChatRequest
 	}
-	raw, err := io.ReadAll(io.LimitReader(request.Body, maximumChatRequestBytes+1))
-	if err != nil || len(raw) == 0 || len(raw) > maximumChatRequestBytes {
+	raw, err := io.ReadAll(io.LimitReader(request.Body, maximumVisionRequestBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > maximumVisionRequestBytes {
 		clear(raw)
 		return chatRequest{}, nil, 0, errInvalidChatRequest
 	}
@@ -92,18 +120,26 @@ func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error
 		clear(raw)
 		return chatRequest{}, nil, 0, errInvalidChatRequest
 	}
-	if err := validateChatRequest(parsed); err != nil {
+	if err := validateChatRequest(&parsed); err != nil {
 		clear(raw)
 		return chatRequest{}, nil, 0, err
+	}
+	if len(raw)-parsed.media.encodedBytes > maximumChatRequestBytes {
+		clear(raw)
+		return chatRequest{}, nil, 0, errInvalidChatRequest
 	}
 	return parsed, raw, estimatedChatWork(parsed, len(raw)), nil
 }
 
-func validateChatRequest(request chatRequest) error {
+func validateChatRequest(request *chatRequest) error {
+	request.media = chatMedia{}
+	if len(request.PromptCacheKey) > 512 || !normalizeClientThinking(request) || !validThinking(*request) {
+		return errInvalidChatRequest
+	}
 	if request.Model == "" || len(request.Model) > 128 || len(request.Messages) == 0 || len(request.Messages) > maximumMessages {
 		return errInvalidChatRequest
 	}
-	if request.Store != nil && *request.Store || !validChatTools(request.Tools, request.ToolChoice) || !validChatHistory(request.Messages) {
+	if request.Store != nil && *request.Store || !validChatTools(request.Tools, request.ToolChoice) || !validChatHistory(request.Messages, &request.media) {
 		return errInvalidChatRequest
 	}
 	if request.Temperature != nil && (!finiteRange(*request.Temperature, 0, 2)) ||
@@ -171,7 +207,7 @@ func estimatedChatWork(request chatRequest, rawBytes int) float64 {
 	if request.MaxCompletionTokens != nil {
 		output = min(*request.MaxCompletionTokens, maximumEstimatedOutput)
 	}
-	input := max(1, (rawBytes+3)/4)
+	input := max(1, (rawBytes-request.media.encodedBytes+3)/4) + request.media.estimatedTokens
 	return float64(input + output)
 }
 
@@ -183,7 +219,7 @@ func estimatedChatTokens(request chatRequest, rawBytes int) int64 {
 	if request.MaxCompletionTokens != nil {
 		output = *request.MaxCompletionTokens
 	}
-	input := max(1, (rawBytes+3)/4)
+	input := max(1, (rawBytes-request.media.encodedBytes+3)/4) + request.media.estimatedTokens
 	return int64(input) + int64(output)
 }
 
@@ -191,9 +227,14 @@ func rewriteChatModel(request chatRequest, upstreamModel string) ([]byte, error)
 	if strings.TrimSpace(upstreamModel) == "" {
 		return nil, errInvalidChatRequest
 	}
+	request.PromptCacheKey = ""
 	request.Model = upstreamModel
 	encoded, err := json.Marshal(request)
-	if err != nil || len(encoded) == 0 || len(encoded) > maximumChatRequestBytes {
+	limit := maximumChatRequestBytes
+	if request.media.encodedBytes > 0 {
+		limit = maximumVisionRequestBytes + maximumChatRequestBytes
+	}
+	if err != nil || len(encoded) == 0 || len(encoded) > limit {
 		clear(encoded)
 		return nil, fmt.Errorf("%w: encode upstream request", errInvalidChatRequest)
 	}

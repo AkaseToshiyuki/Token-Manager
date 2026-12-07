@@ -147,7 +147,8 @@ describe('admin authentication flow', () => {
     await user.click(screen.getByRole('button', { name: '创建 Owner 并进入控制台' }));
 
     expect(await screen.findByRole('heading', { name: '运行总览' })).toBeTruthy();
-    expect(screen.getByLabelText('当前管理员').textContent).toContain('Local Owner');
+    expect(screen.getByLabelText('当前管理员').textContent).toContain(ownerSession.user.username);
+    expect(screen.getByLabelText('当前管理员').textContent).not.toContain('Local Owner');
     expect(window.location.hash).toBe('#/overview');
     expect(window.localStorage.length).toBe(0);
   });

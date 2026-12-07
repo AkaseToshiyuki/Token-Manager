@@ -1,6 +1,7 @@
 package inference
 
 import (
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"net/http"
 	"time"
 
@@ -28,8 +29,8 @@ func (service *Service) ServeMessage(
 	defer clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedClaudeTokens(parsed, len(raw)), acceptedAt,
-		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream, len(parsed.Tools) > 0,
-		func(upstreamModel string) ([]byte, error) { return rewriteClaudeRequest(parsed, upstreamModel) },
+		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream, parsed.translated.usesTools(), parsed.translated.media, sessionAffinity(request, principal.APIKeyID, parsed.translated),
+		func(t catalog.DispatchTarget) ([]byte, error) { return rewriteClaudeRequest(parsed, t.UpstreamModelID) },
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
 			return forwardClaudeResponse(response, upstream, parsed.Stream, logicalModel, now)
 		},
@@ -45,6 +46,9 @@ func writeClaudeInferenceError(
 	message string,
 ) {
 	errorType := "api_error"
+	if status == 400 || status == 413 || status == 422 {
+		errorType = "invalid_request_error"
+	}
 	switch code {
 	case "validation_failed":
 		errorType = "invalid_request_error"
@@ -58,7 +62,7 @@ func writeClaudeInferenceError(
 		errorType = "overloaded_error"
 	}
 	body := map[string]any{
-		"type": "error", "error": map[string]string{"type": errorType, "message": message},
+		"type": "error", "error": map[string]string{"type": errorType, "message": message, "code": code},
 	}
 	if requestID := response.Header().Get("X-Request-ID"); requestID != "" {
 		response.Header().Set("request-id", requestID)

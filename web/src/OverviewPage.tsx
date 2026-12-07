@@ -1,3 +1,4 @@
+import PerformanceCard from './PerformanceCard';
 import {
   Activity,
   ArrowDownLeft,
@@ -7,14 +8,15 @@ import {
   KeyRound,
   RefreshCw,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { usePagePolling } from './pagePolling';
 import {
   adminErrorMessage,
   finishedSuccessRate,
   getOverview,
-  getRuntimePressure,
+  getPerformance,
   type OverviewReport,
-  type RuntimePressure,
+  type PerformanceSnapshot,
 } from './adminApi';
 import { pageHref } from './navigation';
 
@@ -23,49 +25,24 @@ const number = (value: number | undefined) => (value === undefined ? '—' : for
 
 export default function OverviewPage() {
   const [report, setReport] = useState<OverviewReport | null>(null);
-  const [pressure, setPressure] = useState<RuntimePressure | null>(null);
+  const [pressure, setPressure] = useState<PerformanceSnapshot | null>(null);
   const [pending, setPending] = useState(true);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
 
-  useEffect(() => {
-    let active = true;
-    let controller: AbortController | null = null;
-    const load = async () => {
-      if (document.hidden || controller) return;
-      controller = new AbortController();
-      const current = controller;
-      const timeout = window.setTimeout(() => current.abort(), 10000);
-      setPending(true);
-      const results = await Promise.allSettled([
-        getOverview(current.signal),
-        getRuntimePressure(undefined, current.signal),
-      ]);
-      window.clearTimeout(timeout);
-      controller = null;
-      if (!active) return;
-      if (results[0].status === 'fulfilled') setReport(results[0].value);
-      if (results[1].status === 'fulfilled') setPressure(results[1].value);
-      const failure = results.find((result) => result.status === 'rejected');
-      setError(failure?.status === 'rejected' ? adminErrorMessage(failure.reason) : '');
-      setPending(false);
-    };
-    void load();
-    const interval = window.setInterval(() => void load(), 30000);
-    const onVisible = () => {
-      if (!document.hidden) void load();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      active = false;
-      controller?.abort();
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [refresh]);
+  usePagePolling(async (signal, background) => {
+    if (!background) setPending(true);
+    const results = await Promise.allSettled([getOverview(signal), getPerformance(signal)]);
+    if (signal.aborted) return;
+    if (results[0].status === 'fulfilled') setReport(results[0].value);
+    if (results[1].status === 'fulfilled') setPressure(results[1].value);
+    const failure = results.find((r) => r.status === 'rejected');
+    setError(failure?.status === 'rejected' ? adminErrorMessage(failure.reason) : '');
+    setPending(false);
+  }, refresh);
 
   const usage = report?.usage;
-  const inflight = pressure?.targets.reduce((sum, target) => sum + target.inflight, 0);
+  const inflight = pressure?.inflight;
   const rate = usage ? finishedSuccessRate(usage) : null;
   const success = rate === null ? '—' : rate.toFixed(1) + '%';
   const coverage =
@@ -85,7 +62,7 @@ export default function OverviewPage() {
     },
     {
       label: '正在排队',
-      value: number(pressure?.queue.waiting),
+      value: number(pressure?.waiting),
       detail: inflight === undefined ? '尚未获取' : `${inflight} 个执行中`,
     },
     {
@@ -98,9 +75,7 @@ export default function OverviewPage() {
   return (
     <div className="page page--overview">
       <div className="overview-toolbar">
-        <div>
-          最近 24 小时 <small>每 30 秒刷新</small>
-        </div>
+        <div>最近 24 小时</div>
         <button
           className="button button--secondary"
           disabled={pending}
@@ -133,6 +108,7 @@ export default function OverviewPage() {
         ))}
       </section>
 
+      <PerformanceCard snapshot={pressure} />
       <div className="overview-columns">
         <section className="panel overview-usage">
           <div className="panel__heading">

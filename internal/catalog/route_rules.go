@@ -21,12 +21,18 @@ type RouteRule struct {
 }
 
 type RouteRequest struct {
+	ImageCount      int      `json:"image_count,omitempty"`
+	VideoCount      int      `json:"video_count,omitempty"`
 	KeyGroup        string   `json:"-"`
 	Capabilities    []string `json:"capabilities,omitempty"`
 	KeyID           string   `json:"key_id"`
 	Protocol        string   `json:"protocol"`
 	Endpoint        string   `json:"endpoint"`
 	EstimatedTokens int64    `json:"estimated_tokens"`
+}
+
+func (r RouteRequest) ValidCapabilities() bool {
+	return r.ImageCount >= 0 && r.VideoCount >= 0 && validCapabilities(r.Capabilities)
 }
 
 func ValidRouteProtocol(protocol, endpoint string) bool {
@@ -76,6 +82,30 @@ func encodeRules(rules []RouteRule, targets []RouteTargetInput) (string, error) 
 // ResolveRules filters the already authorized and healthy pool. A matched
 // empty pool stays unavailable even when another unmatched target is healthy.
 func (model DispatchModel) ResolveRules(input RouteRequest) (DispatchModel, int, error) {
+	for _, media := range []struct {
+		name        string
+		count       int
+		unavailable error
+	}{
+		{"vision", input.ImageCount, ErrVisionUnavailable}, {"video", input.VideoCount, ErrVideoUnavailable},
+	} {
+		if media.count == 0 && !slices.Contains(input.Capabilities, media.name) {
+			continue
+		}
+		if !slices.Contains(input.Capabilities, media.name) {
+			input.Capabilities = append(slices.Clone(input.Capabilities), media.name)
+		}
+		var eligible []DispatchTarget
+		for _, target := range model.Targets {
+			if eligibleByPolicy(target, RouteRule{RequiredCapabilities: []string{media.name}}) {
+				eligible = append(eligible, target)
+			}
+		}
+		model.Targets = eligible
+		if len(eligible) == 0 {
+			return model, 0, media.unavailable
+		}
+	}
 	for i, r := range model.Rules {
 		if r.KeyGroup != "" && r.KeyGroup != input.KeyGroup || !includesPolicyValues(input.Capabilities, r.Capabilities) || r.KeyID != "" && r.KeyID != input.KeyID || r.Protocol != "" && r.Protocol != input.Protocol || r.Endpoint != "" && r.Endpoint != input.Endpoint ||
 			input.EstimatedTokens < r.MinTokens || r.MaxTokens > 0 && input.EstimatedTokens > r.MaxTokens {
@@ -91,7 +121,43 @@ func (model DispatchModel) ResolveRules(input RouteRequest) (DispatchModel, int,
 		if len(eligible) == 0 {
 			return model, i + 1, ErrLogicalModelUnavailable
 		}
-		return model, i + 1, nil
+		return model.withMediaLimits(input, i+1)
 	}
-	return model, 0, nil
+	return model.withMediaLimits(input, 0)
+}
+
+// Apply the matched route's limits before scheduling, including on lease refresh.
+func (model DispatchModel) withMediaLimits(input RouteRequest, rule int) (DispatchModel, int, error) {
+	if input.ImageCount == 0 && input.VideoCount == 0 {
+		return model, rule, nil
+	}
+	var eligible []DispatchTarget
+	var acceptsImageCount bool
+	for _, t := range model.Targets {
+		var policy TargetPolicy
+		if t.PolicyJSON != "" && json.Unmarshal([]byte(t.PolicyJSON), &policy) != nil {
+			continue
+		}
+		if policy.MaxImages == 0 {
+			policy.MaxImages = 16
+		}
+		if policy.MaxVideos == 0 {
+			policy.MaxVideos = 1
+		}
+		if input.ImageCount > policy.MaxImages {
+			continue
+		}
+		acceptsImageCount = true
+		if input.VideoCount <= policy.MaxVideos {
+			eligible = append(eligible, t)
+		}
+	}
+	model.Targets = eligible
+	if len(eligible) > 0 {
+		return model, rule, nil
+	}
+	if !acceptsImageCount {
+		return model, rule, ErrImageLimit
+	}
+	return model, rule, ErrVideoLimit
 }

@@ -1,6 +1,6 @@
 # Gemini CLI 本地协议桥
 
-Gemini CLI 的自定义服务使用 Gemini 的 `streamGenerateContent`，不是 OpenAI Chat。客户端侧协议桥只监听 IPv4 回环，把 Gemini 文本轮次、客户端函数和 SSE 翻译成原网关的 Chat 请求。它不在服务器新增监听器、协议授权或数据库字段；每轮实际请求仍以已有 OpenAI scope、模型 ACL、调度、计量和账本执行。地址来自启动参数，不来自请求；只允许 HTTPS 或 HTTP 回环访问网关。客户端使用自有 Key，桥不持久化凭据、提示或响应，不执行工具，不透明重试。
+Gemini CLI 的自定义服务使用 Gemini 的 `streamGenerateContent`，不是 OpenAI Chat。客户端侧协议桥只监听 IPv4 回环，把 Gemini 文本、inlineData 图片与 MP4、客户端函数和 SSE 翻译成原网关的 Chat 请求。它不在服务器新增监听器、协议授权或数据库字段；每轮实际请求仍以已有 OpenAI scope、模型 ACL、调度、计量和账本执行。地址来自启动参数，不来自请求；只允许 HTTPS 或 HTTP 回环访问网关。客户端使用自有 Key，桥不持久化凭据、提示或响应，不执行工具，不透明重试。
 
 验收要求：严格限制请求大小、数组和流片段；不放行托管工具、任意 URL、安全策略或不可翻译参数；取消连接应中断上游；工具结果失配不能发起生成。模型信息只采用网关已验证的窗口，不能编造精确 token 计数。Gemini CLI 0.72.0 对普通自定义模型在客户端使用固定的 1,048,576 token 基准，不能仅靠 models.get 更新压缩策略。
 

@@ -266,6 +266,17 @@ func (adapter llamaCPPAdapter) DiscoverModels(ctx context.Context, client ProbeC
 			object, _ := decodeObject(props.Body)
 			slots, _ := positiveBoundedInteger(object["total_slots"], 1_000_000)
 			model.ReportedConcurrency = int(min(slots, 1024))
+			var caps struct {
+				Levels []string `json:"reasoning_effort_levels"`
+			}
+			if json.Unmarshal(object["chat_template_caps"], &caps) == nil && len(caps.Levels) <= 10 {
+				for _, level := range caps.Levels {
+					switch level {
+					case "none", "minimal", "low", "medium", "high", "xhigh", "max":
+						model.ReasoningLevels = append(model.ReasoningLevels, level)
+					}
+				}
+			}
 		}
 	}
 	return list, nil // Optional properties must not hide an otherwise available model.

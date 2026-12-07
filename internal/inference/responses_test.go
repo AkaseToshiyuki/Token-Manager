@@ -26,7 +26,7 @@ func TestResponsesRejectsUntranslatableRequests(t *testing.T) {
 	for _, fields := range []string{
 		`"store":true`, `"previous_response_id":"resp_x"`, `"conversation":"x"`, `"background":true`,
 		`"tools":[{"type":"web_search"}]`, `"tools":[{"type":"namespace","name":"n","tools":[]}]`,
-		`"reasoning":{"effort":"high"}`, `"text":{"format":{"type":"json_schema"}}`, `"include":["unrecognized"]`,
+		`"reasoning":{"effort":"invalid"}`, `"text":{"format":{"type":"json_schema"}}`, `"include":["unrecognized"]`,
 		`"tool_choice":"required"`, `"store":false,"store":true`,
 	} {
 		if _, _, e := translateResponses([]byte(`{"model":"m","input":"text",` + fields + "}")); e == nil {

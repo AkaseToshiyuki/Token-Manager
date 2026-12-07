@@ -43,6 +43,7 @@ type Options struct {
 	Billing            *billing.Repository
 	Alerts             *alerts.Repository
 	RuntimePressure    *scheduler.Broker
+	Performance        *PerformanceMonitor
 }
 
 // NewHandler returns the stage-one management API.
@@ -82,6 +83,7 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 		handler.registerIncidentRoutes(mux)
 	}
 	if options.RuntimePressure != nil && options.Catalog != nil {
+		mux.HandleFunc("GET /api/admin/v1/runtime/performance", handler.performance)
 		mux.HandleFunc("GET /api/admin/v1/settings/scheduler", handler.schedulerSettings)
 		mux.HandleFunc("PUT /api/admin/v1/settings/scheduler", handler.schedulerSettings)
 	}

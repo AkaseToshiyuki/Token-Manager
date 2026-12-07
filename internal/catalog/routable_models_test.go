@@ -140,3 +140,48 @@ func TestListRoutableLogicalModelsRejectsUntrustedGrantShape(t *testing.T) {
 		t.Fatalf("empty grants = %#v, %v", empty, err)
 	}
 }
+
+func TestRoutableModelsAdvertiseMediaConservatively(t *testing.T) {
+	repo, database, _, _ := newTestRepository(t)
+	ctx := context.Background()
+	_, models := createBackendModels(t, repo, "vision-test", "http://localhost:8700", "first", "second")
+	targets := []RouteTargetInput{
+		{PhysicalModelID: models[0].ID, Enabled: true, Weight: 1, MaxConcurrency: 1},
+		{PhysicalModelID: models[1].ID, Enabled: true, Weight: 1, MaxConcurrency: 1},
+	}
+	model, err := repo.CreateLogicalModel(ctx, CreateLogicalModelInput{Name: "local", Enabled: true, Targets: targets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(vision, video bool) {
+		t.Helper()
+		rows, err := repo.ListRoutableLogicalModels(ctx, []string{model.ID})
+		if err != nil || len(rows) != 1 || rows[0].SupportsVision != vision || rows[0].SupportsVideo != video {
+			t.Fatalf("want vision=%v video=%v, got %+v, %v", vision, video, rows, err)
+		}
+	}
+	run := func(q string, a ...any) {
+		t.Helper()
+		if _, err := database.DB().ExecContext(ctx, q, a...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(false, false)
+	run("UPDATE physical_models SET metadata_json=?", `{"capabilities":{"vision":{"state":"supported"}}}`)
+	check(true, false)
+	run("UPDATE route_targets SET policy=? WHERE physical_model_id=?", `{"capabilities":{"vision":false}}`, models[0].ID)
+	check(false, false)
+	run("UPDATE route_targets SET enabled=0 WHERE physical_model_id=?", models[0].ID)
+	check(true, false)
+	run("UPDATE physical_models SET metadata_json='{}'")
+	check(false, false)
+	run("UPDATE route_targets SET policy=? WHERE physical_model_id=?", `{"capabilities":{"vision":true}}`, models[1].ID)
+	check(true, false)
+	run("UPDATE physical_models SET metadata_json=?", `{"capabilities":{"video":{"state":"supported"}}}`)
+	check(true, true)
+	run("UPDATE route_targets SET policy=? WHERE physical_model_id=?", `{"capabilities":{"video":false}}`, models[1].ID)
+	check(false, false)
+	run("UPDATE physical_models SET metadata_json='{}'")
+	run("UPDATE route_targets SET policy=? WHERE physical_model_id=?", `{"capabilities":{"video":true}}`, models[1].ID)
+	check(false, true)
+}

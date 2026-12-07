@@ -182,3 +182,14 @@ func TestServiceDoesNotMeterUnauthorizedOrMissingLogicalModel(t *testing.T) {
 		t.Fatalf("response=%d meter requests=%+v", response.Code, meter.requests)
 	}
 }
+
+func TestToolCapabilityOnContinuation(t *testing.T) {
+	for _, msg := range []chatMessage{{Role: "tool", ToolCallID: "c"}, {Role: "assistant", ToolCalls: []chatToolCall{{}}}} {
+		if !(chatRequest{Messages: []chatMessage{msg}}).usesTools() {
+			t.Fatal("tool history lost capability")
+		}
+	}
+	if (chatRequest{Messages: []chatMessage{{Role: "user"}}}).usesTools() {
+		t.Fatal("text-only request gained tool capability")
+	}
+}

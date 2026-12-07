@@ -31,3 +31,9 @@ DSH 在 Chat 流中请求 include_usage。网关对外公布含完整输入和�
 ## 网关速度接口
 
 在同一 OpenAI 推理端口使用该 Key 调用 `GET /v1/stats?model=<逻辑模型名>`。返回该模型的 context_length（未知时省略）及本 Key 最近一小时内接受的最多 32 个成功 OpenAI 请求的统计。速度只计首末内容时间和上游计数都明确的样本；平均速度单位为千分之一 Token/s，TTFT 单位为微秒，缺测返回 null。DSH 自带速度显示使用客户端计时；此接口供直接核对网关读数。
+
+## DSH 思考档位
+
+DSH 自定义 OpenAI 提供方将 Low、Medium、High 作为 reasoning_effort 发送。设置中的 Off 不填 API 值时，DSH 0.2.1-rc.5 会省略该字段。对于携带 deepseek-harness 用户代理、派发到 vLLM / SGLang 的 Qwen3 系列请求，网关把这种省略转成 Qwen 模板的 enable_thinking=false；非 Off 档保留原始 effort 并开启模板思考。显式布尔开关可来自 Qwen 线格式或受限 chat_template_kwargs。原生模型和模板决定各档实际计算量。其他客户端省略思考设置时沿用后端默认值。
+
+Qwen3.8-Flash-Next 的当前模板只接受 low、medium、xhigh，DSH 的 High 对应该模板的 xhigh。固定 Thinking、Instruct-2507 和 Coder 变体保留各自模板行为。vLLM 上 DeepSeek-V3.1 系列使用模板的 thinking 布尔开关。llama.cpp 单模型读取 /props 的 chat_template_caps.reasoning_effort_levels；支持的档位发送 reasoning_effort。对于可切换的 Qwen3 模板，缺少原生强度档时沿用 llama.cpp 网页的 thinking_budget_tokens：Low 512、Medium 2048、High 8192。Off 发送 enable_thinking=false。[llama.cpp 网页请求实现](https://github.com/ggml-org/llama.cpp/blob/b12734/ui/apps/chat/src/lib/services/chat.service.ts)

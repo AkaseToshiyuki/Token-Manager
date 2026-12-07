@@ -1,6 +1,6 @@
 # TokenManager
 
-本工作树版本：**0.2.0**。使用 `tokenmanager --version` 检查已安装版本；变更见 [CHANGELOG.md](CHANGELOG.md)。见[七客户端、五后端的验收矩阵与部署门禁](docs/MAINSTREAM_INTEROP.md)及 [DSH 窗口更新步骤](docs/DSH_CONTEXT_WINDOW.md)。
+本工作树版本：**0.2.4**。[OpenCode 接入](docs/CLIENT_ACCEPTANCE.md#opencode-与本地-glm-路由) · [ZCode 接入](docs/HARNESS_INTEROP.md#zcode-与本地-glm-路由)。使用 `tokenmanager --version` 检查已安装版本；变更见 [CHANGELOG.md](CHANGELOG.md)。见[七客户端、五后端的验收矩阵与部署门禁](docs/MAINSTREAM_INTEROP.md)及 [DSH 窗口更新步骤](docs/DSH_CONTEXT_WINDOW.md)。
 
 TokenManager 是一个面向 llama.cpp、vLLM、SGLang 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
 
@@ -36,7 +36,7 @@ make deps
 make dev
 ```
 
-首次启动会在数据库同目录生成权限为 `0600` 的一次性 `setup-token` 文件（示例配置为 `./data/setup-token`）。打开管理面后输入该 token，创建至少 12 个字符的 Owner 密码；成功事务会永久关闭初始化入口、删除 token 文件并自动建立管理会话。数据库只保存 setup token、会话和 CSRF token 的 SHA-256 摘要，管理员密码使用受并发限制的 Argon2id 保存。
+首次启动会在数据库同目录生成权限为 `0600` 的一次性 `setup-token` 文件（示例配置为 `./data/setup-token`）。打开管理面后输入该 token，创建至少 8 个字符的 Owner 密码；成功事务会永久关闭初始化入口、删除 token 文件并自动建立管理会话。数据库只保存 setup token、会话和 CSRF token 的 SHA-256 摘要，管理员密码使用受并发限制的 Argon2id 保存。
 
 忘记 Owner 密码时，通过 TTY 交互输入两次新密码：
 

@@ -11,6 +11,7 @@ import (
 )
 
 func (handler *handler) registerUsageRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/admin/v1/key-activity", handler.keyActivity)
 	mux.HandleFunc("GET /api/admin/v1/settings/statistics-retention", handler.statisticsRetention)
 	mux.HandleFunc("PUT /api/admin/v1/settings/statistics-retention", handler.statisticsRetention)
 	mux.HandleFunc("GET /api/admin/v1/overview", handler.getOverview)
@@ -120,4 +121,17 @@ func (h *handler) statisticsRetention(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, v)
+}
+
+func (handler *handler) keyActivity(w http.ResponseWriter, r *http.Request) {
+	if _, err := handler.authorizeOwnerRead(r); err != nil {
+		handler.writeAPIKeyAuthError(w, err)
+		return
+	}
+	items, err := handler.metering.KeyActivity(r.Context())
+	if err != nil {
+		writeError(w, 500, "internal_error", "无法读取 Key 活跃度")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": items})
 }

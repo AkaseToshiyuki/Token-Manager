@@ -576,3 +576,11 @@ func setupTestOwner(t *testing.T, service *Service, tokenPath string) Authentica
 	}
 	return result
 }
+
+func TestNumericPasswordMinimum(t *testing.T) {
+	for password, valid := range map[string]bool{"13572468": true, "1357246": false, "一二三四五六七": false, "一二三四五六七八": true} {
+		if (validatePassword(password) == nil) != valid {
+			t.Fatalf("unexpected validation for %d runes", len([]rune(password)))
+		}
+	}
+}

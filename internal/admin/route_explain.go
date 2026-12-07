@@ -18,9 +18,12 @@ func (h *handler) explainRouting(w http.ResponseWriter, r *http.Request) {
 	if !h.decodeJSON(w, r, &input) {
 		return
 	}
-	if input.KeyID == "" || input.Protocol == "" || input.Endpoint == "" || input.EstimatedTokens < 0 || !catalog.ValidRouteProtocol(input.Protocol, input.Endpoint) {
+	if !input.ValidCapabilities() || input.KeyID == "" || input.Protocol == "" || input.Endpoint == "" || input.EstimatedTokens < 0 || !catalog.ValidRouteProtocol(input.Protocol, input.Endpoint) {
 		writeError(w, 400, "validation_failed", "试算参数无效")
 		return
+	}
+	if !slices.Contains(input.Capabilities, "chat_completions") {
+		input.Capabilities = append(input.Capabilities, "chat_completions")
 	}
 	type target struct {
 		ID    string `json:"id"`
@@ -56,7 +59,7 @@ func (h *handler) explainRouting(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		dispatch, result.Rule, err = dispatch.ResolveRules(input)
 	}
-	if errors.Is(err, catalog.ErrLogicalModelUnavailable) || errors.Is(err, catalog.ErrLogicalModelNotFound) {
+	if errors.Is(err, catalog.ErrVisionUnavailable) || errors.Is(err, catalog.ErrLogicalModelUnavailable) || errors.Is(err, catalog.ErrLogicalModelNotFound) {
 		result.Reason = "no_targets"
 		writeJSON(w, 200, result)
 		return

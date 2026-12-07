@@ -10,6 +10,8 @@ import (
 )
 
 type TargetPolicy struct {
+	MaxImages    int             `json:"max_images,omitempty"`
+	MaxVideos    int             `json:"max_videos,omitempty"`
 	Tags         []string        `json:"tags,omitempty"`
 	Capabilities map[string]bool `json:"capabilities,omitempty"`
 }
@@ -24,7 +26,7 @@ func validCapabilities(values []string) bool {
 	seen := map[string]bool{}
 	for _, v := range values {
 		switch v {
-		case "chat_completions", "streaming", "tool_calling", "vision":
+		case "chat_completions", "streaming", "tool_calling", "vision", "video":
 		default:
 			return false
 		}
@@ -51,6 +53,9 @@ func validTags(tags []string) bool {
 }
 
 func (p TargetPolicy) encode() (string, error) {
+	if p.MaxImages < 0 || p.MaxVideos < 0 {
+		return "", fmt.Errorf("%w: negative media limit", ErrInvalidInput)
+	}
 	if !validTags(p.Tags) {
 		return "", fmt.Errorf("%w: invalid target tags", ErrInvalidInput)
 	}

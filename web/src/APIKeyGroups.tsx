@@ -1,3 +1,4 @@
+import { usePagePolling, withSignal } from './pagePolling';
 import { useState } from 'react';
 import {
   adminErrorMessage,
@@ -198,8 +199,10 @@ export default function APIKeyGroups({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loaded, setLoaded] = useState(false);
-  const reload = async () => {
-    const next = await listAPIKeyGroups();
+  const [dirty, setDirty] = useState(false);
+  const reload = async (signal?: AbortSignal) => {
+    const next = await listAPIKeyGroups(signal ? withSignal(signal) : undefined);
+    if (signal?.aborted) return;
     setGroups(next);
     setLoaded(true);
     setSelected((id) => (next.some((item) => item.id === id) ? id : (next[0]?.id ?? '')));
@@ -213,6 +216,7 @@ export default function APIKeyGroups({
       await reload();
       if (mutation) {
         await onChanged();
+        setDirty(false);
         setNotice('分组操作已保存。');
       }
     } catch (cause) {
@@ -227,9 +231,25 @@ export default function APIKeyGroups({
       setBusy(false);
     }
   };
+  usePagePolling(
+    async (signal) => {
+      try {
+        await reload(signal);
+      } catch (e) {
+        if (!signal.aborted) setError(adminErrorMessage(e));
+      }
+    },
+    0,
+    open,
+    busy || dirty,
+  );
   const group = groups.find((item) => item.id === selected);
   return (
-    <section className="panel key-groups" aria-label="API Key 分组">
+    <section
+      onChangeCapture={() => setDirty(true)}
+      className="panel key-groups"
+      aria-label="API Key 分组"
+    >
       <div className="key-list__heading">
         <h2>分组管理</h2>
         <button
@@ -238,7 +258,7 @@ export default function APIKeyGroups({
           disabled={busy}
           onClick={() => {
             setOpen(!open);
-            if (!open) void run(async () => {}, false);
+            setDirty(false);
           }}
         >
           {open ? '收起分组' : '管理分组'}

@@ -2,28 +2,10 @@
 import {spawn} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 
+import {discoverModel} from './model_discovery.mjs';
+
 export async function discoverWindow(base, model, key) {
-  const url = new URL(base);
-  const local = ['127.0.0.1','[::1]'].includes(url.hostname);
-  if ((!local || url.protocol !== 'http:') && url.protocol !== 'https:') throw Error('Use TLS or literal HTTP loopback.');
-  if (url.username || url.password || url.search || url.hash || !/^\/v1\/?$/.test(url.pathname))
-    throw Error('Expected an OpenAI listener URL ending in /v1, without credentials, query or fragment.');
-  if (!model || model.length > 128 || !key || key.length > 4096 || /[\r\n]/.test(key)) throw Error('Set TOKENMANAGER_MODEL and TOKENMANAGER_API_KEY.');
-  url.pathname='/v1/models';
-  const res=await fetch(url,{headers:{authorization:'Bearer '+key},redirect:'error',signal:AbortSignal.timeout(5000)});
-  if (!res.ok || !res.body) {await res.body?.cancel().catch(()=>{});throw Error('Model discovery failed; check the listener, TLS and key grant.');}
-  const reader=res.body.getReader();const chunks=[];let bytes=0;
-  try { for (;;) {
-    const {value,done}=await reader.read();if(done)break;
-    bytes+=value.length;if(bytes>4*1024*1024)throw Error('Model directory exceeds limit.');
-    chunks.push(value);
-  }} finally {await reader.cancel().catch(()=>{});}
-  let body;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw Error('Malformed model directory.');}
-  const rows=Array.isArray(body.data) ? body.data.filter(row=>row?.id===model) : [];
-  const n=rows[0]?.context_length;
-  if(rows.length!==1 || !Number.isSafeInteger(n) || n<1 || n>2147483647)
-    throw Error('No verified runtime window for the selected authorized logical model; refresh backend discovery.');
-  return n;
+  return (await discoverModel(base, model, key)).context_length;
 }
 
 export function localCodexConfig(base,model,window,keyName='TOKENMANAGER_API_KEY') {
