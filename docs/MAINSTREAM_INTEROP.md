@@ -16,7 +16,7 @@
 | [Codex CLI 0.170.0](CODEX_RESPONSES.md) | 无状态 Responses → Chat；exec/resume、流式函数参数、app-server 工具结果、interrupt 到上游 | 启动器读取授权目录的窗口；8192 在客户端报告有效 7782。不含托管工具/加密状态。 |
 | [Claude Code 2.1.258](CLIENT_ACCEPTANCE.md) | Messages；实际 Read、历史与结果续轮、SIGINT 到上游 | 限已验证协商标签；不宣称原生精确 token 计数。 |
 | [Gemini CLI 0.72.0](GEMINI_LOCAL.md) | 回环协议桥；真实 read_file 及回传、文本分片、SIGINT 到上游 | 目录只公开可信窗口。客户端未知模型有固定基准，须按实际窗口设置压缩阈值；未测长会话摘要。 |
-| [OpenCode 1.19.6](CLIENT_ACCEPTANCE.md) | 自定义 OpenAI 端点；实际文件工具、上下文续轮、取消到上游 | 自定义模型设置须和实际窗口一致。 |
+| [OpenCode 1.19.6](CLIENT_ACCEPTANCE.md) | GLM 配置生成、流式文件工具续轮、恢复会话、图片输入和取消 | 通过[接入步骤](CLIENT_ACCEPTANCE.md#opencode-与本地-glm-路由)读取路由窗口与图片能力。 |
 | [Cline CLI 3.0.76](CLIENT_ACCEPTANCE.md) | 交互审批一次固定文件读取；结果、上下文、取消到上游 | CLI 实测，不代表 IDE 插件；未测近窗口上限压缩。 |
 | [Aider 0.86.2](CLIENT_ACCEPTANCE.md) | 流式 ask、恢复历史、whole 格式编辑临时文件、取消到上游 | 采用客户端编辑协议与模型 metadata，不冒称 function calling。 |
 | [DSH 0.2.1-rc.5](DSH_CONTEXT_WINDOW.md) | 实装发现器、pi-ai adapter 与压缩插件；多轮对话、工具、部分文本后 abort，网关仅一次 canceled 结算 | 8192 实际入模、6143/6144 阈值；已有配置需更新。不是 DSH 桌面 UI 的自动验收。 |

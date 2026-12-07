@@ -38,3 +38,22 @@ func TestChatAffinityAcrossReplayAndKeys(t *testing.T) {
 		t.Fatal("leaked routing hint")
 	}
 }
+
+func TestOpenCodeSessionHeaderFallback(t *testing.T) {
+	req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	chat := chatRequest{Model: "route"}
+	req.Header.Set("X-Session-ID", "session-a")
+	want := sessionAffinity(req, "key", chat)
+	req.Header.Set("X-OpenCode-Session-Id", "session-b")
+	if want == "" || sessionAffinity(req, "key", chat) != want {
+		t.Fatal("standard session header lost priority")
+	}
+	req.Header.Del("X-Session-ID")
+	if sessionAffinity(req, "key", chat) == want {
+		t.Fatal("distinct sessions share affinity")
+	}
+	req.Header.Set("X-OpenCode-Session-Id", "session-a")
+	if sessionAffinity(req, "key", chat) != want || sessionAffinity(req, "other-key", chat) == want {
+		t.Fatal("OpenCode session affinity must survive header changes and stay scoped to the API key")
+	}
+}

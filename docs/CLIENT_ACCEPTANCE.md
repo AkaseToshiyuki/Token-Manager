@@ -40,3 +40,24 @@ Messages 可接受客户端发出的字面查询 `?beta=true`，及普通编码�
 真实 CLI 验证四件事：`ask` 模式分片回答，`--restore-chat-history` 重启后下一次上游请求仍包含前轮助手内容和只读文件，`whole` 编辑格式将固定文本实际写入唯一临时文件，SIGINT 中断在 5 秒内传到测试上游。Git、自动提交、lint、测试、shell 建议及遥测均关闭；未测试第三方编辑插件或大上下文压缩。
 
 复现：指定 `TOKENMANAGER_AIDER_CLI`（独立环境内的 `aider` 入口）与 `TOKENMANAGER_SOCKET_WRAPPER`，运行 `go test ./internal/inference -run '^TestAiderCLI$' -count=1 -v`。测试使用自备的合成模型 metadata，使客户端无需联网刷新模型列表。
+
+## OpenCode 与本地 GLM 路由
+
+从 0.2.4 起，OpenCode 1.19.6 可使用本地 GLM-5.3-Flash 配置生成器。准备 Node 22+ 与 OpenAI scope 推理 Key。生成器从授权模型目录读取 `context_length` 和 `supports_vision`。输出上限取 32768 与窗口一半中的较小值；主模型与小模型均指向所选逻辑模型。普通请求默认 high，`--variant` 可选 off、low、medium、high、max。生成的配置使用环境变量引用 Key，可供 CLI 和读取同一配置的客户端使用。
+
+~~~bash
+export TOKENMANAGER_BASE_URL='http://127.0.0.1:19091/v1'
+export TOKENMANAGER_MODEL='glmlocal'
+read -rs -p 'TokenManager API Key: ' TOKENMANAGER_API_KEY; echo
+export TOKENMANAGER_API_KEY
+mkdir -p "$HOME/.config/tokenmanager"
+export OPENCODE_CONFIG="$HOME/.config/tokenmanager/opencode-glm.json"
+node scripts/opencode_glm_profile.mjs "$OPENCODE_CONFIG"
+opencode run --variant off '你好'
+~~~
+
+示例回环地址可通过 `ssh -N -L 127.0.0.1:19091:127.0.0.1:9091 xulab@192.168.50.54` 连接。也可以使用 HTTPS 推理入口。运行 OpenCode 时保留 Key 环境变量。生成器只创建新文件；路由窗口或能力变化后，可生成新配置并切换路径。OpenCode 1.19.6 的 `run --file` 能发送 PNG 等图片；选用 MP4 会在客户端读文件阶段报错。配置只声明该入口已支持的媒体类型。
+
+OpenCode 的标准会话头和专用 `X-OpenCode-Session-Id` 均可保持多轮路由亲和性。多个会话头同时存在时，沿用网关的标准会话头优先级。
+
+GLM-5.3-Flash 当前映射为 off → low 加零思考预算，low → low，medium 和 high → high，max → max。

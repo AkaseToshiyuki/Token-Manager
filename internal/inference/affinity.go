@@ -19,7 +19,7 @@ var sessionHashKey = func() [32]byte {
 func sessionAffinity(request *http.Request, keyID string, chat chatRequest) string {
 	var seed []byte
 	source := "session"
-	for _, name := range []string{"X-Session-Affinity", "X-Session-ID", "Session_Id"} {
+	for _, name := range []string{"X-Session-Affinity", "X-Session-ID", "Session_Id", "X-OpenCode-Session-Id"} {
 		v := strings.TrimSpace(request.Header.Get(name))
 		if v != "" && len(v) <= 512 {
 			seed = []byte(v)
