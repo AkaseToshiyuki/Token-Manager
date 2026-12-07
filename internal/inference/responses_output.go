@@ -23,6 +23,7 @@ type responseRelay struct {
 	now                           func() time.Time
 	created                       int64
 	seq                           int
+	prompt                        streamPromptUsage
 	obs                           responseObservation
 	text                          strings.Builder
 	message                       bool
@@ -91,7 +92,11 @@ func forwardResponses(w http.ResponseWriter, u upstreamhttp.StreamingResponse, m
 func (s *responseRelay) document(status string, output []any) responseMap {
 	var usage any
 	if s.obs.UsageObserved {
-		usage = responseMap{"input_tokens": s.obs.InputTokens, "output_tokens": s.obs.OutputTokens, "total_tokens": s.obs.InputTokens + s.obs.OutputTokens}
+		counts := responseMap{"input_tokens": s.obs.InputTokens, "output_tokens": s.obs.OutputTokens, "total_tokens": s.obs.InputTokens + s.obs.OutputTokens}
+		if s.prompt.read != nil && s.prompt.input == s.obs.InputTokens {
+			counts["input_tokens_details"] = responseMap{"cached_tokens": *s.prompt.read}
+		}
+		usage = counts
 	}
 	var incomplete any
 	if status == "incomplete" {
@@ -247,11 +252,16 @@ func (s *responseRelay) consume(raw []byte) error {
 	} else if chunk.ID != "" && s.upstreamID != chunk.ID {
 		return errInvalidUpstreamResponse
 	}
-	in, out, seen, e := responseUsageTokens(chunk.Usage)
+	meta, e := decodeUsage(chunk.Usage)
 	if e != nil {
 		return e
 	}
-	if seen {
+	in, out, e := meta.totals(false)
+	if e != nil {
+		return e
+	}
+	s.prompt.observe(meta)
+	if meta.complete() {
 		s.obs.InputTokens = in
 		s.obs.OutputTokens = out
 		s.obs.UsageObserved = true

@@ -68,3 +68,9 @@ zcode
 如使用示例回环地址，先用 `ssh -N -L 127.0.0.1:19091:127.0.0.1:9091 xulab@192.168.50.54` 建立隧道。生成文件包含推理 Key，保存在工作区与版本库之外。配置使用 OpenAI Chat Completions，提供关闭、低、中、高和最大档，默认高档；输出上限取 32768 与窗口一半中的较小值。模型窗口或能力变更后，生成新文件并切换配置路径。ZCode CLI 的 Read 工具读取图片和 MP4 后通过用户消息中的 image_url、video_url 分别回传附件。
 
 本地自动回归可设置 `TOKENMANAGER_ZCODE_BUNDLE` 为官方构建的 `zcode.cjs` 绝对路径，再运行 `go test ./internal/inference -run '^TestInstalledZCodeToolRoundTrip$' -count=1 -v`。测试为客户端创建独立配置，检查文件读取工具的流式分片、调用 ID 和续轮答案。
+
+### 前缀缓存读取量
+
+Chat Completions 的逐请求命中数使用 `usage.prompt_tokens_details.cached_tokens`。对报告 `usage.prompt_cache_hit_tokens` 或顶层 `usage.cached_tokens` 的后端，网关同时补充标准字段。Responses 将命中数放在 `usage.input_tokens_details.cached_tokens`；Messages 以 `cache_read_input_tokens` 报告命中，并从普通 `input_tokens` 中扣除已单列的缓存读写量。流式客户端应读取结束事件的 usage。计量和账单仍使用上游总输入量。
+
+缺少逐请求明细时，网关省略对应字段。数值 0 表示上游明确报告零命中；TTFT 和实例级累计指标均不能用来填补单次请求。vLLM 提供 `--enable-prompt-tokens-details` 启动选项；开关生效后可用两次相同前缀的请求核对 SSE usage。DSH 的 pi-ai 适配器和 ZCode 的 OpenAI-compatible 适配器均读取 Chat 的标准字段，客户端统计页可能将缺失计为零。

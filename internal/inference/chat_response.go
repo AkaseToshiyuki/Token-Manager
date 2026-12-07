@@ -11,7 +11,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
@@ -272,13 +271,20 @@ func rewriteResponseDocument(
 	}
 	document["model"] = encodedModel
 	usage, usageExists := document["usage"]
-	inputTokens, outputTokens, observed, err := responseUsageTokens(usage)
+	meta, err := decodeUsage(usage)
+	if err != nil {
+		return nil, 0, 0, false, false, err
+	}
+	inputTokens, outputTokens, err := meta.totals(false)
+	observed := meta.complete()
 	if err != nil {
 		return nil, 0, 0, false, false, err
 	}
 	hideUsage := !exposeUsage || (!requireChoices && usageExists && !observed && !bytes.Equal(usage, []byte("null")))
 	if hideUsage {
 		delete(document, "usage")
+	} else if observed {
+		document["usage"] = meta.canonicalChatUsage(usage, inputTokens)
 	}
 	rewritten, err := json.Marshal(document)
 	if err != nil {
@@ -330,34 +336,4 @@ func contentInChoices(raw json.RawMessage) bool {
 		}
 	}
 	return false
-}
-
-func responseUsageTokens(raw json.RawMessage) (int64, int64, bool, error) {
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return 0, 0, false, nil
-	}
-	var usage struct {
-		PromptTokens     *int64 `json:"prompt_tokens"`
-		CompletionTokens *int64 `json:"completion_tokens"`
-	}
-	if err := json.Unmarshal(raw, &usage); err != nil {
-		return 0, 0, false, errInvalidUpstreamResponse
-	}
-	if usage.PromptTokens != nil && *usage.PromptTokens < 0 || usage.CompletionTokens != nil && *usage.CompletionTokens < 0 {
-		return 0, 0, false, errInvalidUpstreamResponse
-	}
-	var inputTokens, outputTokens int64
-	if usage.PromptTokens != nil {
-		inputTokens = *usage.PromptTokens
-	}
-	if usage.CompletionTokens != nil {
-		outputTokens = *usage.CompletionTokens
-	}
-	if inputTokens > metering.MaximumMeteredTokens || outputTokens > metering.MaximumMeteredTokens {
-		return 0, 0, false, errInvalidUpstreamResponse
-	}
-	if usage.PromptTokens == nil || usage.CompletionTokens == nil {
-		return inputTokens, outputTokens, false, nil
-	}
-	return inputTokens, outputTokens, true, nil
 }
