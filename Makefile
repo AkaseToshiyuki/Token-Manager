@@ -54,7 +54,7 @@ test-web: ## 运行前端单元测试
 
 .PHONY: test-harness-bridges
 test-harness-bridges: ## 用 Node 22+ 测试客户端启动器和 Gemini 协议桥（仅回环）
-	node --test scripts/codex_local.test.mjs scripts/gemini_wire.test.mjs scripts/gemini_bridge.test.mjs
+	node --test scripts/zcode_glm_profile.test.mjs scripts/codex_local.test.mjs scripts/gemini_wire.test.mjs scripts/gemini_bridge.test.mjs
 
 test-install: ## 运行安装与服务脚本回归测试
 	./scripts/install_test.sh
