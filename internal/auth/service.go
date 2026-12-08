@@ -831,6 +831,23 @@ func writeSecretFile(path, token string) error {
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close setup token file: %w", err)
 	}
+	// 与 masterkey 写盘对齐：目录项落盘后才算持久化成功。否则数据库已提交
+	// digest 而文件在崩溃中丢失时，服务将因 digest 不一致永远拒绝启动。
+	if err := syncDirectory(directory); err != nil {
+		return err
+	}
 	removeOnFailure = false
+	return nil
+}
+
+func syncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open setup token directory for sync: %w", err)
+	}
+	defer directory.Close()
+	if err := directory.Sync(); err != nil {
+		return fmt.Errorf("sync setup token directory: %w", err)
+	}
 	return nil
 }
