@@ -1,5 +1,15 @@
 # 发行记录
 
+## 0.2.5
+
+源码审查修复批次（0.2.4 基线全量审查 + 实证缺陷）：
+
+- 推理面不再把上游合法形态误判为错误：`"error": null` 空错误帧（部分网关包装器常见）四个协议路径均放行；9092 非流式容忍缺失 usage（与流式及 chat 对齐，缺账不记账）；`tool_result.content` 为 `null`/`[]` 与字段省略等价；assistant 消息中 `tool_use` 之后的 text 块放行；reasoning 目标返回 `content: null` 时输出空 `content` 数组而非 502。
+- Claude 流式 `message_start` 即记录首帧时间，推理-only 流的 TTFT 指标不再缺测。
+- 上游拨号对多地址主机在单地址超时后继续尝试剩余地址；流式推理复用构造期建好的共享连接池，keep-alive/TLS 连接跨请求存活。
+- macOS 兼容：serving 实例锁改为按数据库 inode 键控的旁路锁文件。原实现对数据库文件本体 flock，在 macOS（XNU 将 flock 与 POSIX 建议锁并入同一锁表）上与 sqlite 驱动互斥，服务无法启动；Linux 行为不变。
+- 持久化与审计加固：setup token 写盘后对父目录 fsync（与 masterkey 对齐）；密码轮换竞态导致的登录拒绝补审计事件（独立事务，不计失败锁定）。
+
 ## 0.2.4
 
 - 增加 OpenCode 1.19.6 的本地 GLM 配置生成器，按授权逻辑模型设置窗口、图片输入和思考档位，使用环境变量读取推理 Key。
