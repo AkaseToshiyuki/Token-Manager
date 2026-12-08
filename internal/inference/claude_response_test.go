@@ -161,9 +161,9 @@ func TestForwardClaudeSSEDoesNotAppendJSONAfterStartedFailure(t *testing.T) {
 	}
 }
 
-func TestForwardClaudeRejectsUnsupportedChoicesAndMissingUsage(t *testing.T) {
+func TestForwardClaudeRejectsUnsupportedChoices(t *testing.T) {
 	tests := []string{
-		`{"id":"x","choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}`,
+		`{"id":"x","choices":[{"message":{"content":{"unexpected":"shape"}},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
 		`{"id":"x","choices":[{"message":{"content":"x","tool_calls":[{"id":"secret"}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
 		`{"id":"x","choices":[{"message":{"content":"x"},"finish_reason":"unknown"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
 	}
@@ -173,5 +173,20 @@ func TestForwardClaudeRejectsUnsupportedChoicesAndMissingUsage(t *testing.T) {
 		if !errors.Is(err, errInvalidUpstreamResponse) || response.Body.Len() != 0 {
 			t.Fatalf("body=%s response=%q err=%v", body, response.Body.String(), err)
 		}
+	}
+}
+
+// 与流式路径及 chat 协议对齐：usage 缺失不再整体拒绝，照常出帧但不记账。
+func TestForwardClaudeJSONToleratesMissingUsage(t *testing.T) {
+	response := httptest.NewRecorder()
+	observation, err := forwardClaudeJSON(response,
+		strings.NewReader(`{"id":"x","choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}`),
+		"logical/chat", time.Now)
+	if err != nil || !observation.Started || observation.UsageObserved ||
+		observation.InputTokens != 0 || observation.OutputTokens != 0 {
+		t.Fatalf("observation=%+v err=%v", observation, err)
+	}
+	if !strings.Contains(response.Body.String(), `"usage":{"input_tokens":0,"output_tokens":0}`) {
+		t.Fatalf("usage frame = %s", response.Body.String())
 	}
 }

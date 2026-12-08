@@ -91,15 +91,20 @@ func forwardClaudeJSON(
 	if err != nil {
 		return responseObservation{}, err
 	}
-	inputTokens, outputTokens, err := document.Usage.totals(true)
+	inputTokens, outputTokens, err := document.Usage.totals(false)
 	if err != nil {
 		return responseObservation{}, err
+	}
+	// 与流式路径对齐：上游可以不回 usage，此时照常出帧，仅不记账。
+	usageCounts := map[string]int64{"input_tokens": inputTokens, "output_tokens": outputTokens}
+	if document.Usage != nil {
+		usageCounts = document.Usage.counts(inputTokens).messagesUsage(inputTokens, outputTokens)
 	}
 	encoded, err := json.Marshal(map[string]any{
 		"id": claudeMessageID(document.ID), "type": "message", "role": "assistant",
 		"content": content,
 		"model":   logicalModel, "stop_reason": stopReason, "stop_sequence": nil,
-		"usage": document.Usage.counts(inputTokens).messagesUsage(inputTokens, outputTokens),
+		"usage": usageCounts,
 	})
 	if err != nil {
 		return responseObservation{}, errInvalidUpstreamResponse
@@ -110,7 +115,8 @@ func forwardClaudeJSON(
 	response.WriteHeader(http.StatusOK)
 	observation := responseObservation{
 		Started:     true,
-		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: true,
+		InputTokens: inputTokens, OutputTokens: outputTokens,
+		UsageObserved: document.Usage.complete(),
 	}
 	if _, err := response.Write(encoded); err != nil {
 		return observation, err
