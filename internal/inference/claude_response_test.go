@@ -36,6 +36,25 @@ func TestForwardClaudeJSONMapsTextStopAndUsage(t *testing.T) {
 	}
 }
 
+func TestForwardClaudeJSONAcceptsNullContentFromReasoningTarget(t *testing.T) {
+	// 推理后端把预算耗在推理通道时返回 content: null（finish_reason "length"）。
+	// 这是有效的空消息，必须返回 200 + 空 content 数组，而不是 502 upstream_error。
+	response := httptest.NewRecorder()
+	observation, err := forwardClaudeResponse(response, upstreamhttp.StreamingResponse{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+		Body: strings.NewReader(`{"id":"chatcmpl-2","model":"physical-secret","choices":[{"message":{"role":"assistant","content":null,"tool_calls":null},"finish_reason":"length"}],"usage":{"prompt_tokens":17,"completion_tokens":32,"total_tokens":49}}`),
+	}, false, "logical/chat", time.Now)
+	if err != nil || !observation.Completed || observation.InputTokens != 17 || observation.OutputTokens != 32 {
+		t.Fatalf("observation=%+v err=%v", observation, err)
+	}
+	body := response.Body.String()
+	for _, expected := range []string{`"type":"message"`, `"content":[]`, `"stop_reason":"max_tokens"`, `"output_tokens":32`} {
+		if !strings.Contains(body, expected) {
+			t.Fatalf("response missing %s: %s", expected, body)
+		}
+	}
+}
+
 func TestForwardClaudeSSEMapsNamedEventSequence(t *testing.T) {
 	upstream := "data: {\"id\":\"chatcmpl-1\",\"model\":\"physical-secret\",\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n" +
 		"data: {\"id\":\"chatcmpl-1\",\"model\":\"physical-secret\",\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n" +
