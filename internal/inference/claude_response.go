@@ -213,6 +213,9 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		}); err != nil {
 			return err
 		}
+		// message_start 即首帧：推理模型可能长时间只有 reasoning delta，
+		// 计时口径与 chat 路径对齐，避免 TTFT 缺测。
+		state.observation.delivered(state.now())
 		state.opened = true
 	}
 	if len(chunk.Choices) == 0 {

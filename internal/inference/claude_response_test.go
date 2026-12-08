@@ -145,6 +145,22 @@ func TestForwardClaudeJSONAcceptsNullErrorField(t *testing.T) {
 	}
 }
 
+// 流式路径同样不得把 "error": null 当错误帧；message_start 即首帧，
+// 推理-only 流的 TTFT 不得缺测。
+func TestForwardClaudeSSEAcceptsNullErrorFieldAndTimesFirstFrame(t *testing.T) {
+	response := httptest.NewRecorder()
+	body := "data: {\"id\":\"x\",\"error\":null,\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
+		"data: {\"id\":\"x\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1}}\n\n" +
+		"data: [DONE]\n\n"
+	observation, err := forwardClaudeSSE(response, strings.NewReader(body), "logical/chat", time.Now)
+	if err != nil || !observation.Completed || observation.FirstTokenAt.IsZero() {
+		t.Fatalf("observation=%+v err=%v", observation, err)
+	}
+	if !strings.Contains(response.Body.String(), "message_start") || !strings.Contains(response.Body.String(), `"text":"hi"`) {
+		t.Fatalf("stream = %s", response.Body.String())
+	}
+}
+
 func TestForwardClaudeSSEDoesNotAppendJSONAfterStartedFailure(t *testing.T) {
 	before := httptest.NewRecorder()
 	observation, err := forwardClaudeSSE(before, strings.NewReader("event: message\n\n"), "logical/chat", time.Now)
