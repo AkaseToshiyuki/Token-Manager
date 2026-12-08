@@ -293,6 +293,50 @@ func TestDialRevalidatesDNSAndBlocksRebinding(t *testing.T) {
 	}
 }
 
+// DNS 返回多条地址时，排前地址超时（如 SYN 被丢）不得放弃其余健康地址；
+// 全部穷尽后再按最后错误分类。
+func TestDialTriesRemainingAddressesAfterTimeout(t *testing.T) {
+	t.Parallel()
+
+	observed := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		observed <- request.URL.RequestURI()
+		_, _ = io.WriteString(writer, "ok")
+	}))
+	defer server.Close()
+	port := testServerPort(t, server)
+
+	resolver := &scriptedResolver{replies: []resolverReply{
+		{addresses: []netip.Addr{netip.MustParseAddr("10.255.255.1"), netip.MustParseAddr("127.0.0.1")}},
+	}}
+	dialer := &net.Dialer{}
+	client, err := New(context.Background(), "http://backend.test:"+port, Options{
+		Resolver: resolver,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			// 模拟排在前列的地址对 SYN 丢包：立即以连接超时失败。
+			if strings.HasPrefix(address, "10.255.255.1:") {
+				return nil, context.DeadlineExceeded
+			}
+			return dialer.DialContext(ctx, network, address)
+		},
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer client.CloseIdleConnections()
+
+	response, err := client.Get(context.Background(), Request{Path: "/v1/models", MaxBodyBytes: 1024})
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	if response.StatusCode != http.StatusOK || string(response.Body) != "ok" {
+		t.Fatalf("Get() response = %#v", response)
+	}
+	if got := <-observed; got != "/v1/models" {
+		t.Fatalf("request URI = %q", got)
+	}
+}
+
 func TestGetDialsValidatedIPAndPreservesHost(t *testing.T) {
 	t.Parallel()
 

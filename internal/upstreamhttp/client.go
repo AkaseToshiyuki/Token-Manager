@@ -392,6 +392,7 @@ func (client *Client) dialContext(ctx context.Context, network, address string) 
 		return nil, err
 	}
 
+	var lastDialErr error
 	for _, approved := range addresses {
 		connectContext, cancel := context.WithTimeout(ctx, client.connect)
 		connection, dialErr := client.dial(connectContext, network, net.JoinHostPort(approved.String(), port))
@@ -402,9 +403,15 @@ func (client *Client) dialContext(ctx context.Context, network, address string) 
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(dialErr, context.Canceled) {
 			return nil, newError(CodeCanceled)
 		}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) || isTimeout(dialErr) {
+		lastDialErr = dialErr
+		// 单个地址超时（如 SYN 被丢）只记为最后错误，继续尝试剩余地址；
+		// 父级截止已到则其余地址共享同一截止，无需再试。
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, newError(CodeTimeout)
 		}
+	}
+	if lastDialErr != nil && isTimeout(lastDialErr) {
+		return nil, newError(CodeTimeout)
 	}
 	return nil, newError(CodeConnectFailed)
 }
