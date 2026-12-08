@@ -26,7 +26,17 @@ func TestServingLockRejectsSameDatabaseAcrossPortsAndAliases(t *testing.T) {
 	if err := os.Link(cfg.Database.Path, hardlink); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{cfg.Database.Path, symlink, hardlink} {
+	// 跨目录硬链接：旁路锁必须按 inode 而非路径收敛。
+	otherDir := filepath.Join(filepath.Dir(filepath.Dir(cfg.Database.Path)), "serving-lock-alias")
+	if err := os.MkdirAll(otherDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(otherDir) })
+	remoteHardlink := filepath.Join(otherDir, "alias.db")
+	if err := os.Link(cfg.Database.Path, remoteHardlink); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{cfg.Database.Path, symlink, hardlink, remoteHardlink} {
 		other := cfg
 		other.Database.Path = path
 		other.Listeners.Admin.Address = "127.0.0.1:19123"
