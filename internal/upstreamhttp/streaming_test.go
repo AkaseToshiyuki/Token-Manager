@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -54,6 +55,43 @@ func TestPostStreamSendsOnlyFixedInferenceRequestAndBorrowsResponse(t *testing.T
 	})
 	if err != nil || received != "data: first\n\ndata: [DONE]\n\n" || requests.Load() != 1 {
 		t.Fatalf("PostStream = %q requests=%d error=%v", received, requests.Load(), err)
+	}
+}
+
+// 流式推理使用构造期建好的共享 transport：keep-alive/TLS 连接须跨请求复用。
+func TestPostStreamReusesConnectionsAcrossRequests(t *testing.T) {
+	var conns atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		response.Header().Set("Content-Type", "text/event-stream")
+		_, _ = response.Write([]byte("data: [DONE]\n\n"))
+	}))
+	upstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	defer upstream.Close()
+	client, err := New(context.Background(), upstream.URL, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	for range 2 {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		err := client.PostStream(ctx, StreamingRequest{
+			Path: "/v1/chat/completions", BearerToken: []byte("upstream-secret"),
+			JSONBody: []byte(`{"model":"physical-model"}`),
+		}, func(response StreamingResponse) error {
+			_, err := io.Copy(io.Discard, response.Body)
+			return err
+		})
+		cancel()
+		if err != nil {
+			t.Fatalf("PostStream error = %v", err)
+		}
+	}
+	if got := conns.Load(); got != 1 {
+		t.Fatalf("tcp connections = %d, want 1 (keep-alive reuse)", got)
 	}
 }
 

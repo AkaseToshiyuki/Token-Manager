@@ -102,6 +102,7 @@ type Client struct {
 	connect   time.Duration
 	http      *http.Client
 	transport *http.Transport
+	stream    *http.Transport
 }
 
 // New validates and canonicalizes rawBaseURL, resolves its current addresses,
@@ -151,6 +152,12 @@ func New(ctx context.Context, rawBaseURL string, options Options) (*Client, erro
 		MaxResponseHeaderBytes: options.MaxResponseHeaderBytes,
 	}
 	client.transport = transport
+	// 流式推理专用的共享 transport：响应头超时放宽到推理上限。复用同一
+	// 连接池使 keep-alive/TLS 连接跨请求存活；此前每次请求 Clone 独立
+	// transport 并在请求结束关闭，连接永远无法复用。字段仅在构造期写入，
+	// 并发只读安全。
+	client.stream = transport.Clone()
+	client.stream.ResponseHeaderTimeout = maximumInferenceDuration
 	client.http = &http.Client{
 		Transport: transport,
 		Timeout:   options.RequestTimeout,
@@ -169,8 +176,14 @@ func (client *Client) BaseURL() string { return client.base.canonical }
 // CloseIdleConnections must be called when a Backend is edited, disabled, or
 // archived so no pooled connection survives the configuration revision.
 func (client *Client) CloseIdleConnections() {
-	if client != nil && client.transport != nil {
+	if client == nil {
+		return
+	}
+	if client.transport != nil {
 		client.transport.CloseIdleConnections()
+	}
+	if client.stream != nil {
+		client.stream.CloseIdleConnections()
 	}
 }
 
@@ -243,7 +256,7 @@ func (client *Client) PostStream(
 	input StreamingRequest,
 	callback func(StreamingResponse) error,
 ) error {
-	if client == nil || client.transport == nil || ctx == nil || callback == nil ||
+	if client == nil || client.transport == nil || client.stream == nil || ctx == nil || callback == nil ||
 		len(input.JSONBody) == 0 || len(input.JSONBody) > maximumInferenceBodyBytes {
 		return newError(CodeInvalidRequest)
 	}
@@ -272,13 +285,8 @@ func (client *Client) PostStream(
 		request.Header.Set("Authorization", "Bearer "+string(input.BearerToken))
 	}
 
-	transport := client.transport.Clone()
-	transport.ResponseHeaderTimeout = maximumInferenceDuration
-	transport.MaxIdleConns = 1
-	transport.MaxIdleConnsPerHost = 1
-	defer transport.CloseIdleConnections()
 	streamClient := &http.Client{
-		Transport: transport,
+		Transport: client.stream,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
