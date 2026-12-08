@@ -1,6 +1,7 @@
 package inference
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -47,6 +48,14 @@ type claudeResult struct {
 }
 
 func jsonString(s string) json.RawMessage { raw, _ := json.Marshal(s); return raw }
+
+// emptyJSONValue 判定 content 是否为 null 或空数组。tool_result.content 是
+// 可选字段，null 与 [] 均为合法的空结果，字段省略亦被接受，三种写法必须等价。
+func emptyJSONValue(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("[]"))
+}
+
 func claudeTextValue(raw json.RawMessage) (string, bool) {
 	var s string
 	if len(raw) > 0 && raw[0] == '"' {
@@ -132,7 +141,9 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 			switch tag.Type {
 			case "text":
 				var b claudeText
-				if !strictValue(block, &b) || b.Text == nil || !b.Cache.valid() || len(sm.ToolCalls) > 0 {
+				// 允许 assistant 消息中 tool_use 之后的 text 块：与响应侧
+				// text+tool_calls 并存语义一致，Anthropic 规范也不禁止该顺序。
+				if !strictValue(block, &b) || b.Text == nil || !b.Cache.valid() {
 					return errInvalidChatRequest
 				}
 				parts = append(parts, userPart{Type: "text", Text: b.Text})
@@ -157,7 +168,7 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 					return errInvalidChatRequest
 				}
 				s := ""
-				if len(b.Content) > 0 {
+				if len(b.Content) > 0 && !emptyJSONValue(b.Content) {
 					var ok bool
 					s, ok = claudeTextValue(b.Content)
 					if !ok {
