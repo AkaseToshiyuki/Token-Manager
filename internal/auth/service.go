@@ -351,6 +351,15 @@ WHERE id = ? AND active = 1 AND password_hash = ?`,
 		return Authenticated{}, fmt.Errorf("read created session count: %w", err)
 	}
 	if changed != 1 {
+		// 密码在 Argon 验证期间被轮换/恢复：与其它拒绝路径一致地留审计。
+		// 先回滚本事务再写审计，避免两个写事务互等（SQLITE_BUSY）；不计入
+		// 失败锁定，避免惩罚正常轮换密码的合法用户。
+		if err := tx.Rollback(); err != nil {
+			return Authenticated{}, fmt.Errorf("roll back login: %w", err)
+		}
+		if auditErr := service.recordLoginDeniedAudit(ctx, user.ID, meta, "rotated_during_verification"); auditErr != nil {
+			return Authenticated{}, auditErr
+		}
 		return Authenticated{}, ErrInvalidCredentials
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM admin_login_attempts WHERE subject_digest = ?", subject[:]); err != nil {
@@ -501,6 +510,24 @@ WHERE admin_id = ? AND revoked_at IS NULL`, now, ownerID); err != nil {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit Owner recovery: %w", err)
+	}
+	return nil
+}
+
+// recordLoginDeniedAudit 在独立事务里补一条登录拒绝审计，供主登录事务
+// 已注定回滚的拒绝路径使用（如密码在验证期间被轮换）。
+func (service *Service) recordLoginDeniedAudit(ctx context.Context, adminID string, meta RequestMeta, reason string) error {
+	now := service.now().UnixMilli()
+	tx, err := service.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin login audit: %w", err)
+	}
+	defer tx.Rollback()
+	if err := appendAudit(ctx, tx, now, &adminID, "admin.login", "denied", "admin_user", adminID, meta, map[string]any{"reason": reason}); err != nil {
+		return fmt.Errorf("write login audit event: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit login audit: %w", err)
 	}
 	return nil
 }
