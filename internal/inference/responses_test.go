@@ -106,6 +106,16 @@ func TestResponsesRejectsIncompleteOrUnsupportedStream(t *testing.T) {
 	}
 }
 
+// "error": null 是包装器的成功形态，不得判流无效。
+func TestResponsesAcceptsNullErrorField(t *testing.T) {
+	data := wire(`{"id":"x","error":null,"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2}}`, "[DONE]")
+	w := httptest.NewRecorder()
+	obs, e := forwardResponses(w, upstreamhttp.StreamingResponse{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: strings.NewReader(data)}, "logical", true, chatRequest{}, time.Now)
+	if e != nil || !obs.Completed {
+		t.Fatalf("obs=%+v err=%v body=%s", obs, e, w.Body.String())
+	}
+}
+
 func TestResponsesAuthAndCancellation(t *testing.T) {
 	stopped := make(chan struct{})
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -80,7 +80,7 @@ func forwardClaudeJSON(
 	}
 	defer clear(raw)
 	var document openAIClaudeDocument
-	if err := json.Unmarshal(raw, &document); err != nil || len(document.Error) != 0 || document.ID == "" || len(document.Choices) != 1 {
+	if err := json.Unmarshal(raw, &document); err != nil || upstreamErrorPresent(document.Error) || document.ID == "" || len(document.Choices) != 1 {
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
 	stopReason, err := claudeStopReason(document.Choices[0].FinishReason)
@@ -172,7 +172,7 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		return errInvalidUpstreamResponse
 	}
 	var chunk openAIClaudeDocument
-	if err := json.Unmarshal(raw, &chunk); err != nil || len(chunk.Error) != 0 || len(chunk.Choices) > 1 {
+	if err := json.Unmarshal(raw, &chunk); err != nil || upstreamErrorPresent(chunk.Error) || len(chunk.Choices) > 1 {
 		return errInvalidUpstreamResponse
 	}
 	if (!state.opened && chunk.ID == "") || (state.opened && chunk.ID != "" && chunk.ID != state.id) {

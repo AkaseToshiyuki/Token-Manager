@@ -130,6 +130,21 @@ func TestForwardClaudeSSEMapsNamedEventSequence(t *testing.T) {
 	}
 }
 
+// 部分网关包装器（OneAPI/new-api 等）在成功响应里携带 "error": null，
+// 那不是错误帧，不得整体判 502。
+func TestForwardClaudeJSONAcceptsNullErrorField(t *testing.T) {
+	response := httptest.NewRecorder()
+	observation, err := forwardClaudeJSON(response,
+		strings.NewReader(`{"id":"x","error":null,"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4}}`),
+		"logical/chat", time.Now)
+	if err != nil || !observation.Started || !observation.UsageObserved {
+		t.Fatalf("observation=%+v err=%v", observation, err)
+	}
+	if !strings.Contains(response.Body.String(), `"text":"ok"`) {
+		t.Fatalf("response = %s", response.Body.String())
+	}
+}
+
 func TestForwardClaudeSSEDoesNotAppendJSONAfterStartedFailure(t *testing.T) {
 	before := httptest.NewRecorder()
 	observation, err := forwardClaudeSSE(before, strings.NewReader("event: message\n\n"), "logical/chat", time.Now)

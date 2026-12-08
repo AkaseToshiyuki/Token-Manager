@@ -236,7 +236,7 @@ func (s *responseRelay) consume(raw []byte) error {
 		Choices json.RawMessage
 		Usage   json.RawMessage
 	}
-	if json.Unmarshal(raw, &chunk) != nil || len(chunk.Error) != 0 || (s.upstreamID == "" && chunk.ID == "") || len(chunk.ID) > 512 {
+	if json.Unmarshal(raw, &chunk) != nil || upstreamErrorPresent(chunk.Error) || (s.upstreamID == "" && chunk.ID == "") || len(chunk.ID) > 512 {
 		return errInvalidUpstreamResponse
 	}
 	choices, ok := wireArray(chunk.Choices, 1)

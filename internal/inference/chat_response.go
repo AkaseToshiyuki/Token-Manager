@@ -28,6 +28,14 @@ var (
 	errClientWrite             = errors.New("client response write failed")
 )
 
+// upstreamErrorPresent 判定响应帧的 error 字段是否携带真实错误。部分网关
+// 包装器（OneAPI/new-api 等）在成功响应里携带 "error": null 或空对象，
+// 那不是错误帧。
+func upstreamErrorPresent(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) != 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("{}"))
+}
+
 // Classify downstream failures at the writer, independently of when the
 // server receives the client cancellation signal.
 type clientResponseWriter struct{ http.ResponseWriter }
@@ -245,7 +253,7 @@ func rewriteResponseDocument(
 	if err := json.Unmarshal(raw, &document); err != nil || len(document) == 0 {
 		return nil, 0, 0, false, false, errInvalidUpstreamResponse
 	}
-	if _, exists := document["error"]; exists {
+	if raw := document["error"]; upstreamErrorPresent(raw) {
 		return nil, 0, 0, false, false, errUpstreamFailed
 	}
 	choices, choicesExist := document["choices"]
