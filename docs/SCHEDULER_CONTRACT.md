@@ -20,6 +20,8 @@
 8. 调用方取消或达到总请求 deadline 时原子移除 waiter；若取消与派发竞争，已取得的租约会立即释放，不泄漏容量。
 9. Owner 可通过 `GET /api/admin/v1/runtime/pressure` 和用量 Web 获取调用瞬间的安全快照：总等待数、估算工作量、0–10 各优先级等待数，以及每个目标世代的 inflight、硬并发、inflight work、TTFT/TPS EWMA、样本数和错误惩罚。响应不包含 Key、请求、Prompt、Backend URL 或凭据。
 10. API Key `max_concurrency`、RPM、TPM、UTC 日/月 Token 限额在入队前原子预占，并以可信终态 usage 结算；当前窗口持久化基线使单实例重启后继续执行限额。详细口径见推理访问契约 7.4。
+11. Owner 运行总览可读取排队身份投影与手动重排（0.2.7）：`Broker.Waiters()` 按派发顺序输出有界投影（队列 ID、API Key 标识、逻辑路由、基础/生效优先级、入队时刻、可移动标志）；`Broker.ReorderWaiter(request_id, up|down)` 在调度器锁内交换同优先级相邻等待者的轮次/序号键并立即尝试派发，跨优先级层或队列边界返回 `ErrNotSwappable`。与第 9 条的压力快照不同，该投影包含 API Key 标识，仅供 Owner 运行总览使用（`GET/POST /api/admin/v1/runtime/inflight`、`POST /api/admin/v1/runtime/queue/reorder`，后者带 CSRF 并写审计日志）；不包含 Prompt、响应正文或凭据。调度打分使用的 EWMA 状态不因重排或在途观测改变。
+12. 推理服务在取得租约后向管理面提供在途进度投影（0.2.7）：每个在途请求的输出 Token 流式累计、首 Token 时刻（与完成时 TTFT 观测同口径）、输入 Token（usage 观测前为派发前估算）；用于「在途与排队」卡片与性能监测的「总输出速度」（所有在途流瞬时速率之和）。仅聚合计数与标识，不落库、不包含 Prompt 或凭据。
 
 以下能力仍为规划：
 
@@ -91,6 +93,7 @@ score = (inflight + 1) / weight
 - 取消与重复释放幂等；并发和 10,000 次确定性模拟无负计数、超卖或数据竞争。
 - 无候选、全部饱和和所有非法输入返回稳定错误，不泄露模型或后端配置。
 - 0–10 优先级、同 Key FIFO、跨 Key 轮次与等待老化；不同模型无队首阻塞；队列满、取消、deadline 与取消/派发竞争不泄漏租约。
+- 排队身份投影与重排（0.2.7）：`Waiters()` 与派发排序一致；`ReorderWaiter` 同优先级相邻交换生效、跨优先级与边界拒绝、未知 ID 返回 `ErrUnknownWaiter`，与派发/释放并发（`-race`）不 panic、不丢等待者、不破坏每类轮次记账。
 
 当前可用候选均具备有效流式 TPS 后才比较预测完成秒数。样本不足时整池使用占用和权重评分。客户端取消、下游写入失败或派发前的本地错误仅释放租约；无内容时钟或非流式成功只衰减错误惩罚。生成速度以成功写出的首末内容事件间隔计算，间隔为零或未知时跳过该样本。
 
