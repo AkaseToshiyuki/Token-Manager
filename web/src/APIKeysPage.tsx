@@ -164,6 +164,12 @@ function formatDate(value: number | string | null): string {
   }).format(new Date(value));
 }
 
+// max_concurrency 为 NULL 表示不限制（存储层合法值 ≥1，0 不可能入库）。
+// 只读位必须显示「不限」而不是 0 或空串，防止误读为已配置上限 0。
+function concurrencyText(value: number | string | null): string {
+  return value === null ? '不限' : String(value);
+}
+
 function KeyEditor({
   editing,
   logicalModels,
@@ -981,11 +987,13 @@ export default function APIKeysPage() {
             <table className="key-table">
               <thead>
                 <tr>
-                  {['Key', '状态', '最近活跃', '24h 请求', '24h Token', '操作'].map((label) => (
-                    <th key={label} scope="col">
-                      {label}
-                    </th>
-                  ))}
+                  {['Key', '状态', '最大并发', '最近活跃', '24h 请求', '24h Token', '操作'].map(
+                    (label) => (
+                      <th key={label} scope="col">
+                        {label}
+                      </th>
+                    ),
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -1003,6 +1011,9 @@ export default function APIKeysPage() {
                         : resource.expires_at !== null && Number(resource.expires_at) <= Date.now()
                           ? '已过期'
                           : '启用'}
+                    </td>
+                    <td data-label="最大并发">
+                      {concurrencyText(resource.limits.max_concurrency)}
                     </td>
                     <td data-label="最近活跃">{activityText(resource.id).time}</td>
                     <td data-label="24h 请求">{activityText(resource.id).requests}</td>
@@ -1043,6 +1054,10 @@ export default function APIKeysPage() {
                   ))}
                 </div>
                 <dl className="key-card__meta">
+                  <div>
+                    <dt>最大并发</dt>
+                    <dd>{concurrencyText(resource.limits.max_concurrency)}</dd>
+                  </div>
                   <div>
                     <dt>模型权限</dt>
                     <dd>{resource.model_grants.length || '无'}</dd>

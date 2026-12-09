@@ -82,6 +82,44 @@ describe('API Key management page', () => {
     expect(screen.queryByText(/未验证可达性/)).toBeNull();
     expect(fetcher).not.toHaveBeenCalled();
   });
+  it('renders NULL max_concurrency as 不限 in read-only spots and empty in the form', async () => {
+    const unlimitedLimits = {
+      max_concurrency: null,
+      requests_per_minute: null,
+      tokens_per_minute: null,
+      daily_token_limit: null,
+      monthly_token_limit: null,
+    };
+    let savedMaxConcurrency: unknown = 'not-sent';
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestURL(input);
+      if (url.endsWith('/api-keys'))
+        return response({ items: [resource({ limits: unlimitedLimits })] });
+      if (url.endsWith('/logical-models')) return response({ items: [logicalModel()] });
+      if (url.endsWith('/key-activity')) return response({ items: [] });
+      if (url.endsWith('/inference-listeners')) return response({ openai: null, claude: null });
+      if (url.endsWith('/key-1') && init?.method === 'PATCH') {
+        savedMaxConcurrency = JSON.parse(String(init.body)).limits.max_concurrency;
+        return response(resource({ revision: 2, limits: unlimitedLimits }));
+      }
+      return response({ items: [] });
+    });
+    const user = userEvent.setup();
+    render(<APIKeysPage />);
+    // 卡片视图：NULL 并发上限显示「不限」而非 0。
+    expect(await screen.findByText('不限')).toBeTruthy();
+    expect(screen.queryByText('最大并发0')).toBeNull();
+    // 列表视图同样显示「不限」。
+    await user.click(screen.getByRole('button', { name: '列表' }));
+    expect(screen.getByRole('table').textContent).toContain('不限');
+    // 编辑表单：NULL 显示空字符串而不是 0；不改动直接保存回写 null。
+    await user.click(screen.getByRole('button', { name: '编辑 Team Agent' }));
+    const input = screen.getByLabelText('最大并发') as HTMLInputElement;
+    expect(input.value).toBe('');
+    await user.click(screen.getByRole('button', { name: '保存策略' }));
+    await waitFor(() => expect(savedMaxConcurrency).toBe(null));
+  });
+
   it('loads an older null-grant key and edits it without implicitly granting a model', async () => {
     let saved: unknown;
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
