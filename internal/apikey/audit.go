@@ -88,7 +88,7 @@ INSERT INTO audit_logs (
 
 func validAuditKind(kind string) bool {
 	switch kind {
-	case "create", "update", "rotate", "reveal", "revoke", "pause", "resume":
+	case "create", "update", "rotate", "reveal", "revoke", "pause", "resume", "purge":
 		return true
 	default:
 		return false

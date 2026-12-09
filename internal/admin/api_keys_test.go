@@ -315,3 +315,114 @@ INSERT INTO logical_models (
 		csrf:    &http.Cookie{Name: CSRFCookieName, Value: setup.Session.CSRFToken},
 	}
 }
+
+// 已撤销 Key 的数据清除（0.2.9）：仅撤销态可清除，无账单/请求留痕时
+// 单事务清除配置与未计费数据，账单历史返回 409 中文提示。
+func TestPurgeRevokedAPIKeyAndRevokedListing(t *testing.T) {
+	fixture := newAPIKeyHTTPFixture(t)
+	defer fixture.store.Close()
+	mutationHeaders := map[string]string{
+		"Content-Type": "application/json", CSRFHeaderName: fixture.csrf.Value,
+		"Origin": "http://tokenmanager.test", "Sec-Fetch-Site": "same-origin",
+	}
+	create := func(name string, revoke bool) string {
+		createdResponse := serve(t, fixture.handler, http.MethodPost, "/api/admin/v1/api-keys", `{
+            "name":"`+name+`","priority":3,"scopes":["openai"],"model_grants":["model-a"],"limits":{}
+        }`, mutationHeaders, fixture.session, fixture.csrf)
+		if createdResponse.Code != http.StatusCreated {
+			t.Fatalf("create API Key %s status = %d", name, createdResponse.Code)
+		}
+		var created issuedAPIKeyResponse
+		if err := json.Unmarshal(createdResponse.Body.Bytes(), &created); err != nil {
+			t.Fatal(err)
+		}
+		defer apikey.Clear([]byte(created.APIKey))
+		if revoke {
+			deleted := serve(t, fixture.handler, http.MethodDelete, "/api/admin/v1/api-keys/"+created.Resource.ID,
+				`{"revision":1}`, mutationHeaders, fixture.session, fixture.csrf)
+			if deleted.Code != http.StatusNoContent {
+				t.Fatalf("revoke API Key %s = %d", name, deleted.Code)
+			}
+		}
+		return created.Resource.ID
+	}
+	freeID := create("purgeable-key", true)
+	blockedID := create("blocked-key", true)
+	activeID := create("active-key", false)
+
+	revokedList := serve(t, fixture.handler, http.MethodGet, "/api/admin/v1/api-keys/revoked", "", nil, fixture.session)
+	if revokedList.Code != http.StatusOK {
+		t.Fatalf("revoked list status = %d", revokedList.Code)
+	}
+	var revoked struct {
+		Items []struct {
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			Purgeable bool   `json:"purgeable"`
+			BlockedBy string `json:"blocked_by"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(revokedList.Body.Bytes(), &revoked); err != nil {
+		t.Fatal(err)
+	}
+	if len(revoked.Items) != 2 {
+		t.Fatalf("revoked items = %d, want 2（未撤销 Key 不出现）", len(revoked.Items))
+	}
+	for _, item := range revoked.Items {
+		if !item.Purgeable || item.BlockedBy != "" {
+			t.Fatalf("revoked item %s purgeable=%v blocked=%q", item.ID, item.Purgeable, item.BlockedBy)
+		}
+	}
+
+	missingCSRF := serve(t, fixture.handler, http.MethodDelete,
+		"/api/admin/v1/api-keys/"+freeID+"/purge", "", nil, fixture.session, fixture.csrf)
+	assertErrorCode(t, missingCSRF, http.StatusForbidden, "csrf_invalid")
+
+	if purged := serve(t, fixture.handler, http.MethodDelete,
+		"/api/admin/v1/api-keys/"+freeID+"/purge", "", mutationHeaders, fixture.session, fixture.csrf); purged.Code != http.StatusNoContent {
+		t.Fatalf("purge revoked key = %d %q", purged.Code, purged.Body.String())
+	}
+
+	// 账单历史阻塞：409 key_has_billing + 中文引导。
+	if _, err := fixture.store.DB().Exec(`
+INSERT INTO invoices (
+    id, api_key_id, api_key_name, api_key_prefix, currency,
+    period_start, period_end, status, request_count,
+    input_tokens, output_tokens, total_tokens,
+    input_amount, output_amount, total_amount,
+    created_by_admin_id, created_at
+) VALUES ('invoice-purge-1', ?, 'blocked-key', 'tm_live_AbCd12…', 'CNY',
+    0, 1, 'draft', 0, 0, 0, 0, 0, 0, 0, ?, 1000)`, blockedID, fixture.ownerID); err != nil {
+		t.Fatal(err)
+	}
+	blocked := serve(t, fixture.handler, http.MethodDelete,
+		"/api/admin/v1/api-keys/"+blockedID+"/purge", "", mutationHeaders, fixture.session, fixture.csrf)
+	assertErrorCode(t, blocked, http.StatusConflict, "key_has_billing")
+	if !strings.Contains(blocked.Body.String(), "该 Key 存在账单历史") {
+		t.Fatalf("billing conflict message missing: %s", blocked.Body.String())
+	}
+
+	// 未撤销 Key 拒绝清除。
+	if refused := serve(t, fixture.handler, http.MethodDelete,
+		"/api/admin/v1/api-keys/"+activeID+"/purge", "", mutationHeaders, fixture.session, fixture.csrf); refused.Code != http.StatusConflict {
+		t.Fatalf("purge active key = %d, want 409", refused.Code)
+	}
+	assertErrorCode(t, serve(t, fixture.handler, http.MethodDelete,
+		"/api/admin/v1/api-keys/"+activeID+"/purge", "", mutationHeaders, fixture.session, fixture.csrf),
+		http.StatusConflict, "key_not_revoked")
+
+	// 幂等：已清除的无引用 Key 重复清除仍返回 204。
+	if purged := serve(t, fixture.handler, http.MethodDelete,
+		"/api/admin/v1/api-keys/"+freeID+"/purge", "", mutationHeaders, fixture.session, fixture.csrf); purged.Code != http.StatusNoContent {
+		t.Fatalf("idempotent purge = %d", purged.Code)
+	}
+	var purgeAudits int
+	if err := fixture.store.DB().QueryRow(`
+SELECT COUNT(*) FROM audit_logs
+WHERE resource_id = ? AND details_json LIKE '%"kind":"purge"%'`, freeID).Scan(&purgeAudits); err != nil {
+		t.Fatal(err)
+	}
+	if purgeAudits != 2 {
+		t.Fatalf("purge audit rows = %d, want 2", purgeAudits)
+	}
+}
