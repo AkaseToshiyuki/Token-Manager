@@ -155,6 +155,16 @@ func TestOpenAIModelsRejectsCredentialHeaderVariantsBeforeReadingBody(t *testing
 }
 
 func TestOpenAIModelsUsesUniformInvalidKeyAndSeparateScopeErrors(t *testing.T) {
+	t.Run("paused key", func(t *testing.T) {
+		// 凭据有效但 Key 已暂停：403 key_paused 明确区分，不进入下游。
+		authenticator := &stubOpenAIAuthenticator{err: apikey.ErrKeyPaused}
+		models := &stubOpenAIModelCatalog{}
+		response := serveOpenAIModels(authenticator, models, "Bearer paused-key")
+		assertOpenAIError(t, response, http.StatusForbidden, "key_paused")
+		if response.Header().Get("WWW-Authenticate") != "" || models.calls != 0 {
+			t.Fatalf("paused response headers=%v model calls=%d", response.Header(), models.calls)
+		}
+	})
 	t.Run("unknown key", func(t *testing.T) {
 		authenticator := &stubOpenAIAuthenticator{err: apikey.ErrInvalidAPIKey}
 		models := &stubOpenAIModelCatalog{}

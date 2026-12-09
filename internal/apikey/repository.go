@@ -504,11 +504,12 @@ SELECT
     k.id, k.revision, k.priority,
     k.max_concurrency, k.requests_per_minute, k.tokens_per_minute,
     k.daily_token_limit, k.monthly_token_limit,
-    c.secret_digest, COALESCE((SELECT group_id FROM api_key_group_members WHERE api_key_id=k.id),'')
+    c.secret_digest, COALESCE((SELECT group_id FROM api_key_group_members WHERE api_key_id=k.id),''),
+    k.paused
 FROM api_keys AS k
 JOIN api_key_credentials AS c ON c.api_key_id = k.id
 WHERE k.public_id = ?
-  AND k.status = 'active' AND k.paused = 0
+  AND k.status = 'active'
   AND (k.expires_at IS NULL OR ? < k.expires_at)
   AND c.valid_from <= ?
   AND c.revoked_at IS NULL
@@ -521,19 +522,23 @@ LIMIT 3`, publicID, now, now, now)
 	type candidate struct {
 		principal Principal
 		digest    [32]byte
+		paused    bool
 	}
 	candidates := make([]candidate, 0, 2)
 	for rows.Next() {
 		var item candidate
 		var digest []byte
 		var maxConcurrency, rpm, tpm, daily, monthly sql.NullInt64
+		var paused bool
 		if err := rows.Scan(
 			&item.principal.APIKeyID, &item.principal.Revision, &item.principal.Priority,
 			&maxConcurrency, &rpm, &tpm, &daily, &monthly, &digest, &item.principal.GroupID,
+			&paused,
 		); err != nil {
 			rows.Close()
 			return Principal{}, fmt.Errorf("scan API Key authentication candidate: %w", err)
 		}
+		item.paused = paused
 		if len(digest) != len(item.digest) {
 			rows.Close()
 			return Principal{}, ErrEnvelope
@@ -571,6 +576,11 @@ LIMIT 3`, publicID, now, now, now)
 	}
 	if matched < 0 {
 		return Principal{}, ErrInvalidAPIKey
+	}
+	// 暂停 Key 的凭据本身有效：在加载 scopes/grants 前直接拒绝（不计量、
+	// 不排队），由推理面映射为 403，与未知/撤销 Key 的 401 区分。
+	if candidates[matched].paused {
+		return Principal{}, ErrKeyPaused
 	}
 	principal := candidates[matched].principal
 	principal.Scopes, err = scopesForKey(ctx, tx, principal.APIKeyID)

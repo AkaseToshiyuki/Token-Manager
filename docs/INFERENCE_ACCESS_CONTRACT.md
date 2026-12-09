@@ -255,12 +255,13 @@ rotate 要求 `{ "revision": 2, "overlap_seconds": 300 }`，返回新 resource �
 
 - 只接受一个 `Authorization` header，格式为 `Bearer <api-key>`；scheme 不区分大小写，token byte 精确匹配。
 - 缺失、重复、格式错误、未知、过期或 revoked Key 均返回相同 401 envelope，并带 `WWW-Authenticate: Bearer`，避免提供枚举信号。
+- 凭据本身有效但 Key 处于暂停态时返回 403 `key_paused`（0.2.9）：仅向已证明持有有效凭据的调用方区分暂停态，不计入用量、不进入排队；无效凭据不泄露暂停状态。
 - 禁止 query 参数、Cookie、管理员 session 或 CSRF token 作为推理凭据。
 - 在鉴权和 scope 检查完成前不得读取请求 body。
 
 ### 7.2 Claude listener
 
-- 只接受一个非空 `x-api-key`，复用相同 principal 与 credential verifier；缺失、重复、格式错误、未知、过期或 revoked Key 统一返回 401 `authentication_error`。
+- 只接受一个非空 `x-api-key`，复用相同 principal 与 credential verifier；缺失、重复、格式错误、未知、过期或 revoked Key 统一返回 401 `authentication_error`；凭据有效但 Key 暂停返回 403 `permission_error`（与 OpenAI listener 的 `key_paused` 同义）。
 - 只接受一个值为 `2023-06-01` 的 `anthropic-version`；缺失、重复或其他版本返回 400 `invalid_request_error`。仅接受[客户端验收](CLIENT_ACCEPTANCE.md)列出的协商标记；不接受任意 beta 扩展。
 - 必须在 Key 鉴权、`claude` scope 和版本检查完成后才允许 Messages 适配器读取 body；scope 不符返回 403 `permission_error`。
 - query 参数和 `Authorization` header 均拒绝；它们不能作为替代凭据，也不能与 `x-api-key` 混用。
@@ -362,6 +363,7 @@ Chat 请求仅在 assistant 消息上支持 DSH/pi-ai 回放的三个字符串�
 | 400 | `validation_failed` | 名称、priority、scope、grant、limit 或目标非法 |
 | 401 | `invalid_api_key` | 推理凭据缺失或无效 |
 | 403 | `scope_denied` | 有效 Key 没有所需协议 scope |
+| 403 | `key_paused` | 凭据有效但 Key 已暂停（0.2.9） |
 | 404 | `logical_model_not_found` / `api_key_not_found` | 管理资源不存在或已归档 |
 | 409 | `resource_conflict` | 名称重复或达到资源上限 |
 | 409 | `revision_conflict` | CAS 失败 |

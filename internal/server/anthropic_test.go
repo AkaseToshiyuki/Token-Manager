@@ -110,6 +110,11 @@ func TestAnthropicMessagesUsesUniformAuthenticationAndSeparateScopeErrors(t *tes
 	NewAnthropicHandler(invalid).ServeHTTP(response, validAnthropicRequest(nil))
 	assertAnthropicError(t, response, http.StatusUnauthorized, "authentication_error")
 
+	paused := &stubOpenAIAuthenticator{err: apikey.ErrKeyPaused}
+	response = httptest.NewRecorder()
+	NewAnthropicHandler(paused).ServeHTTP(response, validAnthropicRequest(nil))
+	assertAnthropicError(t, response, http.StatusForbidden, "permission_error")
+
 	wrongScope := &stubOpenAIAuthenticator{principal: apikey.Principal{Scopes: []apikey.Scope{apikey.ScopeOpenAI}}}
 	response = httptest.NewRecorder()
 	NewAnthropicHandler(wrongScope).ServeHTTP(response, validAnthropicRequest(nil))
