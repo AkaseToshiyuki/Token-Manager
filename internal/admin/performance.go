@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/inference"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 )
 
@@ -15,9 +16,14 @@ type resourcePerformance struct {
 	Inflight  int      `json:"inflight"`
 	TTFT      *float64 `json:"ttft_ms"`
 	OutputTPS *float64 `json:"output_tps"`
+	// OutputTPSTotal 是「总输出速度」：所有在途流瞬时速率之和（按交付
+	// 时刻口径逐请求推进后求和）。OutputTPS 则是调度器对单流速率的
+	// EWMA 均值——两者口径不同，展示位置不得混用。
+	OutputTPSTotal *float64 `json:"output_tps_total"`
 }
 type observedLoad struct {
 	inflight                               int
+	tpsTotal                               float64
 	ttftSum, tpsSum, ttftWeight, tpsWeight float64
 }
 
@@ -49,14 +55,15 @@ type performanceFrame struct {
 
 // One sampler serves every browser. Published frames are immutable.
 type PerformanceMonitor struct {
-	catalog *catalog.Repository
-	broker  *scheduler.Broker
-	mu      sync.RWMutex
-	frames  [60]*performanceFrame
+	catalog  *catalog.Repository
+	broker   *scheduler.Broker
+	inflight *inference.InflightTracker
+	mu       sync.RWMutex
+	frames   [60]*performanceFrame
 }
 
-func NewPerformanceMonitor(c *catalog.Repository, b *scheduler.Broker) *PerformanceMonitor {
-	return &PerformanceMonitor{catalog: c, broker: b}
+func NewPerformanceMonitor(c *catalog.Repository, b *scheduler.Broker, inflight *inference.InflightTracker) *PerformanceMonitor {
+	return &PerformanceMonitor{catalog: c, broker: b, inflight: inflight}
 }
 func (m *PerformanceMonitor) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
@@ -94,10 +101,27 @@ func (m *PerformanceMonitor) collect(ctx context.Context, now time.Time) (perfor
 			values[k] = v
 		}
 	}
+	// 总输出速度 = 所有在途流瞬时速率之和。调度器内部的 EWMA 只描述
+	// 单流均值并参与打分，这里只读聚合、不改写内部状态。
+	for _, s := range m.inflight.Snapshot() {
+		if s.OutputTPS <= 0 {
+			continue
+		}
+		for _, k := range []identity{{"route", s.RouteID}, {"backend", s.BackendID}} {
+			v := values[k]
+			v.tpsTotal += s.OutputTPS
+			values[k] = v
+		}
+	}
 	result := make([]resourcePerformance, 0, len(resources))
 	for _, res := range resources {
 		v := values[identity{res.Kind, res.ID}]
-		result = append(result, resourcePerformance{res, v.inflight, measuredAverage(v.ttftSum, v.ttftWeight), measuredAverage(v.tpsSum, v.tpsWeight)})
+		var tpsTotal *float64
+		if v.tpsTotal > 0 {
+			total := v.tpsTotal
+			tpsTotal = &total
+		}
+		result = append(result, resourcePerformance{res, v.inflight, measuredAverage(v.ttftSum, v.ttftWeight), measuredAverage(v.tpsSum, v.tpsWeight), tpsTotal})
 	}
 	return performanceFrame{now.UnixMilli(), m.broker.QueueSnapshot().Waiting, inflight, result}, nil
 }
@@ -109,6 +133,7 @@ type performanceTrend struct {
 	Output   []*int64   `json:"output_tokens"`
 	TTFT     []*float64 `json:"ttft_ms"`
 	TPS      []*float64 `json:"output_tps"`
+	TPSTotal []*float64 `json:"output_tps_total"`
 }
 type trendResource struct {
 	resourcePerformance
@@ -144,7 +169,7 @@ func performanceSeries(frames []*performanceFrame) performanceResponse {
 	index := make(map[identity]int, len(last.Resources))
 	for i, v := range last.Resources {
 		index[identity{v.Kind, v.ID}] = i
-		out.Resources[i] = trendResource{v, performanceTrend{make([]*int, n), make([]*int64, n), make([]*int64, n), make([]*int64, n), make([]*float64, n), make([]*float64, n)}}
+		out.Resources[i] = trendResource{v, performanceTrend{make([]*int, n), make([]*int64, n), make([]*int64, n), make([]*int64, n), make([]*float64, n), make([]*float64, n), make([]*float64, n)}}
 	}
 	for j, f := range frames {
 		out.Times = append(out.Times, f.At)
@@ -158,7 +183,7 @@ func performanceSeries(frames []*performanceFrame) performanceResponse {
 			}
 			h := &out.Resources[row].History
 			h.Inflight[j], h.RPM[j], h.Input[j], h.Output[j] = &v.Inflight, &v.RPM, &v.InputTokens, &v.OutputTokens
-			h.TTFT[j], h.TPS[j] = v.TTFT, v.OutputTPS
+			h.TTFT[j], h.TPS[j], h.TPSTotal[j] = v.TTFT, v.OutputTPS, v.OutputTPSTotal
 		}
 	}
 	return out
@@ -175,7 +200,7 @@ func (h *handler) performance(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	monitor := h.options.Performance
 	if monitor == nil {
-		monitor = NewPerformanceMonitor(h.catalog, h.runtimePressure)
+		monitor = NewPerformanceMonitor(h.catalog, h.runtimePressure, h.options.Inflight)
 	}
 	frames := monitor.recent(now)
 	if len(frames) == 0 || now.UnixMilli()-frames[len(frames)-1].At > 2500 {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,13 @@ var (
 	ErrNoCandidates = errors.New("no routing candidates")
 	ErrNoCapacity   = errors.New("no routing capacity")
 	ErrQueueFull    = errors.New("scheduler queue is full")
+	// ErrUnknownWaiter is returned when no queued waiter matches the given
+	// identifier, typically because it was dispatched or canceled meanwhile.
+	ErrUnknownWaiter = errors.New("unknown queued waiter")
+	// ErrNotSwappable is returned when a waiter cannot exchange places with
+	// its neighbour: it already sits at the queue boundary or the neighbour
+	// lives in a different effective priority layer.
+	ErrNotSwappable = errors.New("waiter cannot swap with its neighbour")
 )
 
 // Candidate is an immutable, already-authorized and already-health-filtered
@@ -116,6 +124,7 @@ type waiter struct {
 	key             string
 	class           queueClass
 	round, sequence uint64
+	publicID        string
 	enqueued        time.Time
 	priority        int
 	candidates      []Candidate
@@ -240,6 +249,7 @@ func (broker *Broker) AcquireForSession(ctx context.Context, candidates []Candid
 	waiting.enqueued = broker.now()
 	broker.sequence++
 	waiting.sequence = broker.sequence
+	waiting.publicID = waiterPublicID(broker.sequence)
 	broker.waiters = append(broker.waiters, waiting)
 	broker.queuedWork += waiting.work
 	if hadWaiters {
@@ -397,15 +407,7 @@ func (broker *Broker) dispatchWaitersLocked() {
 	if len(broker.waiters) > 1 {
 		now := broker.now()
 		sort.Slice(broker.waiters, func(i, j int) bool {
-			a, b := broker.waiters[i], broker.waiters[j]
-			pa, pb := a.effectivePriority(now), b.effectivePriority(now)
-			if pa != pb {
-				return pa < pb
-			}
-			if pa >= 0 && a.round != b.round {
-				return a.round < b.round
-			}
-			return a.sequence < b.sequence
+			return broker.lessWaiters(broker.waiters[i], broker.waiters[j], now)
 		})
 	}
 	for index := 0; index < len(broker.waiters); {
@@ -582,6 +584,114 @@ func (broker *Broker) QueueSnapshot() QueueSnapshot {
 		result.ByPriority[waiting.priority]++
 	}
 	return result
+}
+
+// WaiterInfo is a bounded, admin-facing projection of one queued request.
+// Unlike QueueSnapshot it carries the queue position and the API key
+// identifier needed by the runtime dashboard; it never carries prompts,
+// response bodies or credentials.
+type WaiterInfo struct {
+	ID                string
+	APIKeyID          string
+	LogicalModelID    string
+	Priority          int
+	EffectivePriority int
+	EnqueuedAt        time.Time
+	Waited            time.Duration
+	CanMoveUp         bool
+	CanMoveDown       bool
+}
+
+// Waiters returns the queued requests in dispatch order: effective priority
+// first, then per-class rotation round, then arrival sequence. The flag pair
+// mirrors the reorder rule so the UI can disable impossible moves.
+func (broker *Broker) Waiters() []WaiterInfo {
+	if broker == nil || broker.states == nil {
+		return []WaiterInfo{}
+	}
+	broker.mu.Lock()
+	defer broker.mu.Unlock()
+	now := broker.now()
+	sorted := broker.sortedWaitersLocked(now)
+	result := make([]WaiterInfo, 0, len(sorted))
+	for index, waiting := range sorted {
+		effective := waiting.effectivePriority(now)
+		result = append(result, WaiterInfo{
+			ID:                waiting.publicID,
+			APIKeyID:          waiting.key,
+			LogicalModelID:    waiting.class.model,
+			Priority:          waiting.priority,
+			EffectivePriority: effective,
+			EnqueuedAt:        waiting.enqueued,
+			Waited:            now.Sub(waiting.enqueued),
+			CanMoveUp:         index > 0 && effective == sorted[index-1].effectivePriority(now),
+			CanMoveDown:       index+1 < len(sorted) && effective == sorted[index+1].effectivePriority(now),
+		})
+	}
+	return result
+}
+
+// ReorderWaiter exchanges the identified waiter with its adjacent neighbour
+// in dispatch order. Swaps are confined to one effective priority layer:
+// crossing layers would alter dispatch semantics rather than mere order.
+// The swap rotates the internal tie-break keys (round and sequence), so the
+// next dispatch pass picks up the new order without further bookkeeping.
+func (broker *Broker) ReorderWaiter(id string, up bool) error {
+	if broker == nil || broker.states == nil || id == "" {
+		return ErrInvalidInput
+	}
+	broker.mu.Lock()
+	defer broker.mu.Unlock()
+	now := broker.now()
+	sorted := broker.sortedWaitersLocked(now)
+	index := -1
+	for position, waiting := range sorted {
+		if waiting.publicID == id {
+			index = position
+			break
+		}
+	}
+	if index < 0 {
+		return ErrUnknownWaiter
+	}
+	neighbour := index - 1
+	if !up {
+		neighbour = index + 1
+	}
+	if neighbour < 0 || neighbour >= len(sorted) {
+		return ErrNotSwappable
+	}
+	first, second := sorted[index], sorted[neighbour]
+	if first.effectivePriority(now) != second.effectivePriority(now) {
+		return ErrNotSwappable
+	}
+	first.round, second.round = second.round, first.round
+	first.sequence, second.sequence = second.sequence, first.sequence
+	broker.dispatchWaitersLocked()
+	return nil
+}
+
+func (broker *Broker) sortedWaitersLocked(now time.Time) []*waiter {
+	sorted := append([]*waiter(nil), broker.waiters...)
+	sort.Slice(sorted, func(left, right int) bool {
+		return broker.lessWaiters(sorted[left], sorted[right], now)
+	})
+	return sorted
+}
+
+func (broker *Broker) lessWaiters(a, b *waiter, now time.Time) bool {
+	pa, pb := a.effectivePriority(now), b.effectivePriority(now)
+	if pa != pb {
+		return pa < pb
+	}
+	if pa >= 0 && a.round != b.round {
+		return a.round < b.round
+	}
+	return a.sequence < b.sequence
+}
+
+func waiterPublicID(sequence uint64) string {
+	return "q" + strconv.FormatUint(sequence, 16)
 }
 
 func validateCandidates(candidates []Candidate) ([]generationKey, error) {

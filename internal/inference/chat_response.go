@@ -87,6 +87,7 @@ func forwardChatResponse(
 	exposeUsage bool,
 	logicalModel string,
 	now func() time.Time,
+	track ...*InflightRecord,
 ) (responseObservation, error) {
 	if upstream.StatusCode == http.StatusTooManyRequests {
 		return responseObservation{}, errUpstreamOverloaded
@@ -105,12 +106,12 @@ func forwardChatResponse(
 		if mediaType != "text/event-stream" {
 			return responseObservation{}, errInvalidUpstreamResponse
 		}
-		return forwardChatSSE(response, upstream.Body, exposeUsage, logicalModel, now)
+		return forwardChatSSE(response, upstream.Body, exposeUsage, logicalModel, now, track...)
 	}
 	if mediaType != "application/json" {
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
-	return forwardChatJSON(response, upstream.Body, logicalModel, now)
+	return forwardChatJSON(response, upstream.Body, logicalModel, now, track...)
 }
 
 func forwardChatJSON(
@@ -118,6 +119,7 @@ func forwardChatJSON(
 	body io.Reader,
 	logicalModel string,
 	now func() time.Time,
+	track ...*InflightRecord,
 ) (responseObservation, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maximumJSONResponseBytes+1))
 	if err != nil || len(raw) == 0 || len(raw) > maximumJSONResponseBytes {
@@ -142,6 +144,8 @@ func forwardChatJSON(
 	}
 	clear(document)
 	observation.delivered(now())
+	// 非流式响应一次性到达：在途观测只有最终读数，没有中间速度。
+	observeProgress(track, observation, now())
 	observation.Completed = true
 	return observation, nil
 }
@@ -152,6 +156,7 @@ func forwardChatSSE(
 	exposeUsage bool,
 	logicalModel string,
 	now func() time.Time,
+	track ...*InflightRecord,
 ) (responseObservation, error) {
 	observation := responseObservation{}
 	done := false
@@ -190,6 +195,7 @@ func forwardChatSSE(
 		err = writeSSEData(response, rewritten, &observation)
 		if err == nil && hasContent {
 			observation.delivered(now())
+			observeProgress(track, observation, observation.LastTokenAt)
 		}
 		return err
 	})

@@ -20,6 +20,7 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/backendservice"
 	"github.com/AkaseToshiyuki/TokenManager/internal/billing"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/inference"
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
@@ -44,6 +45,7 @@ type Options struct {
 	Alerts             *alerts.Repository
 	RuntimePressure    *scheduler.Broker
 	Performance        *PerformanceMonitor
+	Inflight           *inference.InflightTracker
 }
 
 // NewHandler returns the stage-one management API.
@@ -89,6 +91,7 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 	}
 	if options.RuntimePressure != nil {
 		handler.registerPressureRoutes(mux)
+		handler.registerRuntimeRoutes(mux)
 	}
 	for _, path := range []string{
 		"/api/admin/v1/setup/status", "/api/admin/v1/setup/admin",

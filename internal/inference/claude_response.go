@@ -41,6 +41,7 @@ func forwardClaudeResponse(
 	stream bool,
 	logicalModel string,
 	now func() time.Time,
+	track ...*InflightRecord,
 ) (responseObservation, error) {
 	if upstream.StatusCode == http.StatusTooManyRequests {
 		return responseObservation{}, errUpstreamOverloaded
@@ -59,12 +60,12 @@ func forwardClaudeResponse(
 		if mediaType != "text/event-stream" {
 			return responseObservation{}, errInvalidUpstreamResponse
 		}
-		return forwardClaudeSSE(response, upstream.Body, logicalModel, now)
+		return forwardClaudeSSE(response, upstream.Body, logicalModel, now, track...)
 	}
 	if mediaType != "application/json" {
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
-	return forwardClaudeJSON(response, upstream.Body, logicalModel, now)
+	return forwardClaudeJSON(response, upstream.Body, logicalModel, now, track...)
 }
 
 func forwardClaudeJSON(
@@ -72,6 +73,7 @@ func forwardClaudeJSON(
 	body io.Reader,
 	logicalModel string,
 	now func() time.Time,
+	track ...*InflightRecord,
 ) (responseObservation, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maximumJSONResponseBytes+1))
 	if err != nil || len(raw) == 0 || len(raw) > maximumJSONResponseBytes || rejectDuplicateJSONKeys(raw) != nil {
@@ -123,6 +125,8 @@ func forwardClaudeJSON(
 		return observation, err
 	}
 	observation.delivered(now())
+	// 非流式响应一次性到达：在途观测只有最终读数，没有中间速度。
+	observeProgress(track, observation, observation.LastTokenAt)
 	observation.Completed = true
 	return observation, nil
 }
@@ -131,6 +135,7 @@ type claudeStreamState struct {
 	response      http.ResponseWriter
 	logicalModel  string
 	now           func() time.Time
+	track         *InflightRecord
 	observation   responseObservation
 	id            string
 	opened        bool
@@ -148,8 +153,13 @@ func forwardClaudeSSE(
 	body io.Reader,
 	logicalModel string,
 	now func() time.Time,
+	track ...*InflightRecord,
 ) (responseObservation, error) {
-	state := &claudeStreamState{response: response, logicalModel: logicalModel, now: now}
+	var progress *InflightRecord
+	if len(track) > 0 {
+		progress = track[0]
+	}
+	state := &claudeStreamState{response: response, logicalModel: logicalModel, now: now, track: progress}
 	done := false
 	err := readDataEvents(body, func(data []byte) error {
 		if bytes.Equal(data, []byte("[DONE]")) {

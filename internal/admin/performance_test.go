@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/inference"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 )
 
@@ -16,7 +17,7 @@ func TestPerformanceAttributesRollingUsageToBothResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	monitor := NewPerformanceMonitor(repo, scheduler.NewBroker())
+	monitor := NewPerformanceMonitor(repo, scheduler.NewBroker(), nil)
 	var recorded int64
 	if err := f.database.DB().QueryRow("select recorded_at from usage_records").Scan(&recorded); err != nil {
 		t.Fatal(err)
@@ -68,5 +69,50 @@ func TestMinuteReadBeforeNextSampleIncludesOldestFractionalSecond(t *testing.T) 
 	}
 	if n := len(m.recent(now)); n != 60 {
 		t.Fatalf("got %d samples", n)
+	}
+}
+
+func TestPerformanceAggregatesTotalOutputTPSAcrossInflightStreams(t *testing.T) {
+	f := newUsageHTTPFixture(t)
+	defer f.database.Close()
+	repo, err := catalog.NewRepository(f.database.DB(), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker := inference.NewInflightTracker()
+	monitor := NewPerformanceMonitor(repo, scheduler.NewBroker(), tracker)
+	now := time.UnixMilli(1_700_000_000_000)
+	first := tracker.Start("key-usage", "logical-usage", 3, 0, now.Add(-3*time.Second))
+	first.ObserveTarget("backend-usage")
+	first.Observe(10, 0, false, now.Add(-2*time.Second))
+	first.Observe(40, 0, false, now.Add(-time.Second))
+	second := tracker.Start("key-usage", "logical-usage", 3, 0, now.Add(-3*time.Second))
+	second.ObserveTarget("backend-usage")
+	second.Observe(20, 0, false, now.Add(-2*time.Second))
+	second.Observe(60, 0, false, now.Add(-time.Second))
+	t.Cleanup(func() { tracker.Finish(first.ID()); tracker.Finish(second.ID()) })
+
+	frame, err := monitor.collect(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range frame.Resources {
+		if resource.OutputTPS != nil {
+			t.Fatalf("broker ewma should stay empty without observations: %+v", resource)
+		}
+		switch resource.Kind {
+		case "route":
+			if resource.ID != "logical-usage" || resource.OutputTPSTotal == nil || *resource.OutputTPSTotal < 99.9 || *resource.OutputTPSTotal > 100.1 {
+				t.Fatalf("route total tps = %+v", resource)
+			}
+		case "backend":
+			if resource.ID != "backend-usage" || resource.OutputTPSTotal == nil || *resource.OutputTPSTotal < 99.9 || *resource.OutputTPSTotal > 100.1 {
+				t.Fatalf("backend total tps = %+v", resource)
+			}
+		}
+	}
+	// 单流 EWMA 是调度器内部预测状态的投影：在途观测不得改写它。
+	if targets := monitor.broker.Snapshot(); len(targets) != 0 {
+		t.Fatalf("tracker leaked into broker state: %+v", targets)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -76,4 +78,37 @@ func truncate(value string, maximum int) string {
 		return value
 	}
 	return value[:maximum]
+}
+
+// RecordEvent writes one administrative audit event in its own transaction.
+// It exists for state changes that bypass repositories which already audit
+// themselves — for example manual scheduler queue reordering. The details
+// map goes through the same redaction as built-in events.
+func (service *Service) RecordEvent(
+	ctx context.Context,
+	adminID, eventType, outcome, resourceType, resourceID string,
+	meta RequestMeta,
+	details map[string]any,
+) error {
+	if service == nil || eventType == "" {
+		return errors.New("audit event type is required")
+	}
+	switch outcome {
+	case "success", "failure", "denied":
+	default:
+		return errors.New("audit outcome is invalid")
+	}
+	now := service.now().UnixMilli()
+	tx, err := service.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin audit event: %w", err)
+	}
+	defer tx.Rollback()
+	if err := appendAudit(ctx, tx, now, &adminID, eventType, outcome, resourceType, resourceID, meta, details); err != nil {
+		return fmt.Errorf("write audit event: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit audit event: %w", err)
+	}
+	return nil
 }
