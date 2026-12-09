@@ -28,7 +28,7 @@ func TestForcedShutdownWaitsForCanceledStreamUsageAndLedger(t *testing.T) {
 		`INSERT INTO logical_models(id,name,enabled,revision,created_at,updated_at) VALUES ('logical-1','synthetic/chat',0,1,1,1)`,
 		`INSERT INTO api_keys(id,name,public_id,priority,status,revision,created_at,updated_at) VALUES ('key-1','Synthetic','AbCdEfGhIjKlMnOp',3,'active',1,1,1)`,
 		`INSERT INTO pricing_plans(id,name,currency,status,revision,created_at,updated_at) VALUES ('plan-1','Synthetic','CNY','active',1,1,1)`,
-		`INSERT INTO pricing_versions(id,plan_id,version,allow_estimated,default_input_rate,default_output_rate,created_at) VALUES ('version-1','plan-1',1,0,1000000,1000000,1)`,
+		`INSERT INTO pricing_versions(id,plan_id,version,allow_estimated,default_input_rate,default_output_rate,created_at) VALUES ('version-1','plan-1',1,0,1000,1000,1)`,
 		`INSERT INTO price_assignments(id,api_key_id,pricing_version_id,valid_from,created_at) VALUES ('assignment-1','key-1','version-1',1,1)`,
 	} {
 		if _, err := a.store.DB().Exec(query); err != nil {

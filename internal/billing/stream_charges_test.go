@@ -30,7 +30,7 @@ func (c localCatalog) WithEnabledCredentialAtRevision(_ context.Context, _ strin
 }
 func assignStreamPrice(t *testing.T, f billingFixture) {
 	t.Helper()
-	plan, err := f.repository.CreatePlan(f.ctx, CreatePlanInput{Name: "Audit", Currency: "CNY", Version: VersionInput{DefaultInputRate: 1000000, DefaultOutputRate: 2000000}})
+	plan, err := f.repository.CreatePlan(f.ctx, CreatePlanInput{Name: "Audit", Currency: "CNY", Version: VersionInput{DefaultInputRate: 1000, DefaultOutputRate: 2000}})
 	if err != nil {
 		t.Fatal(err)
 	}

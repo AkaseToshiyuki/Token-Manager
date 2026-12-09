@@ -31,6 +31,7 @@ func reserveMoney(ctx context.Context, tx *sql.Tx, input BeginRequestInput, id s
 	if err != nil {
 		return err
 	}
+	// hold 与结算金额同为 microunits：费率现为“纳单位/Token”，除以 1000 换算。
 	amount, err := roundedTokenAmount(max(input.QuotaReservedTokens, 1), rate)
 	if err != nil {
 		return ErrMoneyBudget

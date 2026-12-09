@@ -156,7 +156,7 @@ func TestInvoiceAPIWaitsAndExportsSettledAmount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := prices.CreatePlan(ctx, billing.CreatePlanInput{Name: "CSV fixture", Currency: "CNY", Version: billing.VersionInput{DefaultInputRate: 1000000, DefaultOutputRate: 2000000}})
+	plan, err := prices.CreatePlan(ctx, billing.CreatePlanInput{Name: "CSV fixture", Currency: "CNY", Version: billing.VersionInput{DefaultInputRate: 1000, DefaultOutputRate: 2000}})
 	if err != nil {
 		t.Fatal(err)
 	}

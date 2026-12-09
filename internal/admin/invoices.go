@@ -105,7 +105,7 @@ func (handler *handler) exportInvoiceCSV(response http.ResponseWriter, request *
 		"logical_model_id", "logical_model_name", "pricing_version_id", "pricing_plan_name",
 		"pricing_plan_version", "usage_accuracy", "request_count",
 		"input_tokens", "output_tokens", "total_tokens",
-		"input_rate_microunits_per_million", "output_rate_microunits_per_million",
+		"input_rate_nanounits_per_token", "output_rate_nanounits_per_token",
 		"input_amount_decimal", "output_amount_decimal", "total_amount_decimal",
 	}
 	if len(invoice.Adjustments) > 0 {

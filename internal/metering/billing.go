@@ -8,7 +8,9 @@ import (
 	"math/big"
 )
 
-const rateDenominator = int64(1_000_000)
+// rateDenominator 把费率换算为 microunits 金额：rate 语义为“纳单位/Token”，
+// 1000 纳单位 = 1 微单位。
+const rateDenominator = int64(1_000)
 
 type billingPrice struct {
 	AssignmentID     string
@@ -60,6 +62,9 @@ INSERT INTO billing_ledger(
 
 const maximumBillingAmount = int64(9_000_000_000_000_000)
 
+// maximumRate 为费率 CHECK 上界（纳单位/Token），新口径下等价 1000 元/Token。
+const maximumRate = int64(1_000_000_000_000)
+
 func billingPriceAt(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -96,15 +101,22 @@ LIMIT 1`, logicalModelID, apiKeyID, acceptedAt, acceptedAt).Scan(
 	return value, true, nil
 }
 
+// roundedTokenAmount 计算 round_half_up(tokens*rate/rateDenominator) 的
+// microunits 金额，保持整数运算与溢出防护。
 func roundedTokenAmount(tokens, rate int64) (int64, error) {
-	if tokens < 0 || tokens > MaximumMeteredTokens || rate < 0 || rate > 1_000_000_000_000 {
+	if tokens < 0 || tokens > MaximumMeteredTokens || rate < 0 || rate > maximumRate {
 		return 0, ErrInvalidInput
 	}
-	product := new(big.Int).Mul(big.NewInt(tokens), big.NewInt(rate))
-	product.Add(product, big.NewInt(rateDenominator/2))
-	product.Quo(product, big.NewInt(rateDenominator))
-	if !product.IsInt64() || product.Sign() < 0 || product.Int64() > maximumBillingAmount {
+	return roundedAmount(new(big.Int).Mul(big.NewInt(tokens), big.NewInt(rate)))
+}
+
+// roundedAmount 把合成的分子（tokens*rate 累加和）按 half-up 除以
+// rateDenominator，得到 microunits 金额；越界返回 ErrInvalidInput。
+func roundedAmount(numerator *big.Int) (int64, error) {
+	numerator.Add(numerator, big.NewInt(rateDenominator/2))
+	numerator.Quo(numerator, big.NewInt(rateDenominator))
+	if !numerator.IsInt64() || numerator.Sign() < 0 || numerator.Int64() > maximumBillingAmount {
 		return 0, ErrInvalidInput
 	}
-	return product.Int64(), nil
+	return numerator.Int64(), nil
 }

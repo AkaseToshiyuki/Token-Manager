@@ -8,12 +8,12 @@
 
 - 币种使用三个 ASCII 大写字母的内部币种码，例如 `CNY`、`USD`。TokenManager 不执行汇率换算。
 - 所有金额使用整数 `microunits` 保存，1 个币种单位等于 1,000,000 microunits；数据库和 API 禁止使用浮点金额。
-- 输入和输出费率分别表示“每 1,000,000 Token 的 microunits”，范围为 0–1,000,000,000,000。0 表示免费，不表示缺少价格。
+- 输入和输出费率表示“每 Token 的纳单位（nanounits）”，即 1 microunit = 1000 nanounits，范围为 0–1,000,000,000,000（等价 1000 元/Token 封顶）。0 表示免费，不表示缺少价格。0.8 元/每百万 Token 记为 800。迁移 0032 已把存量费率数值 ×1000 换算到新口径。
 - Web 表单必须区分空白与显式 0：默认费率不能为空；模型覆盖双空继承默认、双实值覆盖、单边空拒绝，不能把空字符串转换成免费费率。
 - 单项金额使用正整数 half-up 舍入：
 
 ```text
-amount_microunits = floor((tokens * rate_microunits_per_million + 500,000) / 1,000,000)
+amount_microunits = floor((tokens * rate_nanounits_per_token + 500) / 1,000)
 ```
 
 输入、输出金额分别舍入后相加为总额。实现必须使用无溢出的整数运算，不能先转为浮点数。

@@ -201,7 +201,7 @@
 
 交付：
 
-- PricingPlan、不可变版本、按模型 input/output 每百万 Token 价格。
+- PricingPlan、不可变版本、按模型 input/output/缓存命中输入的每 Token 纳单位价格。
 - Key 与价格版本的时段绑定。
 - Token/金额额度预占、实际结算和阈值策略。
 - append-only billing ledger、adjustment、幂等 invoice。
