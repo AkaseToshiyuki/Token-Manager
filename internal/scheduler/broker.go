@@ -120,17 +120,22 @@ type queueClass struct {
 }
 
 type waiter struct {
-	affinity        string
-	key             string
-	class           queueClass
-	round, sequence uint64
-	publicID        string
-	enqueued        time.Time
-	priority        int
-	candidates      []Candidate
-	keys            []generationKey
-	work            float64
-	result          chan acquireResult
+	affinity string
+	key      string
+	class    queueClass
+	// round 是该等待者所属 queueClass 的记账轮次：入队时按 rounds[class]
+	// 递增派发，派发时回写 rounds[class]，重排不得改动。
+	// order 是同层排序轮次，与 sequence 组成层内全序；相邻交换只交换
+	// order 与 sequence，跨 queueClass 借来的 order 不会污染本类的
+	// rounds 计数器（broker.go:dispatchWaitersLocked）。
+	round, order, sequence uint64
+	publicID               string
+	enqueued               time.Time
+	priority               int
+	candidates             []Candidate
+	keys                   []generationKey
+	work                   float64
+	result                 chan acquireResult
 }
 
 type acquireResult struct {
@@ -246,6 +251,7 @@ func (broker *Broker) AcquireForSession(ctx context.Context, candidates []Candid
 			waiting.round = max(waiting.round, w.round+1)
 		}
 	}
+	waiting.order = waiting.round
 	waiting.enqueued = broker.now()
 	broker.sequence++
 	waiting.sequence = broker.sequence
@@ -634,8 +640,12 @@ func (broker *Broker) Waiters() []WaiterInfo {
 // ReorderWaiter exchanges the identified waiter with its adjacent neighbour
 // in dispatch order. Swaps are confined to one effective priority layer:
 // crossing layers would alter dispatch semantics rather than mere order.
-// The swap rotates the internal tie-break keys (round and sequence), so the
-// next dispatch pass picks up the new order without further bookkeeping.
+// The swap exchanges the layer sort keys (order and sequence) as a set, so
+// the pair keeps occupying the same two positions and no third waiter moves
+// relative to it. The accounting round is intentionally NOT exchanged: a
+// borrowed round would inflate the receiving class's rotation counter at
+// dispatch time (dispatchWaitersLocked), delaying that class's future
+// arrivals behind unrelated waiters until the class empties.
 func (broker *Broker) ReorderWaiter(id string, up bool) error {
 	if broker == nil || broker.states == nil || id == "" {
 		return ErrInvalidInput
@@ -665,7 +675,7 @@ func (broker *Broker) ReorderWaiter(id string, up bool) error {
 	if first.effectivePriority(now) != second.effectivePriority(now) {
 		return ErrNotSwappable
 	}
-	first.round, second.round = second.round, first.round
+	first.order, second.order = second.order, first.order
 	first.sequence, second.sequence = second.sequence, first.sequence
 	broker.dispatchWaitersLocked()
 	return nil
@@ -684,8 +694,8 @@ func (broker *Broker) lessWaiters(a, b *waiter, now time.Time) bool {
 	if pa != pb {
 		return pa < pb
 	}
-	if pa >= 0 && a.round != b.round {
-		return a.round < b.round
+	if pa >= 0 && a.order != b.order {
+		return a.order < b.order
 	}
 	return a.sequence < b.sequence
 }
