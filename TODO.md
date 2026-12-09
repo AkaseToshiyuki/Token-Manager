@@ -83,8 +83,9 @@
 ## 阶段 7：计费与告警
 
 - [x] 不可变价格版本、LogicalModel 覆盖费率、定点金额与 Owner 管理 API/Web
-- [~] Key 时段绑定、CAS 管理 API、accepted-at 实际结算与 Token 额度预占已完成；金额额度规划
-- [~] usage 同事务 append-only ledger 与幂等 finalized 内部账单已完成；adjustment/作废规划
+- [x] Key 时段绑定、CAS 管理 API、accepted-at 实际结算与 Token 额度预占、金额额度（money budgets/holds，软限制语义：结算可越支，越支照记）
+- [x] usage 同事务 append-only ledger、幂等 finalized 内部账单、adjustment/作废（expected_count CAS + operation_id 回放）
+- [~] 计费费率纳单位化 + 缓存命中输入分价 + 发票缓存拆分已完成（0.2.6）；`/responses`（Codex）路径缓存读数采集规划
 - [x] Owner 账单管理 API/Web 与 CSV 对账
 - [x] 后端 incident、SMTP 加密配置、durable outbox、TLS 投递、退避/去重/恢复和 Owner API/Web
 
