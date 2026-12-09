@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -237,6 +239,75 @@ func TestRepositoryGeneratesIdempotentImmutableInvoices(t *testing.T) {
 	listed, err := fixture.repository.ListInvoices(context.Background())
 	if err != nil || len(listed) != 2 || listed[0].Lines != nil {
 		t.Fatalf("listed invoices=%+v err=%v", listed, err)
+	}
+}
+
+func TestInvoiceCarriesCacheBreakdown(t *testing.T) {
+	fixture := newBillingFixture(t)
+	plan, err := fixture.repository.CreatePlan(fixture.ctx, CreatePlanInput{
+		Name: "Cache Plan", Currency: "CNY",
+		Version: VersionInput{DefaultInputRate: 800, DefaultOutputRate: 2800},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignment, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", "", plan.Versions[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pricedAt := fixture.now.UnixMilli() - 1_000
+	seedInvoiceLedger(t, fixture.database.DB(), plan.Versions[0].ID, assignment.ID, pricedAt)
+	// 第二行：input=100（其中 cached=80）、cached_rate=80、cached_input_amount=6。
+	statements := []string{
+		`INSERT INTO logical_requests(
+            id, api_key_id, api_key_revision, protocol, endpoint, logical_model_id,
+            priority, status, accepted_at, queued_at, completed_at, http_status,
+            attempt_count, input_tokens, output_tokens, total_tokens,
+            usage_source, usage_accuracy, finalization_digest
+         ) VALUES ('request-invoice-2', 'key-1', 1, 'openai', 'chat_completions', 'logical-1',
+            3, 'succeeded', ` + strconv.FormatInt(pricedAt, 10) + `, ` + strconv.FormatInt(pricedAt, 10) + `, ` + strconv.FormatInt(pricedAt, 10) + `, 200, 0, 100, 0, 100, 'upstream', 'exact', zeroblob(32))`,
+		`INSERT INTO usage_records(
+            request_id, api_key_id, logical_model_id, backend_id, physical_model_id,
+            input_tokens, output_tokens, total_tokens, cached_input_tokens, source, accuracy, recorded_at
+         ) VALUES ('request-invoice-2', 'key-1', 'logical-1', 'backend-1', 'physical-1',
+            100, 0, 100, 80, 'upstream', 'exact', ` + strconv.FormatInt(pricedAt, 10) + `)`,
+		`INSERT INTO billing_ledger(
+            request_id, api_key_id, logical_model_id, pricing_version_id, price_assignment_id,
+            currency, usage_accuracy, input_tokens, output_tokens, total_tokens,
+            input_rate, output_rate, input_amount, output_amount, total_amount, priced_at,
+            cached_input_tokens, cached_input_rate, cached_input_amount
+         ) VALUES ('request-invoice-2', 'key-1', 'logical-1', '` + plan.Versions[0].ID + `', '` + assignment.ID + `', 'CNY', 'exact',
+            100, 0, 100, 800, 2800, 22, 0, 22, ` + strconv.FormatInt(pricedAt, 10) + `, 80, 80, 6)`,
+	}
+	for _, statement := range statements {
+		if _, err := fixture.database.DB().Exec(statement); err != nil {
+			t.Fatalf("seed cached ledger: %v", err)
+		}
+	}
+	invoice, err := fixture.repository.GenerateInvoice(fixture.ctx, GenerateInvoiceInput{
+		APIKeyID: "key-1", Currency: "CNY",
+		PeriodStart: fixture.now.Add(-time.Hour).UnixMilli(), PeriodEnd: fixture.now.UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if invoice.CachedInputTokens != 80 {
+		t.Fatalf("invoice cached tokens=%d want 80", invoice.CachedInputTokens)
+	}
+	if len(invoice.Lines) != 2 {
+		t.Fatalf("lines=%+v", invoice.Lines)
+	}
+	byRequest := map[string]InvoiceLine{}
+	for _, line := range invoice.Lines {
+		byRequest[line.LogicalModelID+"|"+strconv.FormatInt(line.InputRate, 10)+"|"+fmt.Sprint(line.CachedInputRate == nil)] = line
+	}
+	legacy, ok := byRequest["logical-1|1000000|true"]
+	if !ok || legacy.CachedInputTokens != 0 || legacy.CachedInputRate != nil || legacy.CachedInputAmount != 0 {
+		t.Fatalf("legacy line=%+v ok=%v", legacy, ok)
+	}
+	cached, ok := byRequest["logical-1|800|false"]
+	if !ok || cached.CachedInputTokens != 80 || cached.CachedInputRate == nil || *cached.CachedInputRate != 80 || cached.CachedInputAmount != 6 {
+		t.Fatalf("cached line=%+v ok=%v", cached, ok)
 	}
 }
 

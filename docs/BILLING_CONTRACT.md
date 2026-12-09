@@ -67,7 +67,7 @@ total_amount  = input_amount + output_amount
 - finalized 的金额和明细不可更新或删除。退款、补差和作废通过独立的追加记录入账。
 - 空账期允许生成金额为 0 的幂等账单，用于明确证明该 Key/币种/账期没有已定价用量。
 - 已撤销 Key 仍可结算和查看历史账单。Web 的账单选择器使用独立只读计费主体目录（包含 active/revoked）；策略绑定仍只允许 active Key。目录不暴露 scopes、grants、限额或凭据，也不恢复推理或 reveal 权限。
-- Web 与 CSV 都显示币种、microunits 换算后的十进制定点金额、费率版本、输入/输出 Token 和金额。
+- Web 与 CSV 都显示币种、microunits 换算后的十进制定点金额、费率版本、输入/输出/缓存命中 Token 和金额。发票头 `cached_input_tokens` 为明细之和；行项目按费率（含缓存命中费率）分组，迁移 0032 之前生成的历史明细缓存费率为 `null`。CSV 的费率列为“纳单位/Token”（`*_rate_nanounits_per_token`），金额列为固定 6 位十进制。
 - 不同币种不得合并为一张账单；V1 不提供支付、税务发票、汇率、催收或 PDF。
 
 ## 5. 隐私与权限

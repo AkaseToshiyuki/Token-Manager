@@ -104,9 +104,9 @@ func (handler *handler) exportInvoiceCSV(response http.ResponseWriter, request *
 		"period_start_utc", "period_end_utc", "status",
 		"logical_model_id", "logical_model_name", "pricing_version_id", "pricing_plan_name",
 		"pricing_plan_version", "usage_accuracy", "request_count",
-		"input_tokens", "output_tokens", "total_tokens",
-		"input_rate_nanounits_per_token", "output_rate_nanounits_per_token",
-		"input_amount_decimal", "output_amount_decimal", "total_amount_decimal",
+		"input_tokens", "cached_input_tokens", "output_tokens", "total_tokens",
+		"input_rate_nanounits_per_token", "cached_input_rate_nanounits_per_token", "output_rate_nanounits_per_token",
+		"input_amount_decimal", "cached_input_amount_decimal", "output_amount_decimal", "total_amount_decimal",
 	}
 	if len(invoice.Adjustments) > 0 {
 		header = append(header, "operation", "operation_id", "reason", "adjustment_decimal", "net_amount_decimal")
@@ -145,16 +145,24 @@ func invoiceCSVRow(invoice billing.Invoice, line *billing.InvoiceLine) []string 
 	if line == nil {
 		return append(row,
 			"", "", "", "", "", "", strconv.FormatInt(invoice.RequestCount, 10),
-			strconv.FormatInt(invoice.InputTokens, 10), strconv.FormatInt(invoice.OutputTokens, 10), strconv.FormatInt(invoice.TotalTokens, 10),
-			"", "", formatMicrounits(invoice.InputAmount), formatMicrounits(invoice.OutputAmount), formatMicrounits(invoice.TotalAmount),
+			strconv.FormatInt(invoice.InputTokens, 10), strconv.FormatInt(invoice.CachedInputTokens, 10),
+			strconv.FormatInt(invoice.OutputTokens, 10), strconv.FormatInt(invoice.TotalTokens, 10),
+			"", "", "",
+			formatMicrounits(invoice.InputAmount), "", formatMicrounits(invoice.OutputAmount), formatMicrounits(invoice.TotalAmount),
 		)
+	}
+	cachedRate := ""
+	if line.CachedInputRate != nil {
+		cachedRate = strconv.FormatInt(*line.CachedInputRate, 10)
 	}
 	return append(row,
 		line.LogicalModelID, line.LogicalModelName, line.PricingVersionID, csvSafeCell(line.PricingPlanName),
 		strconv.FormatInt(line.PricingPlanVersion, 10), line.UsageAccuracy, strconv.FormatInt(line.RequestCount, 10),
-		strconv.FormatInt(line.InputTokens, 10), strconv.FormatInt(line.OutputTokens, 10), strconv.FormatInt(line.TotalTokens, 10),
-		strconv.FormatInt(line.InputRate, 10), strconv.FormatInt(line.OutputRate, 10),
-		formatMicrounits(line.InputAmount), formatMicrounits(line.OutputAmount), formatMicrounits(line.TotalAmount),
+		strconv.FormatInt(line.InputTokens, 10), strconv.FormatInt(line.CachedInputTokens, 10),
+		strconv.FormatInt(line.OutputTokens, 10), strconv.FormatInt(line.TotalTokens, 10),
+		strconv.FormatInt(line.InputRate, 10), cachedRate, strconv.FormatInt(line.OutputRate, 10),
+		formatMicrounits(line.InputAmount), formatMicrounits(line.CachedInputAmount),
+		formatMicrounits(line.OutputAmount), formatMicrounits(line.TotalAmount),
 	)
 }
 
