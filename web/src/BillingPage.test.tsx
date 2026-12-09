@@ -130,22 +130,63 @@ describe('billing management page', () => {
     await screen.findByText('尚未创建价格方案。');
     await user.click(screen.getByRole('button', { name: '新建方案' }));
     await user.type(screen.getByLabelText('方案名称'), 'Synthetic plan');
-    const defaultInput = screen.getByLabelText('默认输入费率（microunits / 百万 Token）');
+    const defaultInput = screen.getByLabelText('默认输入费率（元 / 百万 Token）');
     await user.clear(defaultInput);
     await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
-    expect(screen.getByRole('alert').textContent).toContain('整数费率必须有效');
+    expect(screen.getByRole('alert').textContent).toContain('元/百万 Token');
     expect(posted).toHaveLength(0);
     await user.type(defaultInput, '0');
-    await user.type(screen.getByLabelText('chat/default 输入覆盖费率'), '7');
+    await user.type(screen.getByLabelText('chat/default 输入覆盖费率'), '0.007');
     await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
-    expect(screen.getByRole('alert').textContent).toContain('覆盖费率必须同时填写');
+    expect(screen.getByRole('alert').textContent).toContain('覆盖费率必须填写为合法');
     expect(posted).toHaveLength(0);
     await user.type(screen.getByLabelText('chat/default 输出覆盖费率'), '0');
     await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0]).toMatchObject({
       default_input_rate: 0,
-      model_rates: [{ logical_model_id: model.id, input_rate: 7, output_rate: 0 }],
+      model_rates: [
+        { logical_model_id: model.id, input_rate: 7, output_rate: 0, cached_input_rate: null },
+      ],
+    });
+  });
+
+  it('rejects cached input rate above the input rate and submits empty as null', async () => {
+    const posted: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = urlOf(input);
+        if (url === '/api/admin/v1/logical-models') return response({ items: [] });
+        if (url === '/api/admin/v1/pricing-plans' && init?.method === 'POST') {
+          posted.push(JSON.parse(String(init.body)));
+          return response(
+            { error: { code: 'test_capture', message: 'Synthetic validation capture' } },
+            400,
+          );
+        }
+        return response({ items: [] });
+      }),
+    );
+    render(<BillingPage />);
+    const user = userEvent.setup();
+    await screen.findByText('尚未创建价格方案。');
+    await user.click(screen.getByRole('button', { name: '新建方案' }));
+    await user.type(screen.getByLabelText('方案名称'), 'Cached plan');
+    await user.type(screen.getByLabelText('默认输入费率（元 / 百万 Token）'), '3');
+    const cachedInput = screen.getByLabelText('默认缓存命中输入价（元 / 百万 Token）');
+    await user.type(cachedInput, '3.001');
+    await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
+    expect(screen.getByRole('alert').textContent).toContain('缓存命中输入价不得高于输入费率');
+    expect(posted).toHaveLength(0);
+    await user.clear(cachedInput);
+    await user.type(screen.getByLabelText('默认输出费率（元 / 百万 Token）'), '15');
+    await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({
+      default_input_rate: 3000,
+      default_output_rate: 15000,
+      default_cached_input_rate: null,
     });
   });
 
@@ -172,6 +213,7 @@ describe('billing management page', () => {
           currency: 'CNY',
           default_input_rate: 100000,
           default_output_rate: 200000,
+          default_cached_input_rate: null,
         });
         plans = [
           {
@@ -188,6 +230,7 @@ describe('billing management page', () => {
                 allow_estimated: false,
                 default_input_rate: 100000,
                 default_output_rate: 200000,
+                default_cached_input_rate: null,
                 model_rates: [],
                 created_at: now,
               },
@@ -257,10 +300,10 @@ describe('billing management page', () => {
     expect(await screen.findByText('尚未创建价格方案。')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '新建方案' }));
     await user.type(screen.getByLabelText('方案名称'), 'Standard CNY');
-    await user.clear(screen.getByLabelText('默认输入费率（microunits / 百万 Token）'));
-    await user.type(screen.getByLabelText('默认输入费率（microunits / 百万 Token）'), '100000');
-    await user.clear(screen.getByLabelText('默认输出费率'));
-    await user.type(screen.getByLabelText('默认输出费率'), '200000');
+    await user.clear(screen.getByLabelText('默认输入费率（元 / 百万 Token）'));
+    await user.type(screen.getByLabelText('默认输入费率（元 / 百万 Token）'), '100');
+    await user.clear(screen.getByLabelText('默认输出费率（元 / 百万 Token）'));
+    await user.type(screen.getByLabelText('默认输出费率（元 / 百万 Token）'), '200');
     await user.click(screen.getByRole('button', { name: '创建方案与版本 1' }));
     expect(await screen.findByText('Standard CNY')).toBeTruthy();
     await user.selectOptions(screen.getByLabelText('Agent Team 价格版本'), 'version-1');

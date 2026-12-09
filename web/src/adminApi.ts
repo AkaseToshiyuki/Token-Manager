@@ -362,6 +362,8 @@ export interface PricingModelRate {
   logical_model_id: string;
   input_rate: number;
   output_rate: number;
+  /** 缓存命中输入价（纳单位/token）；null = 命中部分按 input_rate 计价（无折扣），0 = 命中免费。 */
+  cached_input_rate: number | null;
 }
 
 export interface PricingVersion {
@@ -371,6 +373,8 @@ export interface PricingVersion {
   allow_estimated: boolean;
   default_input_rate: number;
   default_output_rate: number;
+  /** 版本级默认缓存命中输入价（纳单位/token）；语义同 model rate 的 cached_input_rate。 */
+  default_cached_input_rate: number | null;
   model_rates: PricingModelRate[];
   created_at: number;
 }
@@ -391,6 +395,7 @@ export interface PricingVersionInput {
   allow_estimated: boolean;
   default_input_rate: number;
   default_output_rate: number;
+  default_cached_input_rate: number | null;
   model_rates: PricingModelRate[];
 }
 
@@ -418,9 +423,16 @@ export interface InvoiceLine {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  /** 缓存命中输入 token 数（未命中部分计入 input_tokens）。 */
+  cached_input_tokens: number;
   input_rate: number;
   output_rate: number;
+  /** item 级缓存命中输入价（纳单位/token）；null = 按 input_rate 计价。 */
+  cached_input_rate: number | null;
+  /** 未命中输入金额 + 命中输入金额之和（拆分见 cached_input_amount）。 */
   input_amount: number;
+  /** 命中输入金额（微单位，默认 0）。 */
+  cached_input_amount: number;
   output_amount: number;
   total_amount: number;
 }
@@ -442,6 +454,8 @@ export interface Invoice {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  /** 全发票缓存命中输入 token 合计（默认 0）。 */
+  cached_input_tokens: number;
   input_amount: number;
   output_amount: number;
   total_amount: number;
@@ -1118,6 +1132,16 @@ function nonnegativeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
+/** 纳单位费率字段：必须是非负整数或 null；后端旧版本缺省时归一为 null。 */
+function nanoRateOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  return nonnegativeInteger(value) ? value : invalidBillingResponse();
+}
+
+function countWithDefault(value: unknown): number {
+  return nonnegativeInteger(value) ? value : 0;
+}
+
 function parsePricingVersion(body: unknown): PricingVersion {
   if (
     !isRecord(body) ||
@@ -1141,9 +1165,16 @@ function parsePricingVersion(body: unknown): PricingVersion {
     ) {
       return invalidBillingResponse();
     }
-    return rate as unknown as PricingModelRate;
+    return {
+      ...(rate as unknown as PricingModelRate),
+      cached_input_rate: nanoRateOrNull(rate.cached_input_rate),
+    };
   });
-  return { ...(body as unknown as PricingVersion), model_rates: modelRates };
+  return {
+    ...(body as unknown as PricingVersion),
+    default_cached_input_rate: nanoRateOrNull(body.default_cached_input_rate),
+    model_rates: modelRates,
+  };
 }
 
 function parsePricingPlan(body: unknown): PricingPlan {
@@ -1184,6 +1215,24 @@ function parsePricingAssignment(body: unknown): PricingAssignment {
   return body as unknown as PricingAssignment;
 }
 
+function parseInvoiceLine(body: unknown): InvoiceLine {
+  if (
+    !isRecord(body) ||
+    typeof body.logical_model_name !== 'string' ||
+    !nonnegativeInteger(body.request_count) ||
+    !nonnegativeInteger(body.total_tokens) ||
+    !nonnegativeInteger(body.total_amount)
+  ) {
+    return invalidBillingResponse();
+  }
+  return {
+    ...(body as unknown as InvoiceLine),
+    cached_input_tokens: countWithDefault(body.cached_input_tokens),
+    cached_input_rate: nanoRateOrNull(body.cached_input_rate),
+    cached_input_amount: countWithDefault(body.cached_input_amount),
+  };
+}
+
 function parseInvoice(body: unknown): Invoice {
   if (
     !isRecord(body) ||
@@ -1202,7 +1251,11 @@ function parseInvoice(body: unknown): Invoice {
   ) {
     return invalidBillingResponse();
   }
-  return body as unknown as Invoice;
+  return {
+    ...(body as unknown as Invoice),
+    cached_input_tokens: countWithDefault(body.cached_input_tokens),
+    lines: body.lines === undefined ? undefined : body.lines.map(parseInvoiceLine),
+  };
 }
 
 function invalidAlertResponse(): never {

@@ -2952,7 +2952,10 @@ select:focus-visible {
 
 .rate-row {
   display: grid;
-  grid-template-columns: minmax(150px, 1fr) 130px 130px;
+  grid-template-columns: minmax(150px, 1fr) minmax(90px, 120px) minmax(90px, 120px) minmax(
+      110px,
+      140px
+    );
   gap: 8px;
   align-items: center;
 }
@@ -5147,4 +5150,34 @@ select:focus-visible {
   .topbar .health-pill svg {
     display: block;
   }
+}
+
+/* Billing 0.2.6: cached-input pricing surfaces */
+.form-hint {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted-2);
+  font-size: 10.5px;
+  font-weight: normal;
+}
+
+.invoice-row--empty td {
+  background: #fff8f1;
+}
+
+.invoice-empty-flag {
+  color: #a3541a;
+}
+
+.invoice-lines-row > td {
+  background: #f7f9f7;
+}
+
+.invoice-lines {
+  margin: 4px 0;
+}
+
+.invoice-lines th,
+.invoice-lines td {
+  white-space: nowrap;
 }
