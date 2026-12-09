@@ -89,6 +89,8 @@ describe('RuntimeSlotsCard', () => {
     render(<RuntimeSlotsCard snapshot={snapshot({ queue })} onReorder={vi.fn()} />);
     expect(screen.queryByText('无等待队列')).toBeNull();
     expect(screen.getByText('1 分 5 秒')).toBeTruthy();
+    // 排队行必须标注所属逻辑路由，避免与其它路由的等待者混淆。
+    expect(screen.getAllByText('glmlocal').length).toBeGreaterThanOrEqual(1);
     expect((screen.getByLabelText('上移 Alpha') as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByLabelText('下移 Alpha') as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByLabelText('上移 Beta') as HTMLButtonElement).disabled).toBe(false);

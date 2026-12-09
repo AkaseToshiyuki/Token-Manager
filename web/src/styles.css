@@ -5247,6 +5247,13 @@ select:focus-visible {
   color: var(--muted-2);
 }
 
+.runtime-slots h3 small {
+  margin-left: 6px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
 .runtime-slots__table td small,
 .runtime-slots__table th small {
   margin-left: 4px;

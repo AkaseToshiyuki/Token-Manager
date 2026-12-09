@@ -125,11 +125,14 @@ export default function RuntimeSlotsCard({
           </tbody>
         </table>
       </div>
-      <h3>等待队列</h3>
+      <h3>
+        等待队列 <small>目标容量等待，与在途表相互独立</small>
+      </h3>
       <div className="management-table-wrap">
         <table className="management-table runtime-slots__queue" aria-label="等待队列">
           <thead>
             <tr>
+              <th>逻辑路由</th>
               <th>API 名称</th>
               <th>优先级</th>
               <th>已等待</th>
@@ -139,13 +142,14 @@ export default function RuntimeSlotsCard({
           <tbody>
             {waiting.length === 0 ? (
               <tr>
-                <td colSpan={4} className="slot-unused">
+                <td colSpan={5} className="slot-unused">
                   无等待队列
                 </td>
               </tr>
             ) : (
               waiting.map((item) => (
                 <tr key={item.request_id}>
+                  <td>{item.route_name || item.logical_model_id}</td>
                   <td>{item.api_key_name || item.api_key_id}</td>
                   <td>{item.priority}</td>
                   <td>{waitedText(item.waited_ms)}</td>
