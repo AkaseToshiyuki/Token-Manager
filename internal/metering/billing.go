@@ -19,6 +19,9 @@ type billingPrice struct {
 	AllowEstimated   bool
 	InputRate        int64
 	OutputRate       int64
+	// CachedInputRate 是缓存命中输入的有效费率（已按
+	// pmr.cached_input_rate → pv.default_cached_input_rate → input_rate 回落）。
+	CachedInputRate int64
 }
 
 func insertBillingLedger(
@@ -36,7 +39,13 @@ func insertBillingLedger(
 	if usage.Accuracy == UsageEstimated && !price.AllowEstimated {
 		return nil
 	}
-	inputAmount, err := roundedTokenAmount(usage.InputTokens, price.InputRate)
+	cached := min(usage.CachedInputTokens, usage.InputTokens)
+	miss := usage.InputTokens - cached
+	inputAmount, err := blendedInputAmount(miss, price.InputRate, cached, price.CachedInputRate)
+	if err != nil {
+		return err
+	}
+	cachedAmount, err := roundedTokenAmount(cached, price.CachedInputRate)
 	if err != nil {
 		return err
 	}
@@ -48,11 +57,13 @@ func insertBillingLedger(
 INSERT INTO billing_ledger(
     request_id, api_key_id, logical_model_id, pricing_version_id, price_assignment_id,
     currency, usage_accuracy, input_tokens, output_tokens, total_tokens,
-    input_rate, output_rate, input_amount, output_amount, total_amount, priced_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    input_rate, output_rate, input_amount, output_amount, total_amount, priced_at,
+    cached_input_tokens, cached_input_rate, cached_input_amount
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		requestID, request.apiKeyID, request.logicalModelID, price.PricingVersionID, price.AssignmentID,
 		price.Currency, usage.Accuracy, usage.InputTokens, usage.OutputTokens, usage.InputTokens+usage.OutputTokens,
 		price.InputRate, price.OutputRate, inputAmount, outputAmount, inputAmount+outputAmount, pricedAt,
+		cached, price.CachedInputRate, cachedAmount,
 	)
 	if err != nil {
 		return fmt.Errorf("insert billing ledger: %w", err)
@@ -77,7 +88,9 @@ func billingPriceAt(
 	err := tx.QueryRowContext(ctx, `
 SELECT pa.id, pv.id, pp.currency, pv.allow_estimated,
        COALESCE(pmr.input_rate, pv.default_input_rate),
-       COALESCE(pmr.output_rate, pv.default_output_rate)
+       COALESCE(pmr.output_rate, pv.default_output_rate),
+       COALESCE(pmr.cached_input_rate, pv.default_cached_input_rate,
+                COALESCE(pmr.input_rate, pv.default_input_rate))
 FROM price_assignments pa
 JOIN pricing_versions pv ON pv.id = pa.pricing_version_id
 JOIN pricing_plans pp ON pp.id = pv.plan_id
@@ -89,7 +102,7 @@ WHERE pa.api_key_id = ?
 ORDER BY pa.valid_from DESC, pa.id DESC
 LIMIT 1`, logicalModelID, apiKeyID, acceptedAt, acceptedAt).Scan(
 		&value.AssignmentID, &value.PricingVersionID, &value.Currency, &allowEstimated,
-		&value.InputRate, &value.OutputRate,
+		&value.InputRate, &value.OutputRate, &value.CachedInputRate,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return billingPrice{}, false, nil
@@ -119,4 +132,18 @@ func roundedAmount(numerator *big.Int) (int64, error) {
 		return 0, ErrInvalidInput
 	}
 	return numerator.Int64(), nil
+}
+
+// blendedInputAmount 对“未命中×输入价 + 命中×缓存价”的合成分子做单次
+// half-up 取整（单次取整口径：不先分别取整再相加）。
+func blendedInputAmount(missTokens, inputRate, cachedTokens, cachedRate int64) (int64, error) {
+	if missTokens < 0 || missTokens > MaximumMeteredTokens ||
+		cachedTokens < 0 || cachedTokens > MaximumMeteredTokens ||
+		inputRate < 0 || inputRate > maximumRate ||
+		cachedRate < 0 || cachedRate > maximumRate {
+		return 0, ErrInvalidInput
+	}
+	numerator := new(big.Int).Mul(big.NewInt(missTokens), big.NewInt(inputRate))
+	numerator.Add(numerator, new(big.Int).Mul(big.NewInt(cachedTokens), big.NewInt(cachedRate)))
+	return roundedAmount(numerator)
 }

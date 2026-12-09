@@ -12,10 +12,11 @@ import (
 )
 
 type pricingVersionRequest struct {
-	AllowEstimated    bool                `json:"allow_estimated"`
-	DefaultInputRate  int64               `json:"default_input_rate"`
-	DefaultOutputRate int64               `json:"default_output_rate"`
-	ModelRates        []billing.ModelRate `json:"model_rates"`
+	AllowEstimated         bool                `json:"allow_estimated"`
+	DefaultInputRate       int64               `json:"default_input_rate"`
+	DefaultOutputRate      int64               `json:"default_output_rate"`
+	DefaultCachedInputRate *int64              `json:"default_cached_input_rate"`
+	ModelRates             []billing.ModelRate `json:"model_rates"`
 }
 
 type createPricingPlanRequest struct {
@@ -26,12 +27,13 @@ type createPricingPlanRequest struct {
 
 func (request *createPricingPlanRequest) UnmarshalJSON(document []byte) error {
 	type wire struct {
-		Name              string              `json:"name"`
-		Currency          string              `json:"currency"`
-		AllowEstimated    bool                `json:"allow_estimated"`
-		DefaultInputRate  int64               `json:"default_input_rate"`
-		DefaultOutputRate int64               `json:"default_output_rate"`
-		ModelRates        []billing.ModelRate `json:"model_rates"`
+		Name                   string              `json:"name"`
+		Currency               string              `json:"currency"`
+		AllowEstimated         bool                `json:"allow_estimated"`
+		DefaultInputRate       int64               `json:"default_input_rate"`
+		DefaultOutputRate      int64               `json:"default_output_rate"`
+		DefaultCachedInputRate *int64              `json:"default_cached_input_rate"`
+		ModelRates             []billing.ModelRate `json:"model_rates"`
 	}
 	var value wire
 	decoder := json.NewDecoder(bytes.NewReader(document))
@@ -42,7 +44,8 @@ func (request *createPricingPlanRequest) UnmarshalJSON(document []byte) error {
 	request.Name, request.Currency = value.Name, value.Currency
 	request.pricingVersionRequest = pricingVersionRequest{
 		AllowEstimated: value.AllowEstimated, DefaultInputRate: value.DefaultInputRate,
-		DefaultOutputRate: value.DefaultOutputRate, ModelRates: value.ModelRates,
+		DefaultOutputRate: value.DefaultOutputRate, DefaultCachedInputRate: value.DefaultCachedInputRate,
+		ModelRates: value.ModelRates,
 	}
 	return nil
 }
@@ -54,11 +57,12 @@ type createPricingVersionRequest struct {
 
 func (request *createPricingVersionRequest) UnmarshalJSON(document []byte) error {
 	type wire struct {
-		Revision          int64               `json:"revision"`
-		AllowEstimated    bool                `json:"allow_estimated"`
-		DefaultInputRate  int64               `json:"default_input_rate"`
-		DefaultOutputRate int64               `json:"default_output_rate"`
-		ModelRates        []billing.ModelRate `json:"model_rates"`
+		Revision               int64               `json:"revision"`
+		AllowEstimated         bool                `json:"allow_estimated"`
+		DefaultInputRate       int64               `json:"default_input_rate"`
+		DefaultOutputRate      int64               `json:"default_output_rate"`
+		DefaultCachedInputRate *int64              `json:"default_cached_input_rate"`
+		ModelRates             []billing.ModelRate `json:"model_rates"`
 	}
 	var value wire
 	decoder := json.NewDecoder(bytes.NewReader(document))
@@ -69,7 +73,8 @@ func (request *createPricingVersionRequest) UnmarshalJSON(document []byte) error
 	request.Revision = value.Revision
 	request.pricingVersionRequest = pricingVersionRequest{
 		AllowEstimated: value.AllowEstimated, DefaultInputRate: value.DefaultInputRate,
-		DefaultOutputRate: value.DefaultOutputRate, ModelRates: value.ModelRates,
+		DefaultOutputRate: value.DefaultOutputRate, DefaultCachedInputRate: value.DefaultCachedInputRate,
+		ModelRates: value.ModelRates,
 	}
 	return nil
 }
@@ -280,7 +285,8 @@ func nullablePricingID(raw json.RawMessage) (string, bool) {
 func billingVersionInput(request pricingVersionRequest) billing.VersionInput {
 	return billing.VersionInput{
 		AllowEstimated: request.AllowEstimated, DefaultInputRate: request.DefaultInputRate,
-		DefaultOutputRate: request.DefaultOutputRate, ModelRates: append([]billing.ModelRate(nil), request.ModelRates...),
+		DefaultOutputRate: request.DefaultOutputRate, DefaultCachedInputRate: request.DefaultCachedInputRate,
+		ModelRates: append([]billing.ModelRate(nil), request.ModelRates...),
 	}
 }
 

@@ -18,6 +18,18 @@ amount_microunits = floor((tokens * rate_nanounits_per_token + 500) / 1,000)
 
 输入、输出金额分别舍入后相加为总额。实现必须使用无溢出的整数运算，不能先转为浮点数。
 
+缓存命中输入分价（0.2.6 起实现）：费率快照在 input/output 之外增加缓存命中输入价，回落链为 `pricing_model_rates.cached_input_rate` → `pricing_versions.default_cached_input_rate` → 该请求的有效 input_rate。可空表示继承下一级，显式 `0` 表示命中部分免费。单次结算口径：
+
+```text
+cached_tokens = min(report_cached_input_tokens, input_tokens)
+miss_tokens   = input_tokens - cached_tokens
+input_amount  = floor((miss_tokens * input_rate + cached_tokens * cached_rate + 500) / 1,000)
+output_amount = floor((output_tokens * output_rate + 500) / 1,000)
+total_amount  = input_amount + output_amount
+```
+
+账本另存参考列 `cached_input_tokens`、`cached_input_rate`（回落后的有效缓存价）与 `cached_input_amount = floor((cached_tokens * cached_rate + 500) / 1,000)`；`cached_input_amount` 只是分项参考值，`input_amount` 始终是合成分子的单次取整结果，两者与未命中分项之和可以相差 ±1 microunit。缓存写入（cache write）只透传客户端，不计费。金额预算预占仍按 `max(input_rate, output_rate)` 与准入 Token 估算换算，不使用缓存折扣价。
+
 ## 2. 价格对象
 
 `pricing_plan` 是管理员可识别的方案目录，具有稳定 id、name、currency、active/archived 状态和 revision。
@@ -25,8 +37,8 @@ amount_microunits = floor((tokens * rate_nanounits_per_token + 500) / 1,000)
 `pricing_version` 是不可变快照：
 
 - 每个 plan 内 version 从 1 严格递增。
-- 保存默认 input/output 费率和 `allow_estimated`。
-- 可为某个 LogicalModel 保存覆盖费率；未覆盖的模型使用默认费率。
+- 保存默认 input/output 费率、可空 `default_cached_input_rate` 和 `allow_estimated`。
+- 可为某个 LogicalModel 保存覆盖费率（含可空 `cached_input_rate`）；未覆盖的模型使用默认费率。
 - 创建后不得更新或删除。调价必须创建新 version。
 
 `price_assignment` 把一个 API Key 与一个明确的 pricing version 绑定到 UTC 半开时段 `[valid_from, valid_until)`：
@@ -83,7 +95,7 @@ GET  /api/admin/v1/invoices/{id}/csv
 ```
 
 - 创建 plan 时同时创建 version 1；后续调价要求 plan `revision` CAS 并追加 version，不能修改已有 version。
-- version 请求包含 `allow_estimated`、默认 input/output 费率，以及 0–1000 条按 LogicalModel id 唯一的覆盖费率。
+- version 请求包含 `allow_estimated`、默认 input/output 费率、可空 `default_cached_input_rate`，以及 0–1000 条按 LogicalModel id 唯一的覆盖费率（每条可带可空 `cached_input_rate`）。
 - Key 定价变更请求包含 `expected_assignment_id` 与 `pricing_version_id`。两者都可为 `null`：expected 表示调用方观察到“当前未绑定”，new version 为 null 表示解绑。服务端比较当前 assignment id，冲突返回 409，避免并发管理员静默覆盖。
 - 绑定/解绑采用服务端当前 UTC 时间；若同一毫秒内连续变更，下一边界单调推进至少 1 ms。
 - GET 只要求 Owner session；POST 同时要求 same-origin、Cookie-CSRF 和显式 Owner。所有成功写入与 `pricing_plan.create`、`pricing_plan.version`、`pricing_assignment.set` audit 位于同一事务。

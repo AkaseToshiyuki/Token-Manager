@@ -33,7 +33,8 @@ func TestPricingManagementAPIPlanVersionAndAssignmentLifecycle(t *testing.T) {
 	createdResponse := serve(t, fixture.handler, http.MethodPost, "/api/admin/v1/pricing-plans", `{
         "name":"Internal CNY","currency":"CNY","allow_estimated":false,
         "default_input_rate":100000,"default_output_rate":200000,
-        "model_rates":[{"logical_model_id":"logical-1","input_rate":300000,"output_rate":400000}]
+        "default_cached_input_rate":80000,
+        "model_rates":[{"logical_model_id":"logical-1","input_rate":300000,"output_rate":400000,"cached_input_rate":30000}]
     }`, headers, fixture.session, fixture.csrf)
 	if createdResponse.Code != http.StatusCreated || createdResponse.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("create pricing plan=%d headers=%v body=%s", createdResponse.Code, createdResponse.Header(), createdResponse.Body.String())
@@ -42,7 +43,9 @@ func TestPricingManagementAPIPlanVersionAndAssignmentLifecycle(t *testing.T) {
 	if err := json.Unmarshal(createdResponse.Body.Bytes(), &plan); err != nil {
 		t.Fatal(err)
 	}
-	if plan.Revision != 1 || len(plan.Versions) != 1 || len(plan.Versions[0].ModelRates) != 1 {
+	if plan.Revision != 1 || len(plan.Versions) != 1 || len(plan.Versions[0].ModelRates) != 1 ||
+		plan.Versions[0].DefaultCachedInputRate == nil || *plan.Versions[0].DefaultCachedInputRate != 80000 ||
+		plan.Versions[0].ModelRates[0].CachedInputRate == nil || *plan.Versions[0].ModelRates[0].CachedInputRate != 30000 {
 		t.Fatalf("created plan=%+v", plan)
 	}
 

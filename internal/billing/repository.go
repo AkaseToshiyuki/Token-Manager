@@ -379,8 +379,9 @@ func insertVersion(ctx context.Context, tx *sql.Tx, id, planID string, number in
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO pricing_versions(
-    id, plan_id, version, allow_estimated, default_input_rate, default_output_rate, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?)`, id, planID, number, allowEstimated, input.DefaultInputRate, input.DefaultOutputRate, now); err != nil {
+    id, plan_id, version, allow_estimated, default_input_rate, default_output_rate,
+    default_cached_input_rate, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, planID, number, allowEstimated, input.DefaultInputRate, input.DefaultOutputRate, input.DefaultCachedInputRate, now); err != nil {
 		return Version{}, fmt.Errorf("insert pricing version: %w", err)
 	}
 	for _, rate := range input.ModelRates {
@@ -392,12 +393,28 @@ INSERT INTO pricing_versions(
 			return Version{}, ErrInvalidInput
 		}
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO pricing_model_rates(pricing_version_id, logical_model_id, input_rate, output_rate)
-VALUES (?, ?, ?, ?)`, id, rate.LogicalModelID, rate.InputRate, rate.OutputRate); err != nil {
+INSERT INTO pricing_model_rates(pricing_version_id, logical_model_id, input_rate, output_rate, cached_input_rate)
+VALUES (?, ?, ?, ?, ?)`, id, rate.LogicalModelID, rate.InputRate, rate.OutputRate, rate.CachedInputRate); err != nil {
 			return Version{}, fmt.Errorf("insert pricing model rate: %w", err)
 		}
 	}
-	return Version{ID: id, PlanID: planID, Version: number, AllowEstimated: input.AllowEstimated, DefaultInputRate: input.DefaultInputRate, DefaultOutputRate: input.DefaultOutputRate, ModelRates: append([]ModelRate(nil), input.ModelRates...), CreatedAt: now}, nil
+	return Version{ID: id, PlanID: planID, Version: number, AllowEstimated: input.AllowEstimated, DefaultInputRate: input.DefaultInputRate, DefaultOutputRate: input.DefaultOutputRate, DefaultCachedInputRate: nullableInt64Copy(input.DefaultCachedInputRate), ModelRates: appendModelRates(input.ModelRates), CreatedAt: now}, nil
+}
+
+func nullableInt64Copy(value *int64) *int64 {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func appendModelRates(rates []ModelRate) []ModelRate {
+	copied := append([]ModelRate(nil), rates...)
+	for index := range copied {
+		copied[index].CachedInputRate = nullableInt64Copy(copied[index].CachedInputRate)
+	}
+	return copied
 }
 
 const planSelect = `
@@ -423,7 +440,8 @@ func (repository *Repository) versionsForPlan(ctx context.Context, query interfa
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, planID string) ([]Version, error) {
 	rows, err := query.QueryContext(ctx, `
-SELECT id, plan_id, version, allow_estimated, default_input_rate, default_output_rate, created_at
+SELECT id, plan_id, version, allow_estimated, default_input_rate, default_output_rate,
+       default_cached_input_rate, created_at
 FROM pricing_versions WHERE plan_id = ? ORDER BY version DESC`, planID)
 	if err != nil {
 		return nil, fmt.Errorf("list pricing versions: %w", err)
@@ -433,10 +451,15 @@ FROM pricing_versions WHERE plan_id = ? ORDER BY version DESC`, planID)
 	for rows.Next() {
 		var version Version
 		var allowEstimated int
-		if err := rows.Scan(&version.ID, &version.PlanID, &version.Version, &allowEstimated, &version.DefaultInputRate, &version.DefaultOutputRate, &version.CreatedAt); err != nil {
+		var defaultCached sql.NullInt64
+		if err := rows.Scan(&version.ID, &version.PlanID, &version.Version, &allowEstimated, &version.DefaultInputRate, &version.DefaultOutputRate, &defaultCached, &version.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan pricing version: %w", err)
 		}
 		version.AllowEstimated = allowEstimated == 1
+		if defaultCached.Valid {
+			cached := defaultCached.Int64
+			version.DefaultCachedInputRate = &cached
+		}
 		versions = append(versions, version)
 	}
 	if err := rows.Err(); err != nil {
@@ -458,7 +481,7 @@ func modelRatesForVersion(ctx context.Context, query interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, versionID string) ([]ModelRate, error) {
 	rows, err := query.QueryContext(ctx, `
-SELECT logical_model_id, input_rate, output_rate
+SELECT logical_model_id, input_rate, output_rate, cached_input_rate
 FROM pricing_model_rates WHERE pricing_version_id = ? ORDER BY logical_model_id`, versionID)
 	if err != nil {
 		return nil, fmt.Errorf("list pricing model rates: %w", err)
@@ -467,8 +490,13 @@ FROM pricing_model_rates WHERE pricing_version_id = ? ORDER BY logical_model_id`
 	result := make([]ModelRate, 0)
 	for rows.Next() {
 		var rate ModelRate
-		if err := rows.Scan(&rate.LogicalModelID, &rate.InputRate, &rate.OutputRate); err != nil {
+		var cached sql.NullInt64
+		if err := rows.Scan(&rate.LogicalModelID, &rate.InputRate, &rate.OutputRate, &cached); err != nil {
 			return nil, fmt.Errorf("scan pricing model rate: %w", err)
+		}
+		if cached.Valid {
+			value := cached.Int64
+			rate.CachedInputRate = &value
 		}
 		result = append(result, rate)
 	}
@@ -512,9 +540,13 @@ func validVersionInput(input VersionInput) bool {
 	if !validRate(input.DefaultInputRate) || !validRate(input.DefaultOutputRate) || len(input.ModelRates) > maximumModelRates {
 		return false
 	}
+	if !validNullableRate(input.DefaultCachedInputRate) {
+		return false
+	}
 	seen := make(map[string]struct{}, len(input.ModelRates))
 	for _, rate := range input.ModelRates {
-		if !validID(rate.LogicalModelID) || !validRate(rate.InputRate) || !validRate(rate.OutputRate) {
+		if !validID(rate.LogicalModelID) || !validRate(rate.InputRate) || !validRate(rate.OutputRate) ||
+			!validNullableRate(rate.CachedInputRate) {
 			return false
 		}
 		if _, duplicate := seen[rate.LogicalModelID]; duplicate {
@@ -523,6 +555,10 @@ func validVersionInput(input VersionInput) bool {
 		seen[rate.LogicalModelID] = struct{}{}
 	}
 	return true
+}
+
+func validNullableRate(value *int64) bool {
+	return value == nil || validRate(*value)
 }
 
 func validRate(value int64) bool { return value >= 0 && value <= maximumRate }

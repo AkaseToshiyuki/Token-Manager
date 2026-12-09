@@ -16,17 +16,21 @@ type ModelRate struct {
 	LogicalModelID string `json:"logical_model_id"`
 	InputRate      int64  `json:"input_rate"`
 	OutputRate     int64  `json:"output_rate"`
+	// CachedInputRate 为可空缓存命中输入费率：null 继承版本默认，
+	// 0 表示命中免费。
+	CachedInputRate *int64 `json:"cached_input_rate"`
 }
 
 type Version struct {
-	ID                string      `json:"id"`
-	PlanID            string      `json:"plan_id"`
-	Version           int64       `json:"version"`
-	AllowEstimated    bool        `json:"allow_estimated"`
-	DefaultInputRate  int64       `json:"default_input_rate"`
-	DefaultOutputRate int64       `json:"default_output_rate"`
-	ModelRates        []ModelRate `json:"model_rates"`
-	CreatedAt         int64       `json:"created_at"`
+	ID                   string      `json:"id"`
+	PlanID               string      `json:"plan_id"`
+	Version              int64       `json:"version"`
+	AllowEstimated       bool        `json:"allow_estimated"`
+	DefaultInputRate     int64       `json:"default_input_rate"`
+	DefaultOutputRate    int64       `json:"default_output_rate"`
+	DefaultCachedInputRate *int64      `json:"default_cached_input_rate"`
+	ModelRates           []ModelRate `json:"model_rates"`
+	CreatedAt            int64       `json:"created_at"`
 }
 
 type Plan struct {
@@ -42,10 +46,11 @@ type Plan struct {
 }
 
 type VersionInput struct {
-	AllowEstimated    bool
-	DefaultInputRate  int64
-	DefaultOutputRate int64
-	ModelRates        []ModelRate
+	AllowEstimated         bool
+	DefaultInputRate       int64
+	DefaultOutputRate      int64
+	DefaultCachedInputRate *int64
+	ModelRates             []ModelRate
 }
 
 type CreatePlanInput struct {

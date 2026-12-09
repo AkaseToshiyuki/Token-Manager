@@ -257,6 +257,115 @@ func assertLedgerCount(t *testing.T, fixture meteringFixture, want int) {
 	}
 }
 
+func TestFinalizePricesCachedInputSeparately(t *testing.T) {
+	seed := func(t *testing.T, fixture meteringFixture, cachedModelRate *int64, versionCachedRate *int64) {
+		t.Helper()
+		statements := []struct {
+			query string
+			args  []any
+		}{
+			{`INSERT INTO pricing_plans(id, name, currency, status, revision, created_at, updated_at)
+              VALUES ('price-plan-1', 'Standard', 'CNY', 'active', 1, 1, 1)`, nil},
+			{`INSERT INTO pricing_versions(id, plan_id, version, allow_estimated, default_input_rate, default_output_rate, default_cached_input_rate, created_at)
+              VALUES ('price-version-1', 'price-plan-1', 1, 0, 800, 2800, ?, 1)`, []any{versionCachedRate}},
+			{`INSERT INTO pricing_model_rates(pricing_version_id, logical_model_id, input_rate, output_rate, cached_input_rate)
+              VALUES ('price-version-1', 'logical-1', 800, 2800, ?)`, []any{cachedModelRate}},
+			{`INSERT INTO price_assignments(id, api_key_id, pricing_version_id, valid_from, created_at)
+              VALUES ('assignment-1', 'key-1', 'price-version-1', 1, 1)`, nil},
+		}
+		for _, statement := range statements {
+			if _, err := fixture.database.DB().Exec(statement.query, statement.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	finalize := func(t *testing.T, fixture meteringFixture, input, cached, output int64) {
+		t.Helper()
+		ctx := context.Background()
+		request, attempt := beginPricedAttempt(t, fixture, fixture.clock.Add(-time.Millisecond))
+		if err := fixture.repository.Finalize(ctx, FinalizeInput{
+			RequestID: request.ID, AttemptID: attempt.ID, Status: StatusSucceeded, HTTPStatus: 200,
+			CompletedAt: *fixture.clock, TimingAccuracy: TimingUnknown,
+			Usage: &Usage{InputTokens: input, OutputTokens: output, CachedInputTokens: cached,
+				Source: UsageUpstream, Accuracy: UsageExact},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readLedger := func(t *testing.T, fixture meteringFixture) (inputAmount, outputAmount, totalAmount, cachedTokens, cachedRate, cachedAmount int64) {
+		t.Helper()
+		if err := fixture.database.DB().QueryRow(`
+SELECT input_amount, output_amount, total_amount, cached_input_tokens,
+       COALESCE(cached_input_rate, -1), cached_input_amount
+FROM billing_ledger`).Scan(
+			&inputAmount, &outputAmount, &totalAmount, &cachedTokens, &cachedRate, &cachedAmount,
+		); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	t.Run("blended single rounding", func(t *testing.T) {
+		fixture := newMeteringFixture(t)
+		cachedRate := int64(80)
+		seed(t, fixture, &cachedRate, nil)
+		// input=10000 cached=8000: round((2000*800 + 8000*80)/1000) = 2240;
+		// output=1000*2800/1000 = 2800; cached 单列参考值 = round(8000*80/1000) = 640。
+		finalize(t, fixture, 10000, 8000, 1000)
+		inputAmount, outputAmount, totalAmount, cachedTokens, rate, cachedAmount := readLedger(t, fixture)
+		if inputAmount != 2240 || outputAmount != 2800 || totalAmount != 5040 ||
+			cachedTokens != 8000 || rate != 80 || cachedAmount != 640 {
+			t.Fatalf("ledger amounts=%d/%d/%d cached=%d/%d/%d", inputAmount, outputAmount, totalAmount, cachedTokens, rate, cachedAmount)
+		}
+	})
+
+	t.Run("cached beyond input is clamped", func(t *testing.T) {
+		fixture := newMeteringFixture(t)
+		cachedRate := int64(80)
+		seed(t, fixture, &cachedRate, nil)
+		finalize(t, fixture, 10000, 12000, 0)
+		inputAmount, _, _, cachedTokens, _, cachedAmount := readLedger(t, fixture)
+		if inputAmount != 800 || cachedTokens != 10000 || cachedAmount != 800 {
+			t.Fatalf("clamped amounts=%d cached=%d/%d want 800/10000/800", inputAmount, cachedTokens, cachedAmount)
+		}
+	})
+
+	t.Run("null cached rate falls back to input rate", func(t *testing.T) {
+		fixture := newMeteringFixture(t)
+		seed(t, fixture, nil, nil)
+		// 全部按输入价：round((2000*800 + 8000*800)/1000) = 8000。
+		finalize(t, fixture, 10000, 8000, 0)
+		inputAmount, _, _, _, rate, cachedAmount := readLedger(t, fixture)
+		if inputAmount != 8000 || rate != 800 || cachedAmount != 6400 {
+			t.Fatalf("fallback amounts=%d cached rate/amount=%d/%d want 8000/800/6400", inputAmount, rate, cachedAmount)
+		}
+	})
+
+	t.Run("model rate overrides version default zero", func(t *testing.T) {
+		fixture := newMeteringFixture(t)
+		modelCached := int64(80)
+		versionCached := int64(0)
+		seed(t, fixture, &modelCached, &versionCached)
+		finalize(t, fixture, 10000, 8000, 0)
+		inputAmount, _, _, _, rate, _ := readLedger(t, fixture)
+		if inputAmount != 2240 || rate != 80 {
+			t.Fatalf("model override amounts=%d rate=%d want 2240/80", inputAmount, rate)
+		}
+	})
+
+	t.Run("version default zero makes hits free", func(t *testing.T) {
+		fixture := newMeteringFixture(t)
+		versionCached := int64(0)
+		seed(t, fixture, nil, &versionCached)
+		finalize(t, fixture, 10000, 8000, 0)
+		inputAmount, _, _, _, rate, cachedAmount := readLedger(t, fixture)
+		// 命中免费：round(2000*800/1000) = 1600。
+		if inputAmount != 1600 || rate != 0 || cachedAmount != 0 {
+			t.Fatalf("free cache amounts=%d rate/amount=%d/%d want 1600/0/0", inputAmount, rate, cachedAmount)
+		}
+	})
+}
+
 func TestUsageRecordStoresClampedCachedInputTokens(t *testing.T) {
 	fixture := newMeteringFixture(t)
 	seedBillingPrice(t, fixture, false)

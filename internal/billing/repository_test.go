@@ -63,11 +63,12 @@ func newBillingFixture(t *testing.T) billingFixture {
 
 func TestRepositoryCreatesImmutablePlansAndVersionsWithAudit(t *testing.T) {
 	fixture := newBillingFixture(t)
+	modelCached := int64(80)
 	input := CreatePlanInput{
 		Name: "Internal CNY", Currency: "CNY",
 		Version: VersionInput{
 			DefaultInputRate: 100_000, DefaultOutputRate: 200_000,
-			ModelRates: []ModelRate{{LogicalModelID: "logical-1", InputRate: 300_000, OutputRate: 400_000}},
+			ModelRates: []ModelRate{{LogicalModelID: "logical-1", InputRate: 300_000, OutputRate: 400_000, CachedInputRate: &modelCached}},
 		},
 	}
 	if _, err := fixture.repository.CreatePlan(context.Background(), input); !errors.Is(err, ErrForbidden) {
@@ -78,17 +79,23 @@ func TestRepositoryCreatesImmutablePlansAndVersionsWithAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if plan.Revision != 1 || len(plan.Versions) != 1 || plan.Versions[0].Version != 1 ||
-		len(plan.Versions[0].ModelRates) != 1 || plan.Versions[0].ModelRates[0].InputRate != 300_000 {
+		len(plan.Versions[0].ModelRates) != 1 || plan.Versions[0].ModelRates[0].InputRate != 300_000 ||
+		plan.Versions[0].ModelRates[0].CachedInputRate == nil || *plan.Versions[0].ModelRates[0].CachedInputRate != 80 ||
+		plan.Versions[0].DefaultCachedInputRate != nil {
 		t.Fatalf("created plan=%+v", plan)
 	}
 	*fixture.now = fixture.now.Add(time.Second)
+	versionCached := int64(0)
 	updated, err := fixture.repository.CreateVersion(fixture.ctx, plan.ID, 1, VersionInput{
 		AllowEstimated: true, DefaultInputRate: 500_000, DefaultOutputRate: 600_000,
+		DefaultCachedInputRate: &versionCached,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Revision != 2 || len(updated.Versions) != 2 || updated.Versions[0].Version != 2 || !updated.Versions[0].AllowEstimated {
+	if updated.Revision != 2 || len(updated.Versions) != 2 || updated.Versions[0].Version != 2 || !updated.Versions[0].AllowEstimated ||
+		updated.Versions[0].DefaultCachedInputRate == nil || *updated.Versions[0].DefaultCachedInputRate != 0 ||
+		len(updated.Versions[0].ModelRates) != 0 {
 		t.Fatalf("updated plan=%+v", updated)
 	}
 	if _, err := fixture.repository.CreateVersion(fixture.ctx, plan.ID, 1, input.Version); !errors.Is(err, ErrRevisionConflict) {
@@ -164,6 +171,9 @@ func TestRepositoryRejectsInvalidPricingInputs(t *testing.T) {
 		{Name: " bad", Currency: "CNY", Version: VersionInput{}},
 		{Name: "bad currency", Currency: "cny", Version: VersionInput{}},
 		{Name: "bad rate", Currency: "CNY", Version: VersionInput{DefaultInputRate: -1}},
+		{Name: "bad cached rate", Currency: "CNY", Version: VersionInput{DefaultCachedInputRate: int64Ptr(-1)}},
+		{Name: "bad model cached rate", Currency: "CNY", Version: VersionInput{
+			ModelRates: []ModelRate{{LogicalModelID: "logical-1", CachedInputRate: int64Ptr(-5)}}}},
 		{Name: "duplicate model", Currency: "CNY", Version: VersionInput{ModelRates: []ModelRate{{LogicalModelID: "logical-1"}, {LogicalModelID: "logical-1"}}}},
 	}
 	for _, input := range tests {
@@ -246,6 +256,8 @@ func TestRepositoryRejectsInvalidInvoiceInputs(t *testing.T) {
 		}
 	}
 }
+
+func int64Ptr(value int64) *int64 { return &value }
 
 func seedInvoiceLedger(t *testing.T, database *sql.DB, versionID, assignmentID string, pricedAt int64) {
 	t.Helper()
