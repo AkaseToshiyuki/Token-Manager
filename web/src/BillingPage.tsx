@@ -418,6 +418,20 @@ export default function BillingPage() {
     () => new Map(assignments?.map((item) => [item.api_key_id, item])),
     [assignments],
   );
+  // 「生成账单」选择器过滤无账单历史的已撤销 Key（0.2.9）：已撤销且从未
+  // 产生发票的 Key 不能再产生新用量，无需出现在选择器中；有账单历史的
+  // 已撤销 Key 保留，便于核对其历史账单。
+  const billingSubjects = useMemo(
+    () =>
+      subjects
+        ? subjects.filter(
+            (subject) =>
+              subject.status !== 'revoked' ||
+              (invoices ?? []).some((invoice) => invoice.api_key_id === subject.id),
+          )
+        : subjects,
+    [subjects, invoices],
+  );
   const activePlans = useMemo(
     () => (plans ?? []).filter((plan) => plan.status === 'active'),
     [plans],
@@ -855,7 +869,7 @@ export default function BillingPage() {
           <label className="form-field">
             <span>API Key</span>
             <select value={invoiceKey} onChange={(event) => setInvoiceKey(event.target.value)}>
-              {subjects?.map((key) => (
+              {billingSubjects?.map((key) => (
                 <option key={key.id} value={key.id}>
                   {key.name}
                   {key.status === 'revoked' ? '（已撤销）' : ''}
@@ -908,7 +922,7 @@ export default function BillingPage() {
             }}
           >
             <option value="">全部 Key</option>
-            {subjects?.map((k) => (
+            {billingSubjects?.map((k) => (
               <option key={k.id} value={k.id}>
                 {k.name}
               </option>

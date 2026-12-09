@@ -82,16 +82,40 @@ describe('billing management page', () => {
     expect(screen.queryByText('尚未创建价格方案。')).toBeNull();
   });
 
-  it('offers revoked keys for historical invoices without offering pricing mutation', async () => {
+  it('offers revoked keys with invoice history, hides revoked keys without, and skips pricing mutation', async () => {
     const generated: unknown[] = [];
+    const invoice = {
+      id: 'invoice-1',
+      api_key_id: key.id,
+      api_key_name: key.name,
+      api_key_prefix: key.prefix,
+      currency: 'CNY',
+      period_start: 0,
+      period_end: 1,
+      status: 'finalized',
+      request_count: 1,
+      input_tokens: 1,
+      output_tokens: 1,
+      total_tokens: 2,
+      input_amount: 1,
+      output_amount: 1,
+      total_amount: 2,
+      created_at: now,
+      lines: [],
+    };
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = urlOf(input);
         if (url === '/api/admin/v1/billing-subjects')
           return response({
-            items: [{ id: key.id, name: key.name, prefix: key.prefix, status: 'revoked' }],
+            items: [
+              { id: key.id, name: key.name, prefix: key.prefix, status: 'revoked' },
+              { id: 'key-ghost', name: 'Ghost Key', prefix: 'tm_live_GhOsT…', status: 'revoked' },
+            ],
           });
+        if (url === '/api/admin/v1/invoices' && init?.method === 'GET')
+          return response({ items: [invoice] });
         if (url === '/api/admin/v1/invoices' && init?.method === 'POST') {
           generated.push(JSON.parse(String(init.body)));
           return response({ error: { code: 'test_capture', message: 'Synthetic capture' } }, 400);
@@ -100,8 +124,11 @@ describe('billing management page', () => {
       }),
     );
     render(<BillingPage />);
+    // 有账单历史的已撤销 Key 保留在选择器中，便于核对历史账单。
     const option = await screen.findByRole('option', { name: 'Agent Team（已撤销）' });
     expect(option).toBeTruthy();
+    // 无账单历史的已撤销 Key 不再出现在选择器中（0.2.9）。
+    expect(screen.queryByRole('option', { name: 'Ghost Key（已撤销）' })).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'Agent Team 价格版本' })).toBeNull();
     await userEvent.setup().click(screen.getByRole('button', { name: '生成账单' }));
     await waitFor(() => expect(generated).toHaveLength(1));

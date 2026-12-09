@@ -458,4 +458,62 @@ describe('API Key management page', () => {
     expect(document.body.textContent).not.toContain(initialRaw);
     expect(document.body.textContent).not.toContain(rotatedRaw);
   });
+
+  it('lists revoked keys and purges an unreferenced one after confirmation', async () => {
+    const purgeRequests: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestURL(input);
+      if (url.endsWith('/api-keys')) return response({ items: [resource()] });
+      if (url.endsWith('/logical-models')) return response({ items: [logicalModel()] });
+      if (url.endsWith('/key-activity')) return response({ items: [] });
+      if (url.endsWith('/inference-listeners')) return response({ openai: null, claude: null });
+      if (url.endsWith('/api-keys/revoked')) {
+        return response({
+          items: [
+            {
+              id: 'revoked-1',
+              name: 'Old Team Key',
+              prefix: 'tm_live_OlDkEy…',
+              revoked_at: 1_725_000_000_000,
+              purgeable: true,
+              blocked_by: '',
+            },
+            {
+              id: 'revoked-2',
+              name: 'Billed Key',
+              prefix: 'tm_live_BiLlEd…',
+              revoked_at: 1_725_000_000_000,
+              purgeable: false,
+              blocked_by: 'billing',
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/api-keys/revoked-1/purge') && init?.method === 'DELETE') {
+        purgeRequests.push(url);
+        expect((init.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-token');
+        return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+      }
+      return response({ items: [] });
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const user = userEvent.setup();
+    render(<APIKeysPage />);
+
+    expect(await screen.findByText('已撤销 Key')).toBeTruthy();
+    // 有账单历史的已撤销 Key 保留显示并标注原因；可清除的展示按钮。
+    expect(screen.getByText('Old Team Key')).toBeTruthy();
+    expect(screen.getByText('有账单历史（保留）')).toBeTruthy();
+    // 仅无引用的已撤销 Key 提供清除按钮。
+    expect(screen.getAllByRole('button', { name: '清除数据' })).toHaveLength(1);
+
+    // confirm 拒绝时不发请求。
+    await user.click(screen.getByRole('button', { name: '清除数据' }));
+    expect(purgeRequests).toHaveLength(0);
+
+    confirm.mockReturnValue(true);
+    await user.click(screen.getByRole('button', { name: '清除数据' }));
+    await waitFor(() => expect(purgeRequests).toHaveLength(1));
+    expect(await screen.findByText('已清除 Old Team Key 的数据。')).toBeTruthy();
+  });
 });

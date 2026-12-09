@@ -1,5 +1,5 @@
 import { usePagePolling, withSignal } from './pagePolling';
-import { getKeyActivity, type KeyActivity } from './adminApi';
+import { type KeyActivity } from './adminApi';
 import {
   AlertTriangle,
   Check,
@@ -35,14 +35,18 @@ import {
   type LogicalModelResource,
   adminErrorMessage,
   createAPIKey,
+  getKeyActivity,
   getInferenceListeners,
   listAPIKeys,
   listLogicalModels,
+  listRevokedAPIKeys,
   patchAPIKey,
+  purgeAPIKey,
   setKeyPaused,
   revealAPIKey,
   revokeAPIKey,
   rotateAPIKey,
+  type RevokedAPIKey,
 } from './adminApi';
 
 type KeyFormState = {
@@ -589,6 +593,7 @@ export default function APIKeysPage() {
   };
   const [items, setItems] = useState<APIKeyResource[]>([]);
   const [logicalModels, setLogicalModels] = useState<LogicalModelResource[]>([]);
+  const [revokedItems, setRevokedItems] = useState<RevokedAPIKey[] | null>(null);
   const [keysReady, setKeysReady] = useState(false);
   const [modelsReady, setModelsReady] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -640,10 +645,11 @@ export default function APIKeysPage() {
           setListeners(null);
       },
     );
-    const [keys, models, stats] = await Promise.allSettled([
+    const [keys, models, stats, revoked] = await Promise.allSettled([
       listAPIKeys(fetcher),
       listLogicalModels(fetcher),
       getKeyActivity(fetcher),
+      listRevokedAPIKeys(fetcher),
     ]);
     if (!active.current || signal?.aborted || attempt !== loadAttempt.current) return;
     if (stats.status === 'fulfilled') {
@@ -654,6 +660,7 @@ export default function APIKeysPage() {
     setModelsReady(models.status === 'fulfilled');
     setItems(keys.status === 'fulfilled' ? keys.value : []);
     setLogicalModels(models.status === 'fulfilled' ? models.value : []);
+    setRevokedItems(revoked.status === 'fulfilled' ? revoked.value : null);
     setError(
       [
         keys.status === 'rejected' && `API Key 列表：${adminErrorMessage(keys.reason)}`,
@@ -778,6 +785,28 @@ export default function APIKeysPage() {
       setNotice(`已撤销 ${resource.name}。`);
     } catch (cause) {
       if (cause instanceof AdminApiError && cause.code === 'revision_conflict') await load();
+      setError(adminErrorMessage(cause));
+    } finally {
+      setBusyID('');
+    }
+  };
+
+  // 清除已撤销且无引用 Key 的配置与未计费数据（0.2.9）；账单历史或保留
+  // 请求明细会以 409 中文提示拒绝。
+  const purge = async (item: RevokedAPIKey) => {
+    if (
+      !window.confirm(
+        `确定清除“${item.name}”的额度配置与未计费数据？此操作不可恢复；账本与发票等财务记录不受影响。`,
+      )
+    )
+      return;
+    setBusyID(item.id);
+    setError('');
+    try {
+      await purgeAPIKey(item.id);
+      setNotice(`已清除 ${item.name} 的数据。`);
+      await load();
+    } catch (cause) {
       setError(adminErrorMessage(cause));
     } finally {
       setBusyID('');
@@ -1085,6 +1114,56 @@ export default function APIKeysPage() {
                 </dl>
                 {bill(resource.id)}
                 {actions(resource)}
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 已撤销 Key（0.2.9）：默认隐藏于活动列表，仅在此提供数据清除。 */}
+      <section className="panel key-list" aria-labelledby="revoked-list-title">
+        <div className="key-list__heading">
+          <div>
+            <h2 id="revoked-list-title">已撤销 Key</h2>
+          </div>
+        </div>
+        {!revokedItems ? (
+          <p className="key-empty">已撤销 Key 清单不可用。</p>
+        ) : revokedItems.length === 0 ? (
+          <p className="key-empty">当前没有已撤销的 Key。</p>
+        ) : (
+          <div className="key-grid">
+            {revokedItems.map((item) => (
+              <article className="key-card" key={item.id} data-testid={`revoked-key-${item.id}`}>
+                <h3>{item.name}</h3>
+                <div className="key-card__meta">
+                  <div>
+                    <dt>前缀</dt>
+                    <dd>{item.prefix}</dd>
+                  </div>
+                  <div>
+                    <dt>状态</dt>
+                    <dd>
+                      {item.blocked_by === 'billing'
+                        ? '有账单历史（保留）'
+                        : item.blocked_by === 'requests'
+                          ? '有请求明细（保留）'
+                          : '可清除数据'}
+                    </dd>
+                  </div>
+                </div>
+                <div className="key-card__actions">
+                  {item.purgeable && (
+                    <button
+                      className="button button--secondary"
+                      type="button"
+                      onClick={() => void purge(item)}
+                      disabled={busyID !== '' || rotationPending}
+                    >
+                      清除数据
+                    </button>
+                  )}
+                </div>
               </article>
             ))}
           </div>

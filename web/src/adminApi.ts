@@ -1628,6 +1628,53 @@ export async function listAPIKeys(fetcher?: Fetcher): Promise<APIKeyResource[]> 
   return body.items.map(parseAPIKey);
 }
 
+/** 已撤销 Key 的精简视图：清除数据端点用（0.2.9）。 */
+export interface RevokedAPIKey {
+  id: string;
+  name: string;
+  prefix: string;
+  revoked_at: number | null;
+  purgeable: boolean;
+  blocked_by: string;
+}
+
+function parseRevokedAPIKey(value: unknown): RevokedAPIKey {
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.name !== 'string') {
+    throw invalidAPIKeyResponse();
+  }
+  return {
+    id: value.id,
+    name: value.name,
+    prefix: typeof value.prefix === 'string' ? value.prefix : '',
+    revoked_at: typeof value.revoked_at === 'number' ? value.revoked_at : null,
+    purgeable: value.purgeable === true,
+    blocked_by: typeof value.blocked_by === 'string' ? value.blocked_by : '',
+  };
+}
+
+export async function listRevokedAPIKeys(fetcher?: Fetcher): Promise<RevokedAPIKey[]> {
+  const body = await request(
+    '/api/admin/v1/api-keys/revoked',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidAPIKeyResponse();
+  return body.items.map(parseRevokedAPIKey);
+}
+
+/**
+ * 清除已撤销且无引用 Key 的配置与未计费数据（0.2.9）。
+ * 账单历史或按设计保留的请求明细存在时后端返回 409 中文提示；
+ * 请求体为空（Content-Length 0），无需 revision CAS。
+ */
+export async function purgeAPIKey(id: string, fetcher?: Fetcher): Promise<void> {
+  await request(
+    `/api/admin/v1/api-keys/${encodeURIComponent(id)}/purge`,
+    { method: 'DELETE', headers: mutationHeaders() },
+    fetcher,
+  );
+}
+
 export interface BillingSubject {
   id: string;
   name: string;
