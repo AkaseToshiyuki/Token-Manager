@@ -62,12 +62,12 @@ func (w clientResponseWriter) FlushError() error {
 }
 
 type responseObservation struct {
-	Started       bool
-	Completed     bool
-	LastTokenAt   time.Time
-	FirstTokenAt  time.Time
-	InputTokens   int64
-	OutputTokens  int64
+	Started      bool
+	Completed    bool
+	LastTokenAt  time.Time
+	FirstTokenAt time.Time
+	InputTokens  int64
+	OutputTokens int64
 	// CachedInputTokens 是最新观测到的缓存命中输入读数（已钳制到输入内）。
 	CachedInputTokens int64
 	UsageObserved     bool
