@@ -328,9 +328,9 @@ type revokedAPIKeyResponse struct {
 }
 
 func (handler *handler) listRevokedAPIKeys(response http.ResponseWriter, request *http.Request) {
-	_, _, err := handler.authenticateRequest(request)
+	_, err := handler.authorizeOwnerRead(request)
 	if err != nil {
-		handler.writeAuthError(response, err)
+		handler.writeAPIKeyAuthError(response, err)
 		return
 	}
 	if len(request.URL.Query()) != 0 {

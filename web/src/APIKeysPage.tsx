@@ -1136,7 +1136,7 @@ export default function APIKeysPage() {
             {revokedItems.map((item) => (
               <article className="key-card" key={item.id} data-testid={`revoked-key-${item.id}`}>
                 <h3>{item.name}</h3>
-                <div className="key-card__meta">
+                <dl className="key-card__meta">
                   <div>
                     <dt>前缀</dt>
                     <dd>{item.prefix}</dd>
@@ -1151,7 +1151,7 @@ export default function APIKeysPage() {
                           : '可清除数据'}
                     </dd>
                   </div>
-                </div>
+                </dl>
                 <div className="key-card__actions">
                   {item.purgeable && (
                     <button
