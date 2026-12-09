@@ -1,6 +1,23 @@
 # 发行记录
 
-## 0.2.7（未发布）
+## 0.2.8（未发布）
+
+0.2.7 部署后验收修复：
+
+- **验收修复（0.2.7 部署后反馈）**：
+  - **首 Token 延迟口径缺陷**：在途行的 `first_token_ms` 曾误发首帧的绝对时间戳（epoch ms），前端渲染出 1.7 万亿 ms 的荒谬时长。现由后端直接给时长口径：`first_token_ms = 首帧交付时刻 − 请求开始时刻`，与完成时 TTFT 观测同口径、数值稳定；接口契约明确禁止绝对时间戳出接口。回归测试锁定取值区间。
+  - **在途移除全终态核查（结论：无泄漏）**：注册点唯一（`proxyInference` 取得租约后），注销为函数级 `defer`，覆盖成功/失败/取消/客户端断开/panic 传播/占位 400（注册前返回）/responses/重试共用同一条记录等全部路径。新增 11 条逐终态回归测试（chat 流式与非流式、claude 两种、responses、上游 5xx 单目标失败、换目标重试后成功、客户端断开、forward panic、空 body 400、目录解析失败、目标饱和排队后取消）锁定「结束后 tracker 必为空」。
+  - **「在途与排队」卡片排版对齐总览设计语言**：表体字号 11px → 12.5px、行高 1.6、padding 12px×10px，数字列启用 tabular-nums，路由/API 名称列加粗且不换行；灰字「未使用」对比度从 opacity 0.55 提至 0.75（色彩用既有 token，未新造样式变量）。
+  - **CI 格式门禁**：prettier 格式化 7 个此前未过 format:check 的前端文件；`make web-check`（format:check + lint + typecheck）与 vitest 76/76、构建全绿。
+
+- 测试基建：正式化 jsdom 25 + Node 26 的 storage shim（`web/src/test-setup.ts` 挂入 vitest setupFiles），本机 `make web-check` 全绿；CI Node 版本不受影响。
+
+## 0.2.7
+
+0.2.6 之后的功能与修复批次（价格方案管理、版本单源、运行总览卡片与指标口径）：
+
+- **价格方案支持修改与删除**：新增 `PATCH /api/admin/v1/pricing-plans/{id}`（改名/归档/恢复，revision CAS 冲突返回 409，币种出现在请求体一律拒绝——币种与版本费率永久不可变是计费快照正确性的有意设计）与 `DELETE /api/admin/v1/pricing-plans/{id}`（仅限未被 billing_ledger/invoice_items/price_assignments 引用的方案物理删除并级联清版本，有计费历史引用返回 409 `plan_in_use` 提示改用归档）。列表/详情改为返回全部方案（含 archived，带 `status`/`archived_at`），管理面板对生效方案提供重命名（行内编辑）、归档、删除（二次确认，服务端 409 中文提示）与创建新版本，归档方案灰显折叠到「已归档方案」区（仅可恢复/删除），「当前生效价格」下拉只列生效方案版本。迁移 0033 条件化重建 pricing_plans/pricing_versions/pricing_model_rates 三个 delete guard 并解除归档方案的永久禁改（恢复功能所需），被引用行的数据库层保护不降级。
+- **版本号统一单一数据源**：新增 `internal/version` 常量，`--version` 输出与管理面新增的公开探针 `GET /api/admin/v1/server-info`（只暴露版本号，鉴权策略与 healthz/readyz 一致）均引用它；管理面板侧栏/移动端/登录页角标改为挂载时读取 server-info，请求失败回退显示构建期 package.json 版本。修复 0.2.5 角标漂移事故的根因（双处硬编码）。
 
 运行总览「在途与排队」与指标口径修正：
 
@@ -10,14 +27,7 @@
 - **性能监测指标口径修正**：原「输出速度」实为调度器单流速率的 EWMA 均值，多请求并行时被误当总体值展示。现拆分为两列——「总输出速度」（所有在途流瞬时速率之和，逐请求按交付时刻口径推进后求和，新字段 `output_tps_total` 含历史序列）与「单流均值」（原 EWMA，仅命名澄清）；「首 Token」列更名为「首 Token 均值」（逐请求延迟指标，均值口径合理）。请求/分、输入/输出 Token/分经核实已是窗口聚合（最近 1 分钟求和），口径不变。`/runtime/pressure` 的 `ewma_*` 字段命名本已标明单流均值口径，不变。
 - 文档同步：`AGENTS.md` 无需变更；本文档即为对外变更记录。
 - **修复管理面优雅关闭可被零请求连接拖过期限**：客户端连接池中"已接入但未发出完整请求头"的连接在 net/http 中停留在 StateNew（读头期间不转为 Active），`Server.Shutdown` 对其有 5 秒宽限等待，足以超过短 shutdown 期限并使进程退出报错。监听器现经 `ConnState` 追踪未承载任何已准入请求的接入中连接，drain 开始即关闭（与准入门 503 语义一致：drain 后不再接纳新工作）；已承载请求的连接仍按原样等待排空。回归测试以"只拨号不发请求"与"半个请求头"两种连接锁定该行为。
-- **验收修复（0.2.7 部署后反馈）**：
-  - **首 Token 延迟口径缺陷**：在途行的 `first_token_ms` 曾误发首帧的绝对时间戳（epoch ms），前端渲染出 1.7 万亿 ms 的荒谬时长。现由后端直接给时长口径：`first_token_ms = 首帧交付时刻 − 请求开始时刻`，与完成时 TTFT 观测同口径、数值稳定；接口契约明确禁止绝对时间戳出接口。回归测试锁定取值区间。
-  - **在途移除全终态核查（结论：无泄漏）**：注册点唯一（`proxyInference` 取得租约后），注销为函数级 `defer`，覆盖成功/失败/取消/客户端断开/panic 传播/占位 400（注册前返回）/responses/重试共用同一条记录等全部路径。新增 11 条逐终态回归测试（chat 流式与非流式、claude 两种、responses、上游 5xx 单目标失败、换目标重试后成功、客户端断开、forward panic、空 body 400、目录解析失败、目标饱和排队后取消）锁定「结束后 tracker 必为空」。
-  - **「在途与排队」卡片排版对齐总览设计语言**：表体字号 11px → 12.5px、行高 1.6、padding 12px×10px，数字列启用 tabular-nums，路由/API 名称列加粗且不换行；灰字「未使用」对比度从 opacity 0.55 提至 0.75（色彩用既有 token，未新造样式变量）。
-  - **CI 格式门禁**：prettier 格式化 7 个此前未过 format:check 的前端文件；`make web-check`（format:check + lint + typecheck）与 vitest 76/76、构建全绿。
 
-- **价格方案支持修改与删除**：新增 `PATCH /api/admin/v1/pricing-plans/{id}`（改名/归档/恢复，revision CAS 冲突返回 409，币种出现在请求体一律拒绝——币种与版本费率永久不可变是计费快照正确性的有意设计）与 `DELETE /api/admin/v1/pricing-plans/{id}`（仅限未被 billing_ledger/invoice_items/price_assignments 引用的方案物理删除并级联清版本，有计费历史引用返回 409 `plan_in_use` 提示改用归档）。列表/详情改为返回全部方案（含 archived，带 `status`/`archived_at`），管理面板对生效方案提供重命名（行内编辑）、归档、删除（二次确认，服务端 409 中文提示）与创建新版本，归档方案灰显折叠到「已归档方案」区（仅可恢复/删除），「当前生效价格」下拉只列生效方案版本。迁移 0033 条件化重建 pricing_plans/pricing_versions/pricing_model_rates 三个 delete guard 并解除归档方案的永久禁改（恢复功能所需），被引用行的数据库层保护不降级。
-- **版本号统一单一数据源**：新增 `internal/version` 常量，`--version` 输出与管理面新增的公开探针 `GET /api/admin/v1/server-info`（只暴露版本号，鉴权策略与 healthz/readyz 一致）均引用它；管理面板侧栏/移动端/登录页角标改为挂载时读取 server-info，请求失败回退显示构建期 package.json 版本。修复 0.2.5 角标漂移事故的根因（双处硬编码）。
 
 ## 0.2.6
 
