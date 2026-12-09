@@ -116,7 +116,8 @@ func forwardClaudeJSON(
 	observation := responseObservation{
 		Started:     true,
 		InputTokens: inputTokens, OutputTokens: outputTokens,
-		UsageObserved: document.Usage.complete(),
+		CachedInputTokens: document.Usage.cachedReadTokens(inputTokens),
+		UsageObserved:     document.Usage.complete(),
 	}
 	if _, err := response.Write(encoded); err != nil {
 		return observation, err
@@ -190,6 +191,7 @@ func (state *claudeStreamState) consume(raw []byte) error {
 	}
 	if chunk.Usage != nil {
 		state.prompt.observe(chunk.Usage)
+		state.observation.CachedInputTokens = state.prompt.cachedRead()
 		if chunk.Usage.CompletionTokens != nil {
 			state.outputTokens = output
 		}

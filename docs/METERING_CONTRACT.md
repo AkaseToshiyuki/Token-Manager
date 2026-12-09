@@ -33,6 +33,8 @@ Token 来源闭合集合：
 
 输入、输出和总 Token 都是非负整数，总数必须严格等于输入加输出。来源和精确度必须一起保存；计费策略未明确允许前，非 exact 数据不得进入正式账单。
 
+usage_record 额外保存 `cached_input_tokens`：上游在 `prompt_tokens_details.cached_tokens`、`prompt_cache_hit_tokens` 或顶层 `cached_tokens` 中报告的提示词缓存命中读数，取最新观测并钳制到输入 Token 内；上游未报告缓存明细时为 0。缓存写入（cache write）只透传给客户端，不进入计量。该字段仅作为计费输入，不参与 total_tokens 口径。
+
 流在最终 usage 前取消时，本切片不会把 0 伪装成实际用量；attempt 仍记录取消和时间，估算计量为规划。
 
 准入配额与财务 usage 分开：创建 logical request 时持久化不可变 `quota_reserved_tokens`（本次准入预算）；未结算请求计入此预算。有可信 usage 时终态 `quota_charge_tokens` 更正为实际总量；已发起 attempt 但最终没有 usage（取消、失败或上游缺失）时保留准入预算；明确未发起 attempt 的终态请求释放 Token 预算，RPM 请求计数仍保留。配额基线按 accepted_at 窗口汇总该 charge/预算，取消与进程重启不再释放未知用量预算。此值不是 estimated usage，不进入 usage_records、统计 Token 或账本。

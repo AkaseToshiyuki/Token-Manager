@@ -2,6 +2,7 @@ package inference
 
 import (
 	"encoding/json"
+	"math"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 )
@@ -83,6 +84,43 @@ func (s *streamPromptUsage) observe(u *upstreamUsage) {
 	if counts.write != nil {
 		s.write = counts.write
 	}
+}
+
+// cachedReadTokens 提取缓存命中读数并钳制到 prompt 内，供计量落库使用；
+// 上游未报告缓存明细时返回 0。cache write 只透传客户端，不参与计量。
+// counts() 对越界读数直接丢弃（面向客户端协议形状）；计量口径更宽容，
+// 对越界读数按 min(read, prompt) 钳制。
+func (u *upstreamUsage) cachedReadTokens(prompt int64) int64 {
+	if u == nil || prompt <= 0 {
+		return 0
+	}
+	if counts := u.counts(prompt); counts.read != nil {
+		return min(*counts.read, prompt)
+	}
+	var details struct {
+		Read json.RawMessage `json:"cached_tokens"`
+	}
+	if len(u.Details) > 0 && json.Unmarshal(u.Details, &details) != nil {
+		return 0
+	}
+	for _, field := range []json.RawMessage{details.Read, u.DeepSeekRead, u.TopLevelRead} {
+		if len(field) == 0 || string(field) == "null" {
+			continue
+		}
+		if read := cacheCount(field, math.MaxInt64); read != nil {
+			return min(*read, prompt)
+		}
+		return 0
+	}
+	return 0
+}
+
+// cachedRead 返回已观测的缓存命中读数并钳制到当前输入内。
+func (s *streamPromptUsage) cachedRead() int64 {
+	if s.read == nil {
+		return 0
+	}
+	return min(*s.read, s.input)
 }
 
 func cacheCount(raw json.RawMessage, limit int64) *int64 {

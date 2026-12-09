@@ -257,6 +257,28 @@ func assertLedgerCount(t *testing.T, fixture meteringFixture, want int) {
 	}
 }
 
+func TestUsageRecordStoresClampedCachedInputTokens(t *testing.T) {
+	fixture := newMeteringFixture(t)
+	seedBillingPrice(t, fixture, false)
+	ctx := context.Background()
+	accepted := fixture.clock.Add(-time.Millisecond)
+	request, attempt := beginPricedAttempt(t, fixture, accepted)
+	if err := fixture.repository.Finalize(ctx, FinalizeInput{
+		RequestID: request.ID, AttemptID: attempt.ID, Status: StatusSucceeded, HTTPStatus: 200,
+		CompletedAt: *fixture.clock, TimingAccuracy: TimingUnknown,
+		Usage: &Usage{InputTokens: 10, OutputTokens: 2, CachedInputTokens: 15,
+			Source: UsageUpstream, Accuracy: UsageExact},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var cached int64
+	if err := fixture.database.DB().QueryRow(
+		`SELECT cached_input_tokens FROM usage_records WHERE request_id = ?`, request.ID,
+	).Scan(&cached); err != nil || cached != 10 {
+		t.Fatalf("usage record cached=%d err=%v want 10 (clamped to input)", cached, err)
+	}
+}
+
 func TestMoneyHoldUsesNanoRateDenominator(t *testing.T) {
 	f := newMeteringFixture(t)
 	seedBillingPrice(t, f, false)

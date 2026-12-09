@@ -133,7 +133,7 @@ func TestResponseChoicesWireCompatibility(t *testing.T) {
 			for _, tc := range []struct{ requireChoices, exposeUsage bool }{
 				{true, true}, {false, true}, {false, false},
 			} {
-				data, in, out, seen, skip, err := rewriteResponseDocument(raw, []byte(`"logical"`), tc.requireChoices, tc.exposeUsage, nil)
+				data, in, out, _, seen, skip, err := rewriteResponseDocument(raw, []byte(`"logical"`), tc.requireChoices, tc.exposeUsage, nil)
 				if tt.invalid || (tc.requireChoices && tt.choices == "") {
 					if !errors.Is(err, errInvalidUpstreamResponse) || len(data) != 0 {
 						t.Fatalf("mode=%+v: expected rejection, got %q, %v", tc, data, err)
@@ -173,8 +173,8 @@ func FuzzChatDeltaRewrite(f *testing.F) {
 		}
 		model := json.RawMessage(`"logical/model"`)
 		var content bool
-		got, i, o, seen, skip, err := rewriteResponseDocument([]byte(frame), model, false, expose, &content)
-		ref, ri, ro, rs, rskip, re := rewriteResponseDocument([]byte(frame), model, false, expose, nil)
+		got, i, o, _, seen, skip, err := rewriteResponseDocument([]byte(frame), model, false, expose, &content)
+		ref, ri, ro, _, rs, rskip, re := rewriteResponseDocument([]byte(frame), model, false, expose, nil)
 		if !errors.Is(err, re) || i != ri || o != ro || seen != rs || skip != rskip {
 			t.Fatal("different observations")
 		}
