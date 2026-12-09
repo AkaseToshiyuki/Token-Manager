@@ -457,10 +457,12 @@ describe('billing management page', () => {
       archived_at: null,
     };
     const confirm = vi.spyOn(window, 'confirm');
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = urlOf(input);
+        calls.push({ url, init });
         if (url === '/api/admin/v1/pricing-plans' && init?.method === 'GET')
           return response({ items: [plan] });
         if (url === '/api/admin/v1/api-keys') return response({ items: [] });
@@ -489,6 +491,14 @@ describe('billing management page', () => {
     await user.click(screen.getByRole('button', { name: '删除 Doomed Plan' }));
     expect((await screen.findByRole('alert')).textContent).toContain(
       '该方案存在历史版本与账单引用，请改用归档',
+    );
+    // DELETE 属变更请求，必须携带 double-submit CSRF 头（审查发现：缺失会被 403 拒绝）。
+    const deleteCalls = calls.filter(
+      ({ url, init }) => init?.method === 'DELETE' && url.includes('pricing-plans/plan-1'),
+    );
+    expect(deleteCalls).toHaveLength(1);
+    expect((deleteCalls[0].init?.headers as Record<string, string>)['X-CSRF-Token']).toBe(
+      'test-csrf',
     );
     expect(screen.getByText('Doomed Plan')).toBeTruthy();
     confirm.mockRestore();

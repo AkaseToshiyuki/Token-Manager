@@ -222,7 +222,7 @@ func (handler *handler) postRuntimeQueueReorder(response http.ResponseWriter, re
 		if reorderErr != nil {
 			outcome = "denied"
 		}
-		if auditErr := handler.auth.RecordEvent(request.Context(), user.ID, "runtime.queue_reorder", outcome, "runtime_queue", resourceID, meta, details); auditErr != nil && reorderErr == nil {
+		if auditErr := handler.auth.RecordEvent(context.WithoutCancel(request.Context()), user.ID, "runtime.queue_reorder", outcome, "runtime_queue", resourceID, meta, details); auditErr != nil && reorderErr == nil {
 			writeError(response, http.StatusInternalServerError, "audit_write_failed", "队列已重排但审计写入失败，请刷新后重试")
 			return
 		}

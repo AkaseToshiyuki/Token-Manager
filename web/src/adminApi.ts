@@ -1915,7 +1915,7 @@ export async function patchPricingPlan(
 export async function deletePricingPlan(planID: string, fetcher?: Fetcher): Promise<void> {
   await request(
     `/api/admin/v1/pricing-plans/${encodeURIComponent(planID)}`,
-    { method: 'DELETE' },
+    { method: 'DELETE', headers: mutationHeaders() },
     fetcher,
   );
 }
