@@ -5214,3 +5214,47 @@ select:focus-visible {
 .invoice-lines td {
   white-space: nowrap;
 }
+
+/* ---------- 运行总览「在途与排队」卡片（0.2.7） ---------- */
+.runtime-slots h3 {
+  margin: 18px 0 8px;
+  font-size: 12px;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+
+.runtime-slots__table td small,
+.runtime-slots__table th small {
+  margin-left: 4px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--muted-2);
+}
+
+.runtime-slots__error {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+/* 未占用的并发槽与空态：半透明灰字，不参与数据强调。 */
+.runtime-slots .slot-unused {
+  color: var(--muted-2);
+  opacity: 0.55;
+  font-style: normal;
+}
+
+.runtime-slots .slot-move {
+  padding: 2px 6px;
+  margin-right: 4px;
+}
+
+.runtime-slots .slot-move:disabled {
+  opacity: 0.35;
+  cursor: default;
+}

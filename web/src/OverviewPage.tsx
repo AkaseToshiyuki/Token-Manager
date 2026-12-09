@@ -1,4 +1,5 @@
 import PerformanceCard from './PerformanceCard';
+import RuntimeSlotsCard from './RuntimeSlotsCard';
 import {
   Activity,
   ArrowDownLeft,
@@ -8,15 +9,19 @@ import {
   KeyRound,
   RefreshCw,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { usePagePolling } from './pagePolling';
 import {
   adminErrorMessage,
   finishedSuccessRate,
   getOverview,
   getPerformance,
+  getRuntimeInflight,
+  reorderQueueItem,
   type OverviewReport,
   type PerformanceSnapshot,
+  type QueueReorderDirection,
+  type RuntimeInflightSnapshot,
 } from './adminApi';
 import { pageHref } from './navigation';
 
@@ -26,20 +31,34 @@ const number = (value: number | undefined) => (value === undefined ? '—' : for
 export default function OverviewPage() {
   const [report, setReport] = useState<OverviewReport | null>(null);
   const [pressure, setPressure] = useState<PerformanceSnapshot | null>(null);
+  const [runtime, setRuntime] = useState<RuntimeInflightSnapshot | null>(null);
   const [pending, setPending] = useState(true);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
 
   usePagePolling(async (signal, background) => {
     if (!background) setPending(true);
-    const results = await Promise.allSettled([getOverview(signal), getPerformance(signal)]);
+    const results = await Promise.allSettled([
+      getOverview(signal),
+      getPerformance(signal),
+      getRuntimeInflight(signal),
+    ]);
     if (signal.aborted) return;
     if (results[0].status === 'fulfilled') setReport(results[0].value);
     if (results[1].status === 'fulfilled') setPressure(results[1].value);
+    if (results[2].status === 'fulfilled') setRuntime(results[2].value);
     const failure = results.find((r) => r.status === 'rejected');
     setError(failure?.status === 'rejected' ? adminErrorMessage(failure.reason) : '');
     setPending(false);
   }, refresh);
+
+  const handleReorder = useCallback(
+    async (requestId: string, direction: QueueReorderDirection) => {
+      const items = await reorderQueueItem(requestId, direction);
+      setRuntime((current) => (current ? { ...current, queue: { items } } : current));
+    },
+    [],
+  );
 
   const usage = report?.usage;
   const inflight = pressure?.inflight;
@@ -109,6 +128,7 @@ export default function OverviewPage() {
       </section>
 
       <PerformanceCard snapshot={pressure} />
+      <RuntimeSlotsCard snapshot={runtime} onReorder={handleReorder} />
       <div className="overview-columns">
         <section className="panel overview-usage">
           <div className="panel__heading">

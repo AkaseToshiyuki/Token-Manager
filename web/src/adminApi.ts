@@ -2386,3 +2386,142 @@ export async function getKeyActivity(fetcher?: Fetcher): Promise<Map<string, Key
     return invalidUsageResponse();
   return new Map((body.items as KeyActivity[]).map((v) => [v.id, v]));
 }
+
+// ---------- 运行总览「在途与排队」（0.2.7） ----------
+
+export interface RuntimeInflightRequest {
+  request_id: string;
+  api_key_id: string;
+  api_key_name: string;
+  backend_id: string;
+  started_at: number;
+  elapsed_ms: number;
+  priority: number;
+  /** usage 观测前为派发前估算值（input_observed=false）。 */
+  input_tokens: number;
+  input_observed: boolean;
+  /** 流式累计输出 Token；未结束时为当前读数。 */
+  output_tokens: number;
+  first_token_ms: number | null;
+  /** 在途单流瞬时速率（毫精度）；首 Token 未到或窗口为空时为 null。 */
+  output_tps_milli: number | null;
+}
+
+export interface RuntimeRouteInflight {
+  logical_model_id: string;
+  route_name: string;
+  slots_total: number;
+  slots_used: number;
+  requests: RuntimeInflightRequest[];
+}
+
+export interface RuntimeQueueItem {
+  request_id: string;
+  api_key_id: string;
+  api_key_name: string;
+  logical_model_id: string;
+  route_name: string;
+  priority: number;
+  waited_ms: number;
+  can_move_up: boolean;
+  can_move_down: boolean;
+}
+
+export interface RuntimeInflightSnapshot {
+  generated_at: number;
+  routes: RuntimeRouteInflight[];
+  queue: { items: RuntimeQueueItem[] };
+}
+
+export type QueueReorderDirection = 'up' | 'down';
+
+function parseRuntimeInflightSnapshot(body: unknown): RuntimeInflightSnapshot | null {
+  if (!isRecord(body) || !nonnegativeInteger(body.generated_at)) return null;
+  if (!isRecord(body.queue) || !Array.isArray(body.queue.items)) return null;
+  const routes: RuntimeRouteInflight[] = [];
+  if (Array.isArray(body.routes)) {
+    for (const route of body.routes) {
+      if (
+        !isRecord(route) ||
+        typeof route.logical_model_id !== 'string' ||
+        typeof route.route_name !== 'string' ||
+        !nonnegativeInteger(route.slots_total) ||
+        !nonnegativeInteger(route.slots_used) ||
+        !Array.isArray(route.requests)
+      )
+        return null;
+      const requests: RuntimeInflightRequest[] = [];
+      for (const row of route.requests) {
+        if (
+          !isRecord(row) ||
+          typeof row.request_id !== 'string' ||
+          typeof row.api_key_id !== 'string' ||
+          typeof row.api_key_name !== 'string' ||
+          typeof row.backend_id !== 'string' ||
+          !nonnegativeInteger(row.started_at) ||
+          !nonnegativeInteger(row.elapsed_ms) ||
+          !nonnegativeInteger(row.priority) ||
+          !nonnegativeInteger(row.input_tokens) ||
+          typeof row.input_observed !== 'boolean' ||
+          !nonnegativeInteger(row.output_tokens) ||
+          (row.first_token_ms !== null && !nonnegativeInteger(row.first_token_ms)) ||
+          (row.output_tps_milli !== null && !nonnegativeInteger(row.output_tps_milli))
+        )
+          return null;
+        requests.push(row as unknown as RuntimeInflightRequest);
+      }
+      routes.push({ ...(route as object), requests } as unknown as RuntimeRouteInflight);
+    }
+  }
+  const items: RuntimeQueueItem[] = [];
+  for (const item of body.queue.items) {
+    if (
+      !isRecord(item) ||
+      typeof item.request_id !== 'string' ||
+      typeof item.api_key_id !== 'string' ||
+      typeof item.api_key_name !== 'string' ||
+      typeof item.logical_model_id !== 'string' ||
+      typeof item.route_name !== 'string' ||
+      !nonnegativeInteger(item.priority) ||
+      !nonnegativeInteger(item.waited_ms) ||
+      typeof item.can_move_up !== 'boolean' ||
+      typeof item.can_move_down !== 'boolean'
+    )
+      return null;
+    items.push(item as unknown as RuntimeQueueItem);
+  }
+  return { generated_at: body.generated_at, routes, queue: { items } };
+}
+
+export async function getRuntimeInflight(
+  signal?: AbortSignal,
+  fetcher?: Fetcher,
+): Promise<RuntimeInflightSnapshot> {
+  const body = await request(
+    '/api/admin/v1/runtime/inflight',
+    { method: 'GET', cache: 'no-store', signal },
+    fetcher,
+  );
+  const snapshot = parseRuntimeInflightSnapshot(body);
+  if (!snapshot) throw new Error('在途与排队响应无效');
+  return snapshot;
+}
+
+export async function reorderQueueItem(
+  requestId: string,
+  direction: QueueReorderDirection,
+  fetcher?: Fetcher,
+): Promise<RuntimeQueueItem[]> {
+  const body = await request(
+    '/api/admin/v1/runtime/queue/reorder',
+    {
+      method: 'POST',
+      headers: mutationHeaders(),
+      body: JSON.stringify({ request_id: requestId, direction }),
+    },
+    fetcher,
+  );
+  const snapshot = parseRuntimeInflightSnapshot(body);
+  if (!snapshot) throw new Error('队列重排响应无效');
+  return snapshot.queue.items;
+}

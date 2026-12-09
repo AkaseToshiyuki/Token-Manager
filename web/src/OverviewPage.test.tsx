@@ -77,6 +77,34 @@ const pressure = {
     },
   ],
 };
+const runtime = {
+  generated_at: overview.generated_at,
+  routes: [
+    {
+      logical_model_id: 'r',
+      route_name: '本地路由',
+      slots_total: 2,
+      slots_used: 1,
+      requests: [
+        {
+          request_id: 'r1',
+          api_key_id: 'key-1',
+          api_key_name: 'Dashboard Key',
+          backend_id: 'b',
+          started_at: overview.generated_at - 2000,
+          elapsed_ms: 2000,
+          priority: 3,
+          input_tokens: 100,
+          input_observed: false,
+          output_tokens: 25,
+          first_token_ms: 180,
+          output_tps_milli: 12500,
+        },
+      ],
+    },
+  ],
+  queue: { items: [] },
+};
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -94,16 +122,16 @@ describe('live overview', () => {
       vi.fn(async (url: string, init: RequestInit) => {
         expect(init.credentials).toBe('same-origin');
         expect(init.cache).toBe('no-store');
-        return response(url.endsWith('/overview') ? overview : pressure);
+        return response(url.endsWith('/overview') ? overview : url.endsWith('/runtime/inflight') ? runtime : pressure);
       }),
     );
     render(<OverviewPage />);
     expect(await screen.findByText('1 个待处理告警')).toBeTruthy();
-    expect(screen.getByText('本地路由')).toBeTruthy();
+    expect(screen.getAllByText('本地路由').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('空闲后端')).toBeTruthy();
     expect(screen.getAllByRole('img', { name: '输入 Token/分最近一分钟趋势' })).toHaveLength(2);
     expect(within(screen.getByRole('region', { name: '性能监测' })).getByText('31')).toBeTruthy();
-    expect(screen.getByText('12.5 tok/s')).toBeTruthy();
+    expect(screen.getAllByText('12.5 tok/s').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('75.0%')).toBeTruthy();
     expect(screen.getByText('70.0%')).toBeTruthy();
     expect(screen.getByText('125 ms')).toBeTruthy();
@@ -172,7 +200,7 @@ describe('live overview', () => {
     };
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (url: string) => response(url.endsWith('/overview') ? empty : pressure)),
+      vi.fn(async (url: string) => response(url.endsWith('/overview') ? empty : url.endsWith('/runtime/inflight') ? runtime : pressure)),
     );
     render(<OverviewPage />);
     expect(await screen.findByText(/还没有推理请求/)).toBeTruthy();
@@ -198,7 +226,7 @@ describe('live overview', () => {
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     view.unmount();
     expect(signals.every((signal) => signal.aborted)).toBe(true);
   });
