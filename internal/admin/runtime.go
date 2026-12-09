@@ -181,7 +181,12 @@ func runtimeRequestRow(snapshot inference.InflightSnapshot, keyNames map[string]
 		OutputTokens:  snapshot.OutputTokens,
 	}
 	if !snapshot.FirstTokenAt.IsZero() {
-		first := snapshot.FirstTokenAt.UnixMilli()
+		// 首 Token 延迟 = 首帧交付时刻 − 请求开始时刻，与完成时 TTFT
+		// 观测同口径；绝对时间戳绝不出接口（曾误发 epoch ms 被当时长渲染）。
+		first := snapshot.FirstTokenAt.Sub(snapshot.StartedAt).Milliseconds()
+		if first < 0 {
+			first = 0
+		}
 		row.FirstTokenMS = &first
 	}
 	if snapshot.OutputTPS > 0 {

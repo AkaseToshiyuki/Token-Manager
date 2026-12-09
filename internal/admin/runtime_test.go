@@ -199,6 +199,11 @@ func TestRuntimeInflightEndpointReturnsSlotsRequestsAndQueue(t *testing.T) {
 		row.FirstTokenMS == nil || row.OutputTPSMilli == nil || *row.OutputTPSMilli <= 0 {
 		t.Fatalf("inflight row = %+v", row)
 	}
+	// 首 Token 延迟必须是相对请求开始的时长（首帧在开始 2 秒后），
+	// 绝对时间戳口径（epoch ms 量级）是回归缺陷，这里锁死。
+	if *row.FirstTokenMS < 2000 || *row.FirstTokenMS > 60000 {
+		t.Fatalf("first_token_ms = %d, want elapsed duration in [2000, 60000]", *row.FirstTokenMS)
+	}
 	if len(payload.Queue.Items) != 0 {
 		t.Fatalf("queue = %+v", payload.Queue.Items)
 	}
