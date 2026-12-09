@@ -503,4 +503,90 @@ describe('billing management page', () => {
     expect(screen.getByText('Doomed Plan')).toBeTruthy();
     confirm.mockRestore();
   });
+
+  it('offers only the latest version per active plan and marks stale assignments', async () => {
+    const plans = [
+      {
+        id: 'plan-1',
+        name: 'Standard CNY',
+        currency: 'CNY',
+        status: 'active',
+        revision: 1,
+        versions: [
+          {
+            id: 'version-1',
+            plan_id: 'plan-1',
+            version: 1,
+            allow_estimated: false,
+            default_input_rate: 1000,
+            default_output_rate: 2000,
+            default_cached_input_rate: null,
+            model_rates: [],
+            created_at: now,
+          },
+          {
+            id: 'version-2',
+            plan_id: 'plan-1',
+            version: 2,
+            allow_estimated: false,
+            default_input_rate: 3000,
+            default_output_rate: 4000,
+            default_cached_input_rate: null,
+            model_rates: [],
+            created_at: now,
+          },
+        ],
+        created_at: now,
+        updated_at: now,
+        archived_at: null,
+      },
+    ];
+    // 既有指派仍绑定 v1：按 v1 快照计费，不自动迁移。
+    const assignments = [
+      {
+        id: 'assignment-1',
+        api_key_id: 'key-1',
+        api_key_name: 'Agent Team',
+        api_key_prefix: 'tm_live_AbCd12…',
+        pricing_version_id: 'version-1',
+        plan_id: 'plan-1',
+        plan_name: 'Standard CNY',
+        plan_version: 1,
+        currency: 'CNY',
+        valid_from: now,
+      },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = urlOf(input);
+        if (url === '/api/admin/v1/pricing-plans' && init?.method === 'GET')
+          return response({ items: plans });
+        if (url === '/api/admin/v1/pricing-assignments') return response({ items: assignments });
+        if (url === '/api/admin/v1/api-keys') return response({ items: [key] });
+        if (url === '/api/admin/v1/billing-subjects') return response({ items: [key] });
+        if (url === '/api/admin/v1/logical-models') return response({ items: [model] });
+        if (url === '/api/admin/v1/invoices' && init?.method === 'GET')
+          return response({ items: [] });
+        throw new Error(`unexpected request ${url} ${init?.method}`);
+      }),
+    );
+    render(<BillingPage />);
+
+    const select = (await screen.findByLabelText('Agent Team 价格版本')) as HTMLSelectElement;
+    // 下拉只含每方案最新版本：v1 不再可选，仅 v2 可新指派。
+    const options = [...select.options].map((option) => ({
+      text: option.textContent,
+      disabled: option.disabled,
+    }));
+    expect(options.map(({ text }) => text)).toEqual([
+      '不计价',
+      'Standard CNY · v2 · CNY',
+      'Standard CNY · v1 · 有新版本 v2 可用（保持计费）',
+    ]);
+    expect(options[2]?.disabled).toBe(true);
+    expect(String(select.value)).toBe('version-1');
+    // 指向旧版本的既有指派给出醒目提示，但不自动变更。
+    expect(screen.getByText('有新版本 v2 可用')).toBeTruthy();
+  });
 });

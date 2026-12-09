@@ -8,6 +8,7 @@ import {
   type LogicalModelResource,
   type PricingAssignment,
   type PricingPlan,
+  type PricingVersion,
   type PricingVersionInput,
   adminErrorMessage,
   createPricingPlan,
@@ -425,10 +426,15 @@ export default function BillingPage() {
     () => (plans ?? []).filter((plan) => plan.status === 'archived'),
     [plans],
   );
-  // 「当前生效价格」只允许绑定 active 方案的版本；归档方案历史保留但不可新指派。
-  const versions = activePlans.flatMap((plan) =>
-    plan.versions.map((version) => ({ plan, version })),
-  );
+  // 「当前生效价格」只允许绑定 active 方案的最新版本；旧版本不再出现在
+  // 新指派下拉中。既有指派按原版本快照继续计费（快照不可变，不自动迁移）。
+  const versions = activePlans.flatMap((plan) => {
+    const latest = plan.versions.reduce<PricingVersion | null>(
+      (latest, version) => (latest === null || version.version > latest.version ? version : latest),
+      null,
+    );
+    return latest === null ? [] : [{ plan, version: latest }];
+  });
 
   const applySavedPlan = (saved: PricingPlan) => {
     setPlans((current) => (current ?? []).map((item) => (item.id === saved.id ? saved : item)));
@@ -772,6 +778,25 @@ export default function BillingPage() {
                   </td>
                   <td>{key.priority}</td>
                   <td>
+                    {(() => {
+                      // 指派指向 active 方案的旧版本时给出醒目提示：
+                      // 快照计费不变，是否升级由管理员决定。
+                      const current = assignmentByKey.get(key.id);
+                      if (!current) return null;
+                      const owningPlan = activePlans.find((plan) =>
+                        plan.versions.some((version) => version.id === current.pricing_version_id),
+                      );
+                      if (!owningPlan) return null;
+                      const latest = owningPlan.versions.reduce((latest, version) =>
+                        version.version > latest.version ? version : latest,
+                      );
+                      if (latest.id === current.pricing_version_id) return null;
+                      return (
+                        <small className="price-version-stale" role="note">
+                          有新版本 v{latest.version} 可用
+                        </small>
+                      );
+                    })()}
                     <select
                       aria-label={`${key.name} 价格版本`}
                       value={assignmentByKey.get(key.id)?.pricing_version_id ?? ''}
@@ -785,13 +810,27 @@ export default function BillingPage() {
                         </option>
                       ))}
                       {(() => {
-                        // 当前指派指向归档方案时保留一项禁用选项，避免误显示为“不计价”。
+                        // 当前指派不在可选范围时保留一项禁用选项，避免误显示
+                        // 为“不计价”：active 方案的旧版本提示有新版本，归档
+                        // 方案明确保持计费。
                         const current = assignmentByKey.get(key.id);
                         if (!current) return null;
-                        const stillActive = versions.some(
-                          ({ version }) => version.id === current.pricing_version_id,
+                        const owningPlan = activePlans.find((plan) =>
+                          plan.versions.some(
+                            (version) => version.id === current.pricing_version_id,
+                          ),
                         );
-                        if (stillActive) return null;
+                        if (owningPlan) {
+                          const latest = owningPlan.versions.reduce((latest, version) =>
+                            version.version > latest.version ? version : latest,
+                          );
+                          return (
+                            <option value={current.pricing_version_id} disabled>
+                              {current.plan_name} · v{current.plan_version} · 有新版本 v
+                              {latest.version} 可用（保持计费）
+                            </option>
+                          );
+                        }
                         return (
                           <option value={current.pricing_version_id} disabled>
                             {current.plan_name} · v{current.plan_version} · 已归档（保持计费）
