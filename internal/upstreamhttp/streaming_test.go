@@ -61,15 +61,18 @@ func TestPostStreamSendsOnlyFixedInferenceRequestAndBorrowsResponse(t *testing.T
 // 流式推理使用构造期建好的共享 transport：keep-alive/TLS 连接须跨请求复用。
 func TestPostStreamReusesConnectionsAcrossRequests(t *testing.T) {
 	var conns atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Content-Type", "text/event-stream")
 		_, _ = response.Write([]byte("data: [DONE]\n\n"))
 	}))
+	// ConnState 必须在 Start 前赋值：NewServer 立即开始服务，后设字段与
+	// 服务 goroutine 构成数据竞争（CI -race 实测）。
 	upstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 		if state == http.StateNew {
 			conns.Add(1)
 		}
 	}
+	upstream.Start()
 	defer upstream.Close()
 	client, err := New(context.Background(), upstream.URL, Options{})
 	if err != nil {
