@@ -169,3 +169,142 @@ func newPricingHTTPFixture(t *testing.T) pricingHTTPFixture {
 		csrf:     &http.Cookie{Name: CSRFCookieName, Value: setup.Session.CSRFToken},
 	}
 }
+
+func TestPricingPlanPatchAndDeleteLifecycle(t *testing.T) {
+	fixture := newPricingHTTPFixture(t)
+	defer fixture.database.Close()
+	headers := map[string]string{
+		"Content-Type": "application/json", CSRFHeaderName: fixture.csrf.Value,
+		"Origin": "http://tokenmanager.test", "Sec-Fetch-Site": "same-origin",
+	}
+	created := serve(t, fixture.handler, http.MethodPost, "/api/admin/v1/pricing-plans", `{
+        "name":"Alpha","currency":"CNY","allow_estimated":false,
+        "default_input_rate":100000,"default_output_rate":200000,"model_rates":[]
+    }`, headers, fixture.session, fixture.csrf)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create plan=%d body=%s", created.Code, created.Body.String())
+	}
+	var plan billing.Plan
+	if err := json.Unmarshal(created.Body.Bytes(), &plan); err != nil {
+		t.Fatal(err)
+	}
+
+	// 未鉴权的 PATCH/DELETE 被拒绝。
+	unauthorizedPatch := serve(t, fixture.handler, http.MethodPatch, "/api/admin/v1/pricing-plans/"+plan.ID, `{"revision":1}`, nil)
+	assertErrorCode(t, unauthorizedPatch, http.StatusUnauthorized, "unauthorized")
+	unauthorizedDelete := serve(t, fixture.handler, http.MethodDelete, "/api/admin/v1/pricing-plans/"+plan.ID, "", nil)
+	assertErrorCode(t, unauthorizedDelete, http.StatusUnauthorized, "unauthorized")
+	// 缺少 CSRF 的写操作被拒绝。
+	missingCSRF := serve(t, fixture.handler, http.MethodPatch, "/api/admin/v1/pricing-plans/"+plan.ID, `{"revision":1}`,
+		map[string]string{"Content-Type": "application/json"}, fixture.session)
+	assertErrorCode(t, missingCSRF, http.StatusForbidden, "csrf_invalid")
+	// 币种出现在 body 一律拒绝（明确错误，触发器兜底）。
+	currencyPatch := serve(t, fixture.handler, http.MethodPatch, "/api/admin/v1/pricing-plans/"+plan.ID,
+		`{"currency":"USD","revision":1}`, headers, fixture.session, fixture.csrf)
+	assertErrorCode(t, currencyPatch, http.StatusBadRequest, "currency_immutable")
+	// 未知字段拒绝。
+	unknownPatch := serve(t, fixture.handler, http.MethodPatch, "/api/admin/v1/pricing-plans/"+plan.ID,
+		`{"default_input_rate":1,"revision":1}`, headers, fixture.session, fixture.csrf)
+	assertErrorCode(t, unknownPatch, http.StatusBadRequest, "invalid_json")
+	// 空补丁拒绝。
+	emptyPatch := serve(t, fixture.handler, http.MethodPatch, "/api/admin/v1/pricing-plans/"+plan.ID,
+		`{"revision":1}`, headers, fixture.session, fixture.csrf)
+	assertErrorCode(t, emptyPatch, http.StatusBadRequest, "validation_failed")
+
+	// 改名成功并返回更新后的 plan JSON。
+	renamed := serve(t, fixture.handler, http.MethodPatch, "/api/admin/v1/pricing-plans/"+plan.ID,
+		`{"name":"Alpha-2","revision":1}`, headers, fixture.session, fixture.csrf)
+	if renamed.Code != http.StatusOK || renamed.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("rename plan=%d body=%s", renamed.Code, renamed.Body.String())
+	}
+	var patched billing.Plan
+	if err := json.Unmarshal(renamed.Body.Bytes(), &patched); err != nil {
+		t.Fatal(err)
+	}
+	if patched.Name != "Alpha-2" || patched.Revision != 2 {
+		t.Fatalf("patched plan=%+v", patched)
+	}
+	// revision CAS 冲突。
+	stalePatch := serve(t, fixture.handler, http.MethodPatch, "/api/admin/v1/pricing-plans/"+plan.ID,
+		`{"name":"Alpha-3","revision":1}`, headers, fixture.session, fixture.csrf)
+	assertErrorCode(t, stalePatch, http.StatusConflict, "revision_conflict")
+
+	// 归档：status 置 archived，返回归档字段。
+	archived := serve(t, fixture.handler, http.MethodPatch, "/api/admin/v1/pricing-plans/"+plan.ID,
+		`{"status":"archived","revision":2}`, headers, fixture.session, fixture.csrf)
+	if archived.Code != http.StatusOK {
+		t.Fatalf("archive plan=%d body=%s", archived.Code, archived.Body.String())
+	}
+	if err := json.Unmarshal(archived.Body.Bytes(), &patched); err != nil {
+		t.Fatal(err)
+	}
+	if patched.Status != billing.StatusArchived || patched.ArchivedAt == nil {
+		t.Fatalf("archived plan=%+v", patched)
+	}
+	// 详情保留归档方案可见。
+	detail := serve(t, fixture.handler, http.MethodGet, "/api/admin/v1/pricing-plans/"+plan.ID, "", nil, fixture.session)
+	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `"status":"archived"`) {
+		t.Fatalf("archived detail=%d body=%s", detail.Code, detail.Body.String())
+	}
+	// 恢复。
+	restore := serve(t, fixture.handler, http.MethodPatch, "/api/admin/v1/pricing-plans/"+plan.ID,
+		`{"status":"active","revision":3}`, headers, fixture.session, fixture.csrf)
+	if restore.Code != http.StatusOK || !strings.Contains(restore.Body.String(), `"archived_at":null`) {
+		t.Fatalf("restore plan=%d body=%s", restore.Code, restore.Body.String())
+	}
+
+	// 方案版本被价格指派引用（计费历史）时不能物理删除，应改用归档。
+	assigned := serve(t, fixture.handler, http.MethodPost, "/api/admin/v1/api-keys/key-1/pricing", `{
+        "expected_assignment_id":null,"pricing_version_id":"`+patched.Versions[0].ID+`"
+    }`, headers, fixture.session, fixture.csrf)
+	if assigned.Code != http.StatusOK {
+		t.Fatalf("assign version=%d body=%s", assigned.Code, assigned.Body.String())
+	}
+	referencedDelete := serve(t, fixture.handler, http.MethodDelete, "/api/admin/v1/pricing-plans/"+plan.ID, "", headers, fixture.session, fixture.csrf)
+	assertErrorCode(t, referencedDelete, http.StatusConflict, "plan_in_use")
+	// 不存在的方案 404。
+	missingDelete := serve(t, fixture.handler, http.MethodDelete, "/api/admin/v1/pricing-plans/pricing-plan-missing", "", headers, fixture.session, fixture.csrf)
+	assertErrorCode(t, missingDelete, http.StatusNotFound, "pricing_not_found")
+	// 不支持的方法返回 405 与 Allow 头。
+	methodNotAllowed := serve(t, fixture.handler, http.MethodPut, "/api/admin/v1/pricing-plans/"+plan.ID, `{}`, headers, fixture.session, fixture.csrf)
+	assertErrorCode(t, methodNotAllowed, http.StatusMethodNotAllowed, "method_not_allowed")
+
+	var auditCount int
+	if err := fixture.database.DB().QueryRow(`
+SELECT COUNT(*) FROM audit_logs
+WHERE event_type IN ('pricing_plan.update', 'pricing_plan.delete')`).Scan(&auditCount); err != nil || auditCount != 3 {
+		t.Fatalf("plan management audit count=%d err=%v", auditCount, err)
+	}
+}
+
+func TestPricingPlanDeleteWithoutBillingHistory(t *testing.T) {
+	fixture := newPricingHTTPFixture(t)
+	defer fixture.database.Close()
+	headers := map[string]string{
+		"Content-Type": "application/json", CSRFHeaderName: fixture.csrf.Value,
+		"Origin": "http://tokenmanager.test", "Sec-Fetch-Site": "same-origin",
+	}
+	created := serve(t, fixture.handler, http.MethodPost, "/api/admin/v1/pricing-plans", `{
+        "name":"Unused","currency":"USD","allow_estimated":false,
+        "default_input_rate":100000,"default_output_rate":200000,"model_rates":[]
+    }`, headers, fixture.session, fixture.csrf)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create plan=%d body=%s", created.Code, created.Body.String())
+	}
+	var plan billing.Plan
+	if err := json.Unmarshal(created.Body.Bytes(), &plan); err != nil {
+		t.Fatal(err)
+	}
+	// 归档后仍可删除（无计费历史引用）。
+	archived := serve(t, fixture.handler, http.MethodPatch, "/api/admin/v1/pricing-plans/"+plan.ID,
+		`{"status":"archived","revision":1}`, headers, fixture.session, fixture.csrf)
+	if archived.Code != http.StatusOK {
+		t.Fatalf("archive plan=%d body=%s", archived.Code, archived.Body.String())
+	}
+	deleted := serve(t, fixture.handler, http.MethodDelete, "/api/admin/v1/pricing-plans/"+plan.ID, "", headers, fixture.session, fixture.csrf)
+	if deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete plan=%d body=%s", deleted.Code, deleted.Body.String())
+	}
+	detail := serve(t, fixture.handler, http.MethodGet, "/api/admin/v1/pricing-plans/"+plan.ID, "", nil, fixture.session)
+	assertErrorCode(t, detail, http.StatusNotFound, "pricing_not_found")
+}

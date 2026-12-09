@@ -73,7 +73,9 @@ func (repository *Repository) ListPlans(ctx context.Context) ([]Plan, error) {
 	if repository == nil || repository.db == nil {
 		return nil, ErrInvalidInput
 	}
-	rows, err := repository.db.QueryContext(ctx, planSelect+` WHERE status = 'active' ORDER BY name COLLATE BINARY, id`)
+	// 返回全部方案（含已归档），由调用方按 status 过滤展示；归档方案
+	// 携带 archived_at，JSON 序列化包含 status 字段。
+	rows, err := repository.db.QueryContext(ctx, planSelect+` ORDER BY name COLLATE BINARY, id`)
 	if err != nil {
 		return nil, fmt.Errorf("list pricing plans: %w", err)
 	}
@@ -130,7 +132,7 @@ func (repository *Repository) GetPlan(ctx context.Context, id string) (Plan, err
 	if repository == nil || !validID(id) {
 		return Plan{}, ErrInvalidInput
 	}
-	plan, err := scanPlan(repository.db.QueryRowContext(ctx, planSelect+` WHERE id = ? AND status = 'active'`, id))
+	plan, err := scanPlan(repository.db.QueryRowContext(ctx, planSelect+` WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrNotFound
 	}
@@ -252,6 +254,164 @@ func (repository *Repository) CreateVersion(ctx context.Context, planID string, 
 		return Plan{}, fmt.Errorf("commit pricing version creation: %w", err)
 	}
 	return repository.GetPlan(ctx, planID)
+}
+
+// UpdatePlan 按补丁语义修改价格方案名称或状态（归档/恢复）。
+// 币种与既有版本永久不可变；每次成功修改 revision 严格 +1 并落审计。
+func (repository *Repository) UpdatePlan(ctx context.Context, planID string, input PlanPatchInput) (Plan, error) {
+	if repository == nil || !validID(planID) || input.Revision < 1 {
+		return Plan{}, ErrInvalidInput
+	}
+	if input.Name == nil && input.Status == nil {
+		return Plan{}, ErrInvalidInput
+	}
+	if input.Name != nil && !validPlanName(*input.Name) {
+		return Plan{}, ErrInvalidInput
+	}
+	if input.Status != nil && *input.Status != StatusActive && *input.Status != StatusArchived {
+		return Plan{}, ErrInvalidInput
+	}
+	metadata, err := requiredAuditMetadata(ctx)
+	if err != nil {
+		return Plan{}, err
+	}
+	now := repository.now().UTC().UnixMilli()
+	if now < 0 {
+		return Plan{}, ErrInvalidInput
+	}
+	tx, err := repository.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Plan{}, fmt.Errorf("begin pricing plan update: %w", err)
+	}
+	defer tx.Rollback()
+	var name, status string
+	var revision int64
+	var archived sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT name, status, revision, archived_at FROM pricing_plans WHERE id = ?`, planID).
+		Scan(&name, &status, &revision, &archived); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Plan{}, ErrNotFound
+		}
+		return Plan{}, fmt.Errorf("read pricing plan for update: %w", err)
+	}
+	if revision != input.Revision {
+		return Plan{}, ErrRevisionConflict
+	}
+	newName, newStatus := name, Status(status)
+	if input.Name != nil {
+		newName = *input.Name
+	}
+	if input.Status != nil {
+		newStatus = *input.Status
+	}
+	if newName == name && newStatus == Status(status) {
+		return Plan{}, ErrNoChanges
+	}
+	// 名称在 active 方案内唯一（partial index 语义）；恢复或改名到 active
+	// 状态时与既有 active 方案重名必须返回明确冲突，而不是数据库错误。
+	if newStatus == StatusActive {
+		var count int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pricing_plans WHERE status = 'active' AND name = ? AND id <> ?`, newName, planID).Scan(&count); err != nil {
+			return Plan{}, fmt.Errorf("check pricing plan name: %w", err)
+		}
+		if count != 0 {
+			return Plan{}, ErrConflict
+		}
+	}
+	var newArchived any
+	switch {
+	case newStatus == StatusArchived && archived.Valid:
+		newArchived = archived.Int64
+	case newStatus == StatusArchived:
+		newArchived = now
+	default:
+		newArchived = nil
+	}
+	result, err := tx.ExecContext(ctx, `
+UPDATE pricing_plans SET name = ?, status = ?, revision = ?, updated_at = ?, archived_at = ?
+WHERE id = ? AND revision = ?`, newName, string(newStatus), revision+1, now, newArchived, planID, revision)
+	if err != nil {
+		return Plan{}, fmt.Errorf("update pricing plan: %w", err)
+	}
+	if changed, _ := result.RowsAffected(); changed != 1 {
+		return Plan{}, ErrRevisionConflict
+	}
+	details := map[string]any{"revision": revision + 1}
+	if newName != name {
+		details["previous_name"] = name
+	}
+	if string(newStatus) != status {
+		details["previous_status"] = status
+	}
+	if err := appendAudit(ctx, tx, metadata, "pricing_plan.update", "pricing_plan", planID, now, details); err != nil {
+		return Plan{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Plan{}, fmt.Errorf("commit pricing plan update: %w", err)
+	}
+	return repository.GetPlan(ctx, planID)
+}
+
+// DeletePlan 物理删除未被计费历史引用的价格方案（连带其版本与模型费率）。
+// 方案的任何 version 被 billing_ledger、invoice_items 或 price_assignments
+// 引用时返回 ErrPlanInUse，历史快照必须永久可核对，应改用归档。
+func (repository *Repository) DeletePlan(ctx context.Context, planID string) error {
+	if repository == nil || !validID(planID) {
+		return ErrInvalidInput
+	}
+	metadata, err := requiredAuditMetadata(ctx)
+	if err != nil {
+		return err
+	}
+	now := repository.now().UTC().UnixMilli()
+	tx, err := repository.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin pricing plan deletion: %w", err)
+	}
+	defer tx.Rollback()
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pricing_plans WHERE id = ?`, planID).Scan(&exists); err != nil {
+		return fmt.Errorf("read pricing plan for deletion: %w", err)
+	}
+	if exists != 1 {
+		return ErrNotFound
+	}
+	const billingHistoryReference = `
+SELECT COUNT(*) FROM pricing_versions pv
+WHERE pv.plan_id = ?
+  AND (
+    EXISTS (SELECT 1 FROM billing_ledger bl WHERE bl.pricing_version_id = pv.id)
+    OR EXISTS (SELECT 1 FROM invoice_items ii WHERE ii.pricing_version_id = pv.id)
+    OR EXISTS (SELECT 1 FROM price_assignments pa WHERE pa.pricing_version_id = pv.id)
+  )`
+	var referenced int
+	if err := tx.QueryRowContext(ctx, billingHistoryReference, planID).Scan(&referenced); err != nil {
+		return fmt.Errorf("check pricing plan billing history: %w", err)
+	}
+	if referenced != 0 {
+		return ErrPlanInUse
+	}
+	// 删除顺序：先删费率行，再删版本，最后删方案本身；触发器与外键
+	// RESTRICT 保证任何被计费历史引用的行都会响亮失败并整体回滚。
+	if _, err := tx.ExecContext(ctx, `
+DELETE FROM pricing_model_rates
+WHERE pricing_version_id IN (SELECT id FROM pricing_versions WHERE plan_id = ?)`, planID); err != nil {
+		return fmt.Errorf("delete pricing plan model rates: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pricing_versions WHERE plan_id = ?`, planID); err != nil {
+		return fmt.Errorf("delete pricing plan versions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pricing_plans WHERE id = ?`, planID); err != nil {
+		return fmt.Errorf("delete pricing plan: %w", err)
+	}
+	if err := appendAudit(ctx, tx, metadata, "pricing_plan.delete", "pricing_plan", planID, now, map[string]any{}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit pricing plan deletion: %w", err)
+	}
+	return nil
 }
 
 func (repository *Repository) ListAssignments(ctx context.Context) ([]Assignment, error) {

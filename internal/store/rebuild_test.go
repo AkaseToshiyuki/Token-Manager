@@ -76,6 +76,26 @@ func TestProviderUpgradePreservesPopulatedReferencesAndGuards(t *testing.T) {
 			}
 			continue
 		}
+		// 迁移 0033 有意演进价格方案触发器：update guard 解除归档方案永久
+		// 禁改（恢复功能所需）但保留全部不可变边界；delete guard 按"无计费
+		// 历史引用才可删"条件化重建。这里断言演进后的语义仍然成立。
+		if name == "pricing_plans_update_guard" {
+			updated := after[name]
+			if updated == "" ||
+				strings.Contains(updated, "OLD.status = 'archived'") ||
+				!strings.Contains(updated, "NEW.revision <> OLD.revision + 1") ||
+				!strings.Contains(updated, "NEW.currency IS NOT OLD.currency") ||
+				!strings.Contains(updated, "NEW.created_at IS NOT OLD.created_at") {
+				t.Fatal("pricing plan update guard lost immutability or restored archived freeze")
+			}
+			continue
+		}
+		if name == "pricing_plans_delete_guard" || name == "pricing_versions_delete_guard" || name == "pricing_model_rates_delete_guard" {
+			if after[name] == "" || !strings.Contains(after[name], "billing_ledger") {
+				t.Fatalf("pricing delete guard lost billing-history condition: %s", name)
+			}
+			continue
+		}
 		if after[name] != definition {
 			t.Fatalf("changed or lost trigger %s", name)
 		}

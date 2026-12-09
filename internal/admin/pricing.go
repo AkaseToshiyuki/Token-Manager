@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
@@ -84,10 +86,57 @@ type setPricingAssignmentRequest struct {
 	PricingVersion     json.RawMessage `json:"pricing_version_id"`
 }
 
+// patchPricingPlanRequest 只允许修改名称与状态；币种出现在请求体一律
+// 拒绝（currency_immutable），由触发器兜底数据库层不可变。
+type patchPricingPlanRequest struct {
+	revision         int64
+	name             *string
+	status           *string
+	currencyProvided bool
+}
+
+func (request *patchPricingPlanRequest) UnmarshalJSON(document []byte) error {
+	type wire struct {
+		Name     *string `json:"name,omitempty"`
+		Status   *string `json:"status,omitempty"`
+		Revision int64   `json:"revision"`
+	}
+	var value wire
+	decoder := json.NewDecoder(bytes.NewReader(document))
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("patch must contain one JSON object")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(document, &fields); err != nil {
+		return err
+	}
+	for name := range fields {
+		switch name {
+		case "name", "status", "revision":
+		case "currency":
+			request.currencyProvided = true
+		default:
+			return fmt.Errorf("unknown field %q", name)
+		}
+	}
+	for _, name := range []string{"name", "status"} {
+		if raw, exists := fields[name]; exists && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return errors.New("patch field cannot be null")
+		}
+	}
+	request.name, request.status, request.revision = value.Name, value.Status, value.Revision
+	return nil
+}
+
 func (handler *handler) registerPricingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/v1/pricing-plans", handler.listPricingPlans)
 	mux.HandleFunc("POST /api/admin/v1/pricing-plans", handler.createPricingPlan)
 	mux.HandleFunc("GET /api/admin/v1/pricing-plans/{id}", handler.getPricingPlan)
+	mux.HandleFunc("PATCH /api/admin/v1/pricing-plans/{id}", handler.patchPricingPlan)
+	mux.HandleFunc("DELETE /api/admin/v1/pricing-plans/{id}", handler.deletePricingPlan)
 	mux.HandleFunc("POST /api/admin/v1/pricing-plans/{id}/versions", handler.createPricingVersion)
 	mux.HandleFunc("GET /api/admin/v1/pricing-assignments", handler.listPricingAssignments)
 	mux.HandleFunc("GET /api/admin/v1/billing-subjects", handler.listBillingSubjects)
@@ -100,7 +149,7 @@ func (handler *handler) registerPricingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/v1/invoices/{id}", handler.getInvoice)
 	mux.HandleFunc("GET /api/admin/v1/invoices/{id}/csv", handler.exportInvoiceCSV)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-plans", "GET, POST", http.MethodGet, http.MethodPost)
-	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-plans/{id}", "GET", http.MethodGet)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-plans/{id}", "GET, PATCH, DELETE", http.MethodGet, http.MethodPatch, http.MethodDelete)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-plans/{id}/versions", "POST", http.MethodPost)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-assignments", "GET", http.MethodGet)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/billing-subjects", "GET", http.MethodGet)
@@ -187,6 +236,63 @@ func (handler *handler) createPricingPlan(response http.ResponseWriter, request 
 	}
 	response.Header().Set("Cache-Control", "no-store")
 	writeJSON(response, http.StatusCreated, plan)
+}
+
+func (handler *handler) patchPricingPlan(response http.ResponseWriter, request *http.Request) {
+	user, err := handler.authorizeOwnerMutation(request)
+	if err != nil {
+		handler.writeAPIKeyAuthError(response, err)
+		return
+	}
+	if len(request.URL.Query()) != 0 {
+		handler.writePricingError(response, billing.ErrInvalidInput)
+		return
+	}
+	var body patchPricingPlanRequest
+	if !handler.decodeJSON(response, request, &body) {
+		return
+	}
+	if body.currencyProvided {
+		handler.writePricingError(response, billing.ErrImmutableField)
+		return
+	}
+	if body.name == nil && body.status == nil {
+		handler.writePricingError(response, billing.ErrInvalidInput)
+		return
+	}
+	input := billing.PlanPatchInput{Revision: body.revision}
+	if body.name != nil {
+		input.Name = body.name
+	}
+	if body.status != nil {
+		status := billing.Status(*body.status)
+		input.Status = &status
+	}
+	plan, err := handler.billing.UpdatePlan(billingAuditContext(request, user), request.PathValue("id"), input)
+	if err != nil {
+		handler.writePricingError(response, err)
+		return
+	}
+	response.Header().Set("Cache-Control", "no-store")
+	writeJSON(response, http.StatusOK, plan)
+}
+
+func (handler *handler) deletePricingPlan(response http.ResponseWriter, request *http.Request) {
+	user, err := handler.authorizeOwnerMutation(request)
+	if err != nil {
+		handler.writeAPIKeyAuthError(response, err)
+		return
+	}
+	if len(request.URL.Query()) != 0 {
+		handler.writePricingError(response, billing.ErrInvalidInput)
+		return
+	}
+	if err := handler.billing.DeletePlan(billingAuditContext(request, user), request.PathValue("id")); err != nil {
+		handler.writePricingError(response, err)
+		return
+	}
+	response.Header().Set("Cache-Control", "no-store")
+	response.WriteHeader(http.StatusNoContent)
 }
 
 func (handler *handler) createPricingVersion(response http.ResponseWriter, request *http.Request) {
@@ -313,6 +419,10 @@ func (handler *handler) writePricingError(response http.ResponseWriter, err erro
 		writeError(response, http.StatusConflict, "no_changes", "请求没有产生计费配置变化")
 	case errors.Is(err, billing.ErrForbidden):
 		writeError(response, http.StatusForbidden, "owner_required", "该操作需要 Owner 权限")
+	case errors.Is(err, billing.ErrPlanInUse):
+		writeError(response, http.StatusConflict, "plan_in_use", "该方案存在历史版本与账单引用，请改用归档")
+	case errors.Is(err, billing.ErrImmutableField):
+		writeError(response, http.StatusBadRequest, "currency_immutable", "币种不可变更：价格方案币种创建后永久固定，调整价格请创建新版本")
 	default:
 		writeError(response, http.StatusInternalServerError, "internal_error", "计费管理服务处理请求失败")
 	}

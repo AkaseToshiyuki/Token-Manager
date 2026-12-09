@@ -53,6 +53,16 @@ type VersionInput struct {
 	ModelRates             []ModelRate
 }
 
+// PlanPatchInput 是价格方案改名/归档/恢复的补丁输入；币种不在其中，
+// 价格方案币种创建后永久不可变（accepted_at 快照与历史账本依赖它）。
+type PlanPatchInput struct {
+	Name   *string
+	Status *Status
+	// Revision 为 CAS 乐观锁：必须等于服务端当前 revision，冲突返回
+	// ErrRevisionConflict，成功后 revision 严格 +1。
+	Revision int64
+}
+
 type CreatePlanInput struct {
 	Name     string
 	Currency string
@@ -160,4 +170,9 @@ var (
 	ErrRevisionConflict  = errors.New("billing revision conflict")
 	ErrNoChanges         = errors.New("billing mutation has no changes")
 	ErrForbidden         = errors.New("billing mutation requires owner attribution")
+	// ErrPlanInUse 表示价格方案的版本仍被计费历史（billing_ledger、
+	// invoice_items、price_assignments）引用，拒绝物理删除，应改用归档。
+	ErrPlanInUse = errors.New("pricing plan is referenced by billing history")
+	// ErrImmutableField 表示请求试图修改创建后永久不可变的字段（币种）。
+	ErrImmutableField = errors.New("billing immutable field cannot be changed")
 )
