@@ -379,16 +379,23 @@ export interface PricingVersion {
   created_at: number;
 }
 
+export type PricingPlanStatus = 'active' | 'archived';
+
 export interface PricingPlan {
   id: string;
   name: string;
   currency: string;
-  status: 'active';
+  status: PricingPlanStatus;
   revision: number;
   versions: PricingVersion[];
   created_at: number;
   updated_at: number;
-  archived_at: null;
+  archived_at: number | null;
+}
+
+export interface PricingPlanPatch {
+  name?: string;
+  status?: PricingPlanStatus;
 }
 
 export interface PricingVersionInput {
@@ -1183,7 +1190,6 @@ function parsePricingPlan(body: unknown): PricingPlan {
     typeof body.id !== 'string' ||
     typeof body.name !== 'string' ||
     typeof body.currency !== 'string' ||
-    body.status !== 'active' ||
     !nonnegativeInteger(body.revision) ||
     !Array.isArray(body.versions) ||
     !nonnegativeInteger(body.created_at) ||
@@ -1191,7 +1197,17 @@ function parsePricingPlan(body: unknown): PricingPlan {
   ) {
     return invalidBillingResponse();
   }
-  return { ...(body as unknown as PricingPlan), versions: body.versions.map(parsePricingVersion) };
+  // status/archived_at 为 0.2.6 新增字段，宽容解析：缺失归一为 active/null，
+  // 旧后端返回的 active-only 列表仍可解析。
+  const status: PricingPlanStatus = body.status === 'archived' ? 'archived' : 'active';
+  const archivedAt =
+    status === 'archived' && nonnegativeInteger(body.archived_at) ? body.archived_at : null;
+  return {
+    ...(body as unknown as PricingPlan),
+    status,
+    archived_at: archivedAt,
+    versions: body.versions.map(parsePricingVersion),
+  };
 }
 
 function parsePricingAssignment(body: unknown): PricingAssignment {
@@ -1875,6 +1891,45 @@ export async function createPricingVersion(
       fetcher,
     ),
   );
+}
+
+export async function patchPricingPlan(
+  planID: string,
+  revision: number,
+  patch: PricingPlanPatch,
+  fetcher?: Fetcher,
+): Promise<PricingPlan> {
+  return parsePricingPlan(
+    await request(
+      `/api/admin/v1/pricing-plans/${encodeURIComponent(planID)}`,
+      {
+        method: 'PATCH',
+        headers: mutationHeaders(),
+        body: JSON.stringify({ revision, ...patch }),
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function deletePricingPlan(planID: string, fetcher?: Fetcher): Promise<void> {
+  await request(
+    `/api/admin/v1/pricing-plans/${encodeURIComponent(planID)}`,
+    { method: 'DELETE' },
+    fetcher,
+  );
+}
+
+export async function getServerInfo(fetcher?: Fetcher): Promise<{ version: string }> {
+  const body = await request(
+    '/api/admin/v1/server-info',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || typeof body.version !== 'string' || body.version === '') {
+    throw new AdminApiError('invalid_response', '管理服务返回了无效的版本信息。', 200);
+  }
+  return { version: body.version };
 }
 
 export async function listPricingAssignments(fetcher?: Fetcher): Promise<PricingAssignment[]> {

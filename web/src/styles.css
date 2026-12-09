@@ -3018,6 +3018,39 @@ select:focus-visible {
   border-top: 1px solid var(--line-soft);
 }
 
+/* 已归档的价格方案：灰显并折叠到独立区域，仅保留恢复/删除操作。 */
+.management-card--archived {
+  background: transparent;
+  border-style: dashed;
+  opacity: 0.62;
+}
+
+.plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.plan-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-rename-form input {
+  width: 140px;
+  padding: 3px 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.text-button--danger {
+  color: #a13c3c;
+}
+
 .management-table-wrap {
   overflow-x: auto;
 }

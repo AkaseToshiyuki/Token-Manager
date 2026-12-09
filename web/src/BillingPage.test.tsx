@@ -322,4 +322,173 @@ describe('billing management page', () => {
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
   });
+
+  it('partitions archived plans into a grayed section and keeps assignment options active-only', async () => {
+    const plans = [
+      {
+        id: 'plan-1',
+        name: 'Active Plan',
+        currency: 'CNY',
+        status: 'active',
+        revision: 1,
+        versions: [
+          {
+            id: 'version-1',
+            plan_id: 'plan-1',
+            version: 1,
+            allow_estimated: false,
+            default_input_rate: 1000,
+            default_output_rate: 2000,
+            default_cached_input_rate: null,
+            model_rates: [],
+            created_at: now,
+          },
+        ],
+        created_at: now,
+        updated_at: now,
+        archived_at: null,
+      },
+      {
+        id: 'plan-2',
+        name: 'Old Plan',
+        currency: 'CNY',
+        status: 'archived',
+        revision: 2,
+        versions: [
+          {
+            id: 'version-2',
+            plan_id: 'plan-2',
+            version: 1,
+            allow_estimated: false,
+            default_input_rate: 3000,
+            default_output_rate: 4000,
+            default_cached_input_rate: null,
+            model_rates: [],
+            created_at: now,
+          },
+        ],
+        created_at: now,
+        updated_at: now,
+        archived_at: now,
+      },
+    ];
+    const assignments = [
+      {
+        id: 'assignment-1',
+        api_key_id: 'key-1',
+        api_key_name: 'Agent Team',
+        api_key_prefix: 'tm_live_AbCd12…',
+        pricing_version_id: 'version-2',
+        plan_id: 'plan-2',
+        plan_name: 'Old Plan',
+        plan_version: 1,
+        currency: 'CNY',
+        valid_from: now,
+      },
+    ];
+    const patchBodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = urlOf(input);
+        if (url === '/api/admin/v1/pricing-plans' && init?.method === 'GET')
+          return response({ items: plans });
+        if (url === '/api/admin/v1/pricing-assignments') return response({ items: assignments });
+        if (url === '/api/admin/v1/api-keys') return response({ items: [key] });
+        if (url === '/api/admin/v1/billing-subjects')
+          return response({
+            items: [{ id: key.id, name: key.name, prefix: key.prefix, status: 'active' }],
+          });
+        if (url === '/api/admin/v1/pricing-plans/plan-1' && init?.method === 'PATCH') {
+          patchBodies.push(JSON.parse(String(init.body)));
+          plans[0] = { ...plans[0], status: 'archived', archived_at: now, revision: 2 };
+          return response(plans[0]);
+        }
+        throw new Error(`unexpected request ${url} ${init?.method}`);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BillingPage />);
+
+    expect(await screen.findByText('Active Plan')).toBeTruthy();
+    // 归档方案折叠到独立灰显区域，不与生效方案混排。
+    expect(screen.getByText('已归档方案')).toBeTruthy();
+    const archivedCard = screen.getByText('Old Plan').closest('article');
+    expect(archivedCard?.className).toContain('management-card--archived');
+    // 生效方案有「创建新版本」；归档方案改为「恢复」。
+    expect(screen.getByRole('button', { name: '创建新版本' })).toBeTruthy();
+    expect(archivedCard?.querySelector('button[aria-label="恢复 Old Plan"]')).toBeTruthy();
+    expect(archivedCard?.textContent).not.toContain('创建新版本');
+    // 指派下拉只列 active 方案的版本；当前指派指向归档版本时保留禁用占位。
+    const select = screen.getByLabelText('Agent Team 价格版本') as HTMLSelectElement;
+    const options = [...select.options].map((option) => option.textContent);
+    expect(options.join('|')).toContain('Active Plan · v1');
+    expect(options.join('|')).not.toContain('Old Plan · v1 · CNY');
+    expect(select.selectedOptions[0]?.textContent).toContain('已归档（保持计费）');
+    expect(select.selectedOptions[0]?.disabled).toBe(true);
+
+    // 归档操作：PATCH 携带 revision CAS 与目标状态，成功后移入归档区。
+    await user.click(screen.getByRole('button', { name: '归档 Active Plan' }));
+    await waitFor(() => expect(patchBodies).toEqual([{ revision: 1, status: 'archived' }]));
+  });
+
+  it('confirms before deleting a plan and surfaces plan_in_use as archive guidance', async () => {
+    const plan = {
+      id: 'plan-1',
+      name: 'Doomed Plan',
+      currency: 'CNY',
+      status: 'active',
+      revision: 1,
+      versions: [
+        {
+          id: 'version-1',
+          plan_id: 'plan-1',
+          version: 1,
+          allow_estimated: false,
+          default_input_rate: 1000,
+          default_output_rate: 2000,
+          default_cached_input_rate: null,
+          model_rates: [],
+          created_at: now,
+        },
+      ],
+      created_at: now,
+      updated_at: now,
+      archived_at: null,
+    };
+    const confirm = vi.spyOn(window, 'confirm');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = urlOf(input);
+        if (url === '/api/admin/v1/pricing-plans' && init?.method === 'GET')
+          return response({ items: [plan] });
+        if (url === '/api/admin/v1/api-keys') return response({ items: [] });
+        if (url === '/api/admin/v1/pricing-plans/plan-1' && init?.method === 'DELETE')
+          return response(
+            { error: { code: 'plan_in_use', message: '该方案存在历史版本与账单引用，请改用归档' } },
+            409,
+          );
+        throw new Error(`unexpected request ${url} ${init?.method}`);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BillingPage />);
+    expect(await screen.findByText('Doomed Plan')).toBeTruthy();
+
+    // 取消确认：不发 DELETE。
+    confirm.mockReturnValue(false);
+    await user.click(screen.getByRole('button', { name: '删除 Doomed Plan' }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('确定删除价格方案「Doomed Plan」'));
+    expect(confirm).toHaveBeenCalledTimes(1);
+
+    // 确认删除：服务端 409 plan_in_use，中文提示引导改用归档，方案保留。
+    confirm.mockReturnValue(true);
+    await user.click(screen.getByRole('button', { name: '删除 Doomed Plan' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      '该方案存在历史版本与账单引用，请改用归档',
+    );
+    expect(screen.getByText('Doomed Plan')).toBeTruthy();
+    confirm.mockRestore();
+  });
 });

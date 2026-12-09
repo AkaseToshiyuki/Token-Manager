@@ -12,6 +12,7 @@ import {
   adminErrorMessage,
   createPricingPlan,
   createPricingVersion,
+  deletePricingPlan,
   generateInvoice,
   invoiceDetail,
   listAPIKeys,
@@ -20,6 +21,7 @@ import {
   listLogicalModels,
   listPricingAssignments,
   listPricingPlans,
+  patchPricingPlan,
   setPricingAssignment,
 } from './adminApi';
 import { decimalMicros, formatNanoRate, parseNanoRate } from './money';
@@ -27,7 +29,7 @@ import { type FormEvent, Fragment, useCallback, useMemo, useState } from 'react'
 import { usePagePolling, withSignal } from './pagePolling';
 import InvoiceAdjustmentEditor from './InvoiceAdjustmentEditor';
 import MoneyBudgetEditor from './MoneyBudgetEditor';
-import { CircleDollarSign, Download, Plus, RefreshCw, Save, X } from 'lucide-react';
+import { Archive, ArchiveRestore, CircleDollarSign, Download, Pencil, Plus, RefreshCw, Save, Trash2, X } from 'lucide-react';
 
 type RateDraft = { input: string; output: string; cached: string };
 
@@ -340,6 +342,9 @@ export default function BillingPage() {
   );
   const [invoices, setInvoices] = useState<Invoice[] | null>(null);
   const [editing, setEditing] = useState<PricingPlan | null | undefined>(undefined);
+  const [renamingPlan, setRenamingPlan] = useState('');
+  const [renameValue, setRenameValue] = useState('');
+  const [planBusy, setPlanBusy] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [savingKey, setSavingKey] = useState('');
@@ -401,9 +406,73 @@ export default function BillingPage() {
     () => new Map(assignments?.map((item) => [item.api_key_id, item])),
     [assignments],
   );
-  const versions = (plans ?? []).flatMap((plan) =>
+  const activePlans = useMemo(
+    () => (plans ?? []).filter((plan) => plan.status === 'active'),
+    [plans],
+  );
+  const archivedPlans = useMemo(
+    () => (plans ?? []).filter((plan) => plan.status === 'archived'),
+    [plans],
+  );
+  // 「当前生效价格」只允许绑定 active 方案的版本；归档方案历史保留但不可新指派。
+  const versions = activePlans.flatMap((plan) =>
     plan.versions.map((version) => ({ plan, version })),
   );
+
+  const applySavedPlan = (saved: PricingPlan) => {
+    setPlans((current) => (current ?? []).map((item) => (item.id === saved.id ? saved : item)));
+  };
+
+  const renamePlan = async (plan: PricingPlan) => {
+    const name = renameValue.trim();
+    if (!name || name === plan.name) {
+      setRenamingPlan('');
+      return;
+    }
+    setPlanBusy(plan.id);
+    setError('');
+    try {
+      applySavedPlan(await patchPricingPlan(plan.id, plan.revision, { name }));
+      setRenamingPlan('');
+    } catch (cause) {
+      setError(adminErrorMessage(cause));
+    } finally {
+      setPlanBusy('');
+    }
+  };
+
+  const togglePlanStatus = async (plan: PricingPlan) => {
+    const status = plan.status === 'active' ? 'archived' : 'active';
+    setPlanBusy(plan.id);
+    setError('');
+    try {
+      applySavedPlan(await patchPricingPlan(plan.id, plan.revision, { status }));
+    } catch (cause) {
+      setError(adminErrorMessage(cause));
+    } finally {
+      setPlanBusy('');
+    }
+  };
+
+  const removePlan = async (plan: PricingPlan) => {
+    if (
+      !window.confirm(
+        `确定删除价格方案「${plan.name}」？该操作不可恢复；若存在历史版本与账单引用，服务端会拒绝并提示改用归档。`,
+      )
+    ) {
+      return;
+    }
+    setPlanBusy(plan.id);
+    setError('');
+    try {
+      await deletePricingPlan(plan.id);
+      setPlans((current) => (current ?? []).filter((item) => item.id !== plan.id));
+    } catch (cause) {
+      setError(adminErrorMessage(cause));
+    } finally {
+      setPlanBusy('');
+    }
+  };
 
   const assign = async (keyID: string, versionID: string) => {
     const current = assignmentByKey.get(keyID);
@@ -474,6 +543,120 @@ export default function BillingPage() {
     }
   };
 
+  const planCard = (plan: PricingPlan, archived: boolean) => (
+    <article
+      className={`management-card${archived ? ' management-card--archived' : ''}`}
+      key={plan.id}
+    >
+      <div>
+        {renamingPlan === plan.id ? (
+          <form
+            className="plan-rename-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void renamePlan(plan);
+            }}
+          >
+            <input
+              aria-label="方案名称"
+              value={renameValue}
+              maxLength={128}
+              autoFocus
+              onChange={(event) => setRenameValue(event.target.value)}
+            />
+            <button
+              className="text-button"
+              type="submit"
+              disabled={planBusy === plan.id || !renameValue.trim()}
+            >
+              保存
+            </button>
+            <button
+              className="text-button"
+              type="button"
+              disabled={planBusy === plan.id}
+              onClick={() => setRenamingPlan('')}
+            >
+              取消
+            </button>
+          </form>
+        ) : (
+          <strong>{plan.name}</strong>
+        )}
+        <span>
+          {plan.currency} · revision {plan.revision}
+          {archived ? ' · 已归档' : ''}
+        </span>
+      </div>
+      <div className="plan-actions">
+        {renamingPlan !== plan.id && (
+          <button
+            className="text-button"
+            type="button"
+            disabled={planBusy === plan.id}
+            aria-label={`重命名 ${plan.name}`}
+            onClick={() => {
+              setRenameValue(plan.name);
+              setRenamingPlan(plan.id);
+            }}
+          >
+            <Pencil size={13} aria-hidden="true" /> 重命名
+          </button>
+        )}
+        {archived ? (
+          <button
+            className="text-button"
+            type="button"
+            disabled={planBusy === plan.id}
+            aria-label={`恢复 ${plan.name}`}
+            onClick={() => void togglePlanStatus(plan)}
+          >
+            <ArchiveRestore size={13} aria-hidden="true" /> 恢复
+          </button>
+        ) : (
+          <>
+            <button
+              className="text-button"
+              type="button"
+              disabled={loading || !models || planBusy === plan.id}
+              onClick={() => setEditing(plan)}
+            >
+              创建新版本
+            </button>
+            <button
+              className="text-button"
+              type="button"
+              disabled={planBusy === plan.id}
+              aria-label={`归档 ${plan.name}`}
+              onClick={() => void togglePlanStatus(plan)}
+            >
+              <Archive size={13} aria-hidden="true" /> 归档
+            </button>
+          </>
+        )}
+        <button
+          className="text-button text-button--danger"
+          type="button"
+          disabled={planBusy === plan.id}
+          aria-label={`删除 ${plan.name}`}
+          onClick={() => void removePlan(plan)}
+        >
+          <Trash2 size={13} aria-hidden="true" /> 删除
+        </button>
+      </div>
+      {plan.versions.map((version) => (
+        <p key={version.id}>
+          v{version.version} · 输入 {formatNanoRate(version.default_input_rate)} / 输出{' '}
+          {formatNanoRate(version.default_output_rate)} 元/M · 缓存{' '}
+          {version.default_cached_input_rate === null
+            ? '无折扣'
+            : `${formatNanoRate(version.default_cached_input_rate)} 元/M`}{' '}
+          · {version.allow_estimated ? '允许估算' : '仅精确'}
+        </p>
+      ))}
+    </article>
+  );
+
   return (
     <div className="page management-page">
       <section className="management-heading">
@@ -529,41 +712,31 @@ export default function BillingPage() {
             <h2>版本化价格方案</h2>
           </div>
         </div>
-        {plans?.length === 0 ? (
+        {plans === null ? (
+          <p className="management-empty">加载中…</p>
+        ) : activePlans.length === 0 && archivedPlans.length === 0 ? (
           <p className="management-empty">尚未创建价格方案。</p>
+        ) : activePlans.length === 0 ? (
+          <p className="management-empty">没有生效中的价格方案；已归档方案见下方。</p>
         ) : (
-          <div className="management-cards">
-            {plans?.map((plan) => (
-              <article className="management-card" key={plan.id}>
-                <div>
-                  <strong>{plan.name}</strong>
-                  <span>
-                    {plan.currency} · revision {plan.revision}
-                  </span>
-                </div>
-                <button
-                  className="text-button"
-                  type="button"
-                  disabled={loading || !models}
-                  onClick={() => setEditing(plan)}
-                >
-                  创建新版本
-                </button>
-                {plan.versions.map((version) => (
-                  <p key={version.id}>
-                    v{version.version} · 输入 {formatNanoRate(version.default_input_rate)} / 输出{' '}
-                    {formatNanoRate(version.default_output_rate)} 元/M · 缓存{' '}
-                    {version.default_cached_input_rate === null
-                      ? '无折扣'
-                      : `${formatNanoRate(version.default_cached_input_rate)} 元/M`}{' '}
-                    · {version.allow_estimated ? '允许估算' : '仅精确'}
-                  </p>
-                ))}
-              </article>
-            ))}
-          </div>
+          <div className="management-cards">{activePlans.map((plan) => planCard(plan, false))}</div>
         )}
       </section>
+      {archivedPlans.length > 0 && (
+        <section className="panel management-section">
+          <div className="panel__heading">
+            <div>
+              <h2>已归档方案</h2>
+            </div>
+          </div>
+          <p className="management-empty">
+            归档方案保留历史版本与账单可核对性，不能创建新版本或被新指派；恢复时如与生效方案重名会被拒绝。
+          </p>
+          <div className="management-cards">
+            {archivedPlans.map((plan) => planCard(plan, true))}
+          </div>
+        </section>
+      )}
       <section className="panel management-section">
         <div className="panel__heading">
           <div>
@@ -600,6 +773,20 @@ export default function BillingPage() {
                           {plan.name} · v{version.version} · {plan.currency}
                         </option>
                       ))}
+                      {(() => {
+                        // 当前指派指向归档方案时保留一项禁用选项，避免误显示为“不计价”。
+                        const current = assignmentByKey.get(key.id);
+                        if (!current) return null;
+                        const stillActive = versions.some(
+                          ({ version }) => version.id === current.pricing_version_id,
+                        );
+                        if (stillActive) return null;
+                        return (
+                          <option value={current.pricing_version_id} disabled>
+                            {current.plan_name} · v{current.plan_version} · 已归档（保持计费）
+                          </option>
+                        );
+                      })()}
                     </select>
                   </td>
                 </tr>

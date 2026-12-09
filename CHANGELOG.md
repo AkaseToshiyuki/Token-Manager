@@ -9,6 +9,8 @@
 - 管理面板：费率输入改为「元/百万 Token」十进制（最多 3 位小数，自动换算纳单位）；定价编辑新增缓存命中价；发票明细可展开查看命中 Token/命中金额。
 - 审计顺带修复：生成账单前校验所选 Key 价格方案币种与表单币种一致（不一致弹窗警示空账单风险）；账单列表 500 条截断显式提示；月度金额预算标注「UTC 自然月」；近 24 小时摘要增加计量请求口径（计量 X / 总 Y）；`formatMoney` 改用 `decimalMicros` 修复负数微单位畸形输出。
 - 文档同步：`BILLING_CONTRACT.md` 分价公式、回落链与 CSV 列；TODO.md 更正「金额额度」「adjustment/作废」已实现状态。
+- **价格方案支持修改与删除**：新增 `PATCH /api/admin/v1/pricing-plans/{id}`（改名/归档/恢复，revision CAS 冲突返回 409，币种出现在请求体一律拒绝——币种与版本费率永久不可变是计费快照正确性的有意设计）与 `DELETE /api/admin/v1/pricing-plans/{id}`（仅限未被 billing_ledger/invoice_items/price_assignments 引用的方案物理删除并级联清版本，有计费历史引用返回 409 `plan_in_use` 提示改用归档）。列表/详情改为返回全部方案（含 archived，带 `status`/`archived_at`），管理面板对生效方案提供重命名（行内编辑）、归档、删除（二次确认，服务端 409 中文提示）与创建新版本，归档方案灰显折叠到「已归档方案」区（仅可恢复/删除），「当前生效价格」下拉只列生效方案版本。迁移 0033 条件化重建 pricing_plans/pricing_versions/pricing_model_rates 三个 delete guard 并解除归档方案的永久禁改（恢复功能所需），被引用行的数据库层保护不降级。
+- **版本号统一单一数据源**：新增 `internal/version` 常量，`--version` 输出与管理面新增的公开探针 `GET /api/admin/v1/server-info`（只暴露版本号，鉴权策略与 healthz/readyz 一致）均引用它；管理面板侧栏/移动端/登录页角标改为挂载时读取 server-info，请求失败回退显示构建期 package.json 版本。修复 0.2.5 角标漂移事故的根因（双处硬编码）。
 
 ## 0.2.5
 

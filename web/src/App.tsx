@@ -1,4 +1,6 @@
 import { RefreshSeconds, refreshChoices, useRefreshPreference } from './pagePolling';
+// appVersion 仅作为离线/旧后端的回退显示来源；实际显示优先取后端
+// server-info（见 ServerVersionProvider），web/package.json 不再是 UI 版本数据源。
 import { version as appVersion } from '../package.json';
 import SettingsPage from './SettingsPage';
 import AuditPage from './AuditPage';
@@ -26,7 +28,9 @@ import {
 import {
   type FormEvent,
   type ReactNode,
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -39,6 +43,7 @@ import {
   adminSessionGeneration,
   endAdminSession,
   getAdminSession,
+  getServerInfo,
   getSetupStatus,
   loginAdmin,
   logoutAdmin,
@@ -99,6 +104,38 @@ const pageMeta: Record<DashboardPage, { title: string; icon: LucideIcon }> = {
 function currentPageFromLocation(): PageId {
   if (typeof window === 'undefined') return 'overview';
   return resolvePage(window.location.hash);
+}
+
+// 版本号显示的单一数据源：后端 GET /api/admin/v1/server-info 的 version。
+// 请求失败（旧版本后端未提供该端点、网络异常）时回退为构建期从
+// web/package.json 注入的版本，保证角标始终可显示。
+const ServerVersionContext = createContext<string>(appVersion);
+
+function useServerVersion(): string {
+  const [version, setVersion] = useState(appVersion);
+  useEffect(() => {
+    let cancelled = false;
+    getServerInfo()
+      .then((info) => {
+        if (!cancelled && info.version) setVersion(info.version);
+      })
+      .catch(() => {
+        // 回退到构建期版本，不打扰用户。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return version;
+}
+
+function ServerVersionProvider({ children }: { children: ReactNode }) {
+  const version = useServerVersion();
+  return <ServerVersionContext.Provider value={version}>{children}</ServerVersionContext.Provider>;
+}
+
+function useDisplayVersion(): string {
+  return useContext(ServerVersionContext);
 }
 
 function useHashPage(): PageId {
@@ -199,6 +236,7 @@ function Sidebar({
   open: boolean;
   onClose: () => void;
 }) {
+  const displayVersion = useDisplayVersion();
   return (
     <>
       <button
@@ -220,7 +258,7 @@ function Sidebar({
             </span>
             <span>
               <strong>TokenManager</strong>
-              <small className="brand-version">v{appVersion}</small>
+              <small className="brand-version">v{displayVersion}</small>
             </span>
           </a>
           <button className="icon-button sidebar__close" onClick={onClose} aria-label="关闭导航">
@@ -282,6 +320,7 @@ function Header({
   seconds: number;
   onSeconds: (n: number) => void;
 }) {
+  const displayVersion = useDisplayVersion();
   const title =
     page === 'overview'
       ? '运行总览'
@@ -299,7 +338,7 @@ function Header({
         </button>
         <div>
           <span className="mobile-brand">
-            TokenManager <small>v{appVersion}</small>
+            TokenManager <small>v{displayVersion}</small>
           </span>
           <h1>{title}</h1>
         </div>
@@ -357,6 +396,7 @@ function Header({
 }
 
 function AuthBrand() {
+  const displayVersion = useDisplayVersion();
   return (
     <div className="auth-brand" aria-label="TokenManager">
       <span className="brand__mark" aria-hidden="true">
@@ -364,7 +404,7 @@ function AuthBrand() {
       </span>
       <span>
         <strong>TokenManager</strong>
-        <small className="brand-version">v{appVersion}</small>
+        <small className="brand-version">v{displayVersion}</small>
       </span>
     </div>
   );
@@ -692,6 +732,16 @@ function PageContent({ page }: { page: 'overview' | DashboardPage }) {
 }
 
 export default function App() {
+  // 版本号单一数据源：挂载时向后端 server-info 拉取一次，失败回退
+  // 构建期 package.json 版本。全树经 Context 共享，避免多处重复请求。
+  return (
+    <ServerVersionProvider>
+      <AppShell />
+    </ServerVersionProvider>
+  );
+}
+
+function AppShell() {
   const page = useHashPage();
   const preference = useRefreshPreference();
   const [auth, setAuth] = useState<AuthState>({ status: 'loading' });

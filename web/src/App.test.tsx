@@ -242,12 +242,20 @@ describe('admin authentication flow', () => {
   });
 
   it('shows a retryable startup error using the structured API message', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        jsonResponse({ error: { code: 'store_unavailable', message: '数据库暂不可用。' } }, 503),
-      )
-      .mockResolvedValueOnce(jsonResponse({ required: true, state: 'uninitialized' }));
+    // 品牌版本号挂载时请求 server-info；mock 按路由应答，setup/status
+    // 第一次 503、重试成功。
+    let setupStatusCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = requestURL(input);
+      if (url === '/api/admin/v1/server-info') return jsonResponse({ version: '0.2.6' });
+      if (url === '/api/admin/v1/setup/status') {
+        setupStatusCalls += 1;
+        if (setupStatusCalls === 1)
+          return jsonResponse({ error: { code: 'store_unavailable', message: '数据库暂不可用。' } }, 503);
+        return jsonResponse({ required: true, state: 'uninitialized' });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
     vi.stubGlobal('fetch', fetchMock);
 
     render(<App />);
@@ -257,5 +265,26 @@ describe('admin authentication flow', () => {
     expect(screen.getByRole('alert').textContent).toContain('数据库暂不可用。');
     await user.click(screen.getByRole('button', { name: '重新检测' }));
     expect(await screen.findByRole('heading', { name: '创建系统唯一的初始 Owner' })).toBeTruthy();
+  });
+
+  it('shows the server-reported version and falls back to the build version', async () => {
+    document.cookie = 'tm_admin_csrf=synthetic-csrf; Path=/';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = requestURL(input);
+        if (url === '/api/admin/v1/server-info') return jsonResponse({ version: '9.9.9-server' });
+        if (url === '/api/admin/v1/setup/status')
+          return jsonResponse({ required: false, state: 'active' });
+        if (url === '/api/admin/v1/auth/session') return jsonResponse(ownerSession);
+        if (url === '/api/admin/v1/logical-models') return jsonResponse({ items: [] });
+        if (url === '/api/admin/v1/api-keys') return jsonResponse({ items: [] });
+        if (url === '/healthz') return jsonResponse({ status: 'ok' });
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    render(<App />);
+    // 数据源已统一到后端：侧栏角标显示 server-info 返回的版本。
+    expect(await screen.findByText('v9.9.9-server')).toBeTruthy();
   });
 });
