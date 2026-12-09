@@ -41,6 +41,12 @@ type Listener struct {
 	draining  bool
 	active    int
 	drained   chan struct{}
+
+	// newConns 记录已接入但尚未读完首个请求头的连接（ConnState 仍为
+	// StateNew）。它们不承载任何已准入请求，优雅关闭时直接关闭，避免
+	// net/http 的 5 秒 StateNew 宽限期把关闭拖过 ctx 期限。
+	connMu   sync.Mutex
+	newConns map[net.Conn]struct{}
 }
 
 // New constructs an unbound listener. Start performs the synchronous bind so
@@ -72,9 +78,10 @@ func New(options Options) (*Listener, error) {
 	}
 
 	l := &Listener{
-		name:    options.Name,
-		address: options.Address,
-		done:    make(chan error, 1),
+		name:     options.Name,
+		address:  options.Address,
+		done:     make(chan error, 1),
+		newConns: make(map[net.Conn]struct{}),
 		server: &http.Server{
 			Addr:              options.Address,
 			ReadHeaderTimeout: options.ReadHeaderTimeout,
@@ -86,8 +93,34 @@ func New(options Options) (*Listener, error) {
 	}
 	l.drained = make(chan struct{})
 	close(l.drained)
+	l.server.ConnState = l.trackConnState
 	l.server.Handler = l.trackRequests(writeDeadlineHandler(options.Handler, options.WriteIdleTimeout))
 	return l, nil
+}
+
+// trackConnState 维护尚未读完首个请求头的连接集合。请求头读取中的连接在
+// net/http 里仍记为 StateNew（StateActive 在 readRequest 返回后才设置），
+// 这正是 Shutdown 等待超时的来源。
+func (l *Listener) trackConnState(conn net.Conn, state http.ConnState) {
+	l.connMu.Lock()
+	defer l.connMu.Unlock()
+	if state == http.StateNew {
+		l.newConns[conn] = struct{}{}
+		return
+	}
+	delete(l.newConns, conn)
+}
+
+// closeNewConns 关闭所有未承载已准入请求的接入中连接。调用方处于 drain
+// 状态：此后到达的请求会被准入门槛拒绝，因此关闭它们不丢已受理工作。
+func (l *Listener) closeNewConns() {
+	l.connMu.Lock()
+	conns := l.newConns
+	l.newConns = make(map[net.Conn]struct{})
+	l.connMu.Unlock()
+	for conn := range conns {
+		_ = conn.Close()
+	}
 }
 
 func (l *Listener) trackRequests(next http.Handler) http.Handler {
@@ -184,6 +217,7 @@ func (l *Listener) Done() <-chan error { return l.done }
 // Shutdown gracefully drains active requests until ctx expires.
 func (l *Listener) Shutdown(ctx context.Context) error {
 	l.beginDrain()
+	l.closeNewConns()
 	l.mu.RLock()
 	started := l.started
 	l.mu.RUnlock()
