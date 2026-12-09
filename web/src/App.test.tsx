@@ -251,7 +251,10 @@ describe('admin authentication flow', () => {
       if (url === '/api/admin/v1/setup/status') {
         setupStatusCalls += 1;
         if (setupStatusCalls === 1)
-          return jsonResponse({ error: { code: 'store_unavailable', message: '数据库暂不可用。' } }, 503);
+          return jsonResponse(
+            { error: { code: 'store_unavailable', message: '数据库暂不可用。' } },
+            503,
+          );
         return jsonResponse({ required: true, state: 'uninitialized' });
       }
       throw new Error(`unexpected request: ${url}`);

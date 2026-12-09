@@ -29,7 +29,10 @@ function metricValue(key: CardMetric, value: number | null) {
   return integer.format(value);
 }
 
-function metricHistory(resource: { history: Record<PerformanceMetric, MetricHistory> }, key: CardMetric): MetricHistory {
+function metricHistory(
+  resource: { history: Record<PerformanceMetric, MetricHistory> },
+  key: CardMetric,
+): MetricHistory {
   if (key !== 'output_tps_total') return resource.history[key];
   const total = (resource.history as Record<string, MetricHistory | undefined>)['output_tps_total'];
   return total ?? [];

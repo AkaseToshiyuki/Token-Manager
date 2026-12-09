@@ -479,7 +479,9 @@ describe('billing management page', () => {
     // 取消确认：不发 DELETE。
     confirm.mockReturnValue(false);
     await user.click(screen.getByRole('button', { name: '删除 Doomed Plan' }));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('确定删除价格方案「Doomed Plan」'));
+    expect(confirm).toHaveBeenCalledWith(
+      expect.stringContaining('确定删除价格方案「Doomed Plan」'),
+    );
     expect(confirm).toHaveBeenCalledTimes(1);
 
     // 确认删除：服务端 409 plan_in_use，中文提示引导改用归档，方案保留。

@@ -122,7 +122,13 @@ describe('live overview', () => {
       vi.fn(async (url: string, init: RequestInit) => {
         expect(init.credentials).toBe('same-origin');
         expect(init.cache).toBe('no-store');
-        return response(url.endsWith('/overview') ? overview : url.endsWith('/runtime/inflight') ? runtime : pressure);
+        return response(
+          url.endsWith('/overview')
+            ? overview
+            : url.endsWith('/runtime/inflight')
+              ? runtime
+              : pressure,
+        );
       }),
     );
     render(<OverviewPage />);
@@ -200,7 +206,15 @@ describe('live overview', () => {
     };
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (url: string) => response(url.endsWith('/overview') ? empty : url.endsWith('/runtime/inflight') ? runtime : pressure)),
+      vi.fn(async (url: string) =>
+        response(
+          url.endsWith('/overview')
+            ? empty
+            : url.endsWith('/runtime/inflight')
+              ? runtime
+              : pressure,
+        ),
+      ),
     );
     render(<OverviewPage />);
     expect(await screen.findByText(/还没有推理请求/)).toBeTruthy();

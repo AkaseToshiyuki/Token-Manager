@@ -52,13 +52,10 @@ export default function OverviewPage() {
     setPending(false);
   }, refresh);
 
-  const handleReorder = useCallback(
-    async (requestId: string, direction: QueueReorderDirection) => {
-      const items = await reorderQueueItem(requestId, direction);
-      setRuntime((current) => (current ? { ...current, queue: { items } } : current));
-    },
-    [],
-  );
+  const handleReorder = useCallback(async (requestId: string, direction: QueueReorderDirection) => {
+    const items = await reorderQueueItem(requestId, direction);
+    setRuntime((current) => (current ? { ...current, queue: { items } } : current));
+  }, []);
 
   const usage = report?.usage;
   const inflight = pressure?.inflight;

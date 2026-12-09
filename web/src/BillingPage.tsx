@@ -29,7 +29,18 @@ import { type FormEvent, Fragment, useCallback, useMemo, useState } from 'react'
 import { usePagePolling, withSignal } from './pagePolling';
 import InvoiceAdjustmentEditor from './InvoiceAdjustmentEditor';
 import MoneyBudgetEditor from './MoneyBudgetEditor';
-import { Archive, ArchiveRestore, CircleDollarSign, Download, Pencil, Plus, RefreshCw, Save, Trash2, X } from 'lucide-react';
+import {
+  Archive,
+  ArchiveRestore,
+  CircleDollarSign,
+  Download,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Trash2,
+  X,
+} from 'lucide-react';
 
 type RateDraft = { input: string; output: string; cached: string };
 

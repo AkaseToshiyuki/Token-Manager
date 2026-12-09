@@ -5216,6 +5216,28 @@ select:focus-visible {
 }
 
 /* ---------- 运行总览「在途与排队」卡片（0.2.7） ---------- */
+/* 与总览其它卡片对齐：12.5px 表体、tabular-nums 数字、宽松行距。 */
+.runtime-slots__table td,
+.runtime-slots__table th,
+.runtime-slots__queue td,
+.runtime-slots__queue th {
+  padding: 12px 10px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.runtime-slots__table td,
+.runtime-slots__queue td {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.runtime-slots__table td:first-child,
+.runtime-slots__queue td:first-child {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .runtime-slots h3 {
   margin: 18px 0 8px;
   font-size: 12px;
@@ -5242,11 +5264,11 @@ select:focus-visible {
   font-size: 12px;
 }
 
-/* 未占用的并发槽与空态：半透明灰字，不参与数据强调。 */
-.runtime-slots .slot-unused {
+/* 未占用的并发槽与空态：灰字且对比度可读，不参与数据强调。 */
+.runtime-slots .slot-unused td {
+  font-weight: 400;
   color: var(--muted-2);
-  opacity: 0.55;
-  font-style: normal;
+  opacity: 0.75;
 }
 
 .runtime-slots .slot-move {

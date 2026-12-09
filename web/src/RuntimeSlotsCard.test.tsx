@@ -44,7 +44,9 @@ afterEach(() => {
 
 describe('RuntimeSlotsCard', () => {
   it('渲染在途数据行并为未占用槽位显示灰字未使用行', () => {
-    render(<RuntimeSlotsCard snapshot={snapshot({ slotsTotal: 4, requests: 2 })} onReorder={vi.fn()} />);
+    render(
+      <RuntimeSlotsCard snapshot={snapshot({ slotsTotal: 4, requests: 2 })} onReorder={vi.fn()} />,
+    );
     // 2 行实数据 + 2 行灰字，每行首列都标出逻辑路由。
     expect(screen.getAllByText('glmlocal')).toHaveLength(4);
     expect(screen.getAllByText('未使用')).toHaveLength(2);
