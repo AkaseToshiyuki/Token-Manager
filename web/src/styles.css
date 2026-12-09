@@ -5216,6 +5216,9 @@ select:focus-visible {
 }
 
 /* ---------- 运行总览「在途与排队」卡片（0.2.7） ---------- */
+/* 外壳复用 .performance-card（0.2.9）：页面级卡片的容器内边距
+   clamp(16px,2vw,28px) 与标题副行灰字都定义在该类上，本卡不得另造
+   padding/margin/标题字号。RuntimeSlotsCard.test.tsx 锁定根类一致。 */
 /* 与总览其它卡片对齐：12.5px 表体、tabular-nums 数字、宽松行距。 */
 .runtime-slots__table td,
 .runtime-slots__table th,

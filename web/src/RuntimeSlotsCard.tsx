@@ -39,7 +39,7 @@ export default function RuntimeSlotsCard({
   }
 
   return (
-    <section className="panel runtime-slots" aria-label="在途与排队">
+    <section className="panel performance-card runtime-slots" aria-label="在途与排队">
       <div className="panel__heading">
         <h2>在途与排队</h2>
         <small>实时槽位 · 未使用槽以灰字显示</small>

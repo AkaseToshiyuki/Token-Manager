@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import PerformanceCard from './PerformanceCard';
 import RuntimeSlotsCard from './RuntimeSlotsCard';
 import type { RuntimeInflightSnapshot } from './adminApi';
 
@@ -121,5 +122,20 @@ describe('RuntimeSlotsCard', () => {
   it('快照缺失时渲染等待数据占位', () => {
     render(<RuntimeSlotsCard snapshot={null} onReorder={vi.fn()} />);
     expect(screen.getByText('等待数据')).toBeTruthy();
+  });
+
+  it('卡片外壳与性能监测卡片复用同一批类，保证同款容器内边距与标题样式', () => {
+    const performance = render(<PerformanceCard snapshot={null} />);
+    const runtime = render(<RuntimeSlotsCard snapshot={null} onReorder={vi.fn()} />);
+    const performanceRoot = performance.container.firstElementChild as HTMLElement;
+    const runtimeRoot = runtime.container.firstElementChild as HTMLElement;
+    // 同一类 = 同一外观：运行时卡根节点必须包含性能卡根节点的全部外壳类
+    // （panel + performance-card），标题层同为 panel__heading。
+    expect(runtimeRoot.className).toBe(performanceRoot.className + ' runtime-slots');
+    expect(runtimeRoot.className).toContain('panel');
+    expect(runtimeRoot.className).toContain('performance-card');
+    const headingClasses = (element: HTMLElement) =>
+      element.querySelector('.panel__heading')?.className ?? '';
+    expect(headingClasses(runtimeRoot)).toBe(headingClasses(performanceRoot));
   });
 });
