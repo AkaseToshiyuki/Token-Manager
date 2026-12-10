@@ -280,14 +280,6 @@ func (handler *handler) routeNames(ctx context.Context) (map[string]string, erro
 	return names, nil
 }
 
-func boundedSafeInteger(value uint64) int64 {
-	const maximumJSONSafeInteger = uint64(9_007_199_254_740_991)
-	if value > maximumJSONSafeInteger {
-		return int64(maximumJSONSafeInteger)
-	}
-	return int64(value)
-}
-
 func boundedMilli(value float64) int64 {
 	if math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
 		return 0

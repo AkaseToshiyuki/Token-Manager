@@ -805,18 +805,23 @@ export default function BillingPage() {
                         </option>
                       ))}
                       {(() => {
-                        // 当前指派指向归档方案时保留一项禁用选项，避免误显示
-                        // 为“不计价”。active 方案的旧版本活跃指派自 0.2.10
-                        // 起由创建新版本时的自动迁移消除，无需占位。
+                        // 指派不再指向下拉中任何版本时保留一项禁用选项，避免误显示
+                        // 为“不计价”。两种情形：方案已归档，或 active 方案的
+                        // legacy 旧版本指派（0.2.9 时代遗留，创建新版本后由
+                        // 自动迁移消除）。
                         const current = assignmentByKey.get(key.id);
                         if (!current) return null;
                         const stillActive = versions.some(
                           ({ version }) => version.id === current.pricing_version_id,
                         );
                         if (stillActive) return null;
+                        const planArchived = plans.some(
+                          ({ id, status }) => id === current.plan_id && status === 'archived',
+                        );
+                        const suffix = planArchived ? '已归档（保持计费）' : '旧版本（保持计费）';
                         return (
                           <option value={current.pricing_version_id} disabled>
-                            {current.plan_name} · v{current.plan_version} · 已归档（保持计费）
+                            {current.plan_name} · v{current.plan_version} · {suffix}
                           </option>
                         );
                       })()}
