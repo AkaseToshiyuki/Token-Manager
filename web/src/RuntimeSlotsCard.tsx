@@ -82,7 +82,7 @@ export default function RuntimeSlotsCard({
               </tr>
             )}
             {snapshot?.routes.map((route) => {
-              const unused = Math.max(0, route.slots_total - route.requests.length);
+              const unused = Math.max(0, route.slots_total - route.slots_used);
               const rows = [];
               for (const request of route.requests) {
                 rows.push(
@@ -107,15 +107,11 @@ export default function RuntimeSlotsCard({
                   </tr>,
                 );
               }
-              for (let slot = 0; slot < unused; slot++) {
+              if (unused > 0) {
                 rows.push(
-                  <tr className="slot-unused" key={`${route.logical_model_id}-unused-${slot}`}>
+                  <tr className="slot-unused" key={`${route.logical_model_id}-unused`}>
                     <td>{route.route_name || route.logical_model_id}</td>
-                    <td>未使用</td>
-                    <td>—</td>
-                    <td>—</td>
-                    <td>—</td>
-                    <td>—</td>
+                    <td colSpan={5}>{unused === 1 ? '未使用' : `未使用 × ${integer(unused)}`}</td>
                   </tr>,
                 );
               }
@@ -140,7 +136,7 @@ export default function RuntimeSlotsCard({
             {waiting.length === 0 ? (
               <tr>
                 <td colSpan={5} className="slot-unused">
-                  无等待队列
+                  {snapshot ? '无等待队列' : '等待数据'}
                 </td>
               </tr>
             ) : (

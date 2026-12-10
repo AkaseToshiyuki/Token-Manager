@@ -103,50 +103,35 @@ func (handler *handler) runtimeSnapshot(ctx context.Context, now time.Time) (run
 		return runtimeInflightResponse{}, err
 	}
 
-	type routeSlots struct {
-		total, used int
-	}
-	slots := map[string]*routeSlots{}
+	routes := make(map[string]*runtimeRouteInflight)
 	for _, target := range handler.runtimePressure.Snapshot() {
-		route := slots[target.Candidate.LogicalModelID]
+		id := target.Candidate.LogicalModelID
+		route := routes[id]
 		if route == nil {
-			route = &routeSlots{}
-			slots[target.Candidate.LogicalModelID] = route
+			route = &runtimeRouteInflight{
+				LogicalModelID: id, RouteName: routeNames[id],
+				Requests: []runtimeInflightRequest{},
+			}
+			routes[id] = route
 		}
-		route.total += target.Candidate.MaxConcurrency
-		route.used += target.Inflight
+		route.SlotsTotal += target.Candidate.MaxConcurrency
+		route.SlotsUsed += target.Inflight
 	}
 
-	generated := now.UTC().UnixMilli()
+	for _, request := range handler.options.Inflight.Snapshot() {
+		if route := routes[request.RouteID]; route != nil {
+			route.Requests = append(route.Requests, runtimeRequestRow(request, keyNames, now))
+		}
+	}
 	response := runtimeInflightResponse{
-		GeneratedAt: generated,
-		Routes:      []runtimeRouteInflight{},
+		GeneratedAt: now.UTC().UnixMilli(),
+		Routes:      make([]runtimeRouteInflight, 0, len(routes)),
 		Queue:       runtimeQueue{Items: []runtimeQueueItem{}},
 	}
-	// 槽位占用以调度器为准（持有租约即在途）；在途记录只提供行数据，
-	// 不重复计入占用，避免与 broker 计数双算。
-	requests := handler.options.Inflight.Snapshot()
-	for _, snapshot := range requests {
-		if _, ok := slots[snapshot.RouteID]; !ok {
-			slots[snapshot.RouteID] = &routeSlots{}
+	for _, route := range routes {
+		if route.SlotsTotal != 0 || route.SlotsUsed != 0 {
+			response.Routes = append(response.Routes, *route)
 		}
-	}
-	for routeID, slot := range slots {
-		if slot.total == 0 && slot.used == 0 {
-			continue
-		}
-		entry := runtimeRouteInflight{
-			LogicalModelID: routeID, RouteName: routeNames[routeID],
-			SlotsTotal: slot.total, SlotsUsed: slot.used,
-			Requests: []runtimeInflightRequest{},
-		}
-		for _, snapshot := range requests {
-			if snapshot.RouteID != routeID {
-				continue
-			}
-			entry.Requests = append(entry.Requests, runtimeRequestRow(snapshot, keyNames, now))
-		}
-		response.Routes = append(response.Routes, entry)
 	}
 	sort.Slice(response.Routes, func(left, right int) bool {
 		return response.Routes[left].LogicalModelID < response.Routes[right].LogicalModelID

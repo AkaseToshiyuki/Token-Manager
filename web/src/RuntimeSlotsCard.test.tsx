@@ -7,6 +7,7 @@ import type { RuntimeInflightSnapshot } from './adminApi';
 function snapshot(overrides?: {
   slotsTotal?: number;
   requests?: number;
+  slotsUsed?: number;
   queue?: RuntimeInflightSnapshot['queue']['items'];
 }): RuntimeInflightSnapshot {
   const slotsTotal = overrides?.slotsTotal ?? 4;
@@ -31,7 +32,7 @@ function snapshot(overrides?: {
         logical_model_id: 'logical-1',
         route_name: 'glmlocal',
         slots_total: slotsTotal,
-        slots_used: requests.length,
+        slots_used: overrides?.slotsUsed ?? requests.length,
         requests,
       },
     ],
@@ -46,11 +47,14 @@ afterEach(() => {
 describe('RuntimeSlotsCard', () => {
   it('渲染在途数据行并为未占用槽位显示灰字未使用行', () => {
     render(
-      <RuntimeSlotsCard snapshot={snapshot({ slotsTotal: 4, requests: 2 })} onReorder={vi.fn()} />,
+      <RuntimeSlotsCard
+        snapshot={snapshot({ slotsTotal: 1024, slotsUsed: 3, requests: 2 })}
+        onReorder={vi.fn()}
+      />,
     );
-    // 2 行实数据 + 2 行灰字，每行首列都标出逻辑路由。
-    expect(screen.getAllByText('glmlocal')).toHaveLength(4);
-    expect(screen.getAllByText('未使用')).toHaveLength(2);
+    // 有 3 个租约，其中 2 个已有请求明细。
+    expect(screen.getAllByText('glmlocal')).toHaveLength(3);
+    expect(screen.getByText('未使用 × 1,021')).toBeTruthy();
     expect(screen.getByText('~120')).toBeTruthy();
     expect(screen.getByText('41')).toBeTruthy();
     expect(screen.getByText('350 ms')).toBeTruthy();
@@ -121,7 +125,8 @@ describe('RuntimeSlotsCard', () => {
 
   it('快照缺失时渲染等待数据占位', () => {
     render(<RuntimeSlotsCard snapshot={null} onReorder={vi.fn()} />);
-    expect(screen.getByText('等待数据')).toBeTruthy();
+    expect(screen.getAllByText('等待数据')).toHaveLength(2);
+    expect(screen.queryByText('无等待队列')).toBeNull();
   });
 
   it('卡片外壳与性能监测卡片复用同一批类，保证同款容器内边距与标题样式', () => {
