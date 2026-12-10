@@ -42,7 +42,6 @@ export default function RuntimeSlotsCard({
     <section className="panel performance-card runtime-slots" aria-label="在途与排队">
       <div className="panel__heading">
         <h2>在途与排队</h2>
-        <small>实时槽位 · 未使用槽以灰字显示</small>
       </div>
       {error && (
         <p className="overview-error runtime-slots__error" role="alert">
@@ -125,9 +124,7 @@ export default function RuntimeSlotsCard({
           </tbody>
         </table>
       </div>
-      <h3>
-        等待队列 <small>目标容量等待，与在途表相互独立</small>
-      </h3>
+      <h3>等待队列</h3>
       <div className="management-table-wrap">
         <table className="management-table runtime-slots__queue" aria-label="等待队列">
           <thead>
