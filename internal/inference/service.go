@@ -146,7 +146,7 @@ func (service *Service) proxyInference(
 	principal apikey.Principal,
 	logicalModel string,
 	estimatedWork float64,
-	estimatedTokens int64,
+	estimate tokenEstimate,
 	acceptedAt time.Time,
 	protocol metering.Protocol,
 	endpoint metering.Endpoint,
@@ -189,7 +189,7 @@ func (service *Service) proxyInference(
 		if err != nil {
 			return model, err
 		}
-		model, _, err = model.ResolveRules(catalog.RouteRequest{ImageCount: media.imageCount, VideoCount: media.videos, KeyGroup: principal.GroupID, Capabilities: caps, KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimatedTokens})
+		model, _, err = model.ResolveRules(catalog.RouteRequest{ImageCount: media.imageCount, VideoCount: media.videos, KeyGroup: principal.GroupID, Capabilities: caps, KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimate.total()})
 		return model, err
 	}
 	dispatch, err := resolve()
@@ -197,7 +197,7 @@ func (service *Service) proxyInference(
 		service.writeCatalogError(response, request, err, writeError)
 		return
 	}
-	reservation, err := service.quota.Admit(ctx, principal.APIKeyID, principal.Limits, estimatedTokens, acceptedAt)
+	reservation, err := service.quota.Admit(ctx, principal.APIKeyID, principal.Limits, estimate.total(), acceptedAt)
 	if err != nil {
 		service.writeQuotaError(response, request, err, writeError)
 		return
@@ -208,7 +208,7 @@ func (service *Service) proxyInference(
 	defer func() {
 		actualTokens := int64(0)
 		if dispatched {
-			actualTokens = estimatedTokens
+			actualTokens = estimate.total()
 		}
 		if forwarded.UsageObserved && forwarded.InputTokens >= 0 && forwarded.OutputTokens >= 0 &&
 			forwarded.InputTokens <= math.MaxInt64-forwarded.OutputTokens {
@@ -216,7 +216,7 @@ func (service *Service) proxyInference(
 		}
 		reservation.Complete(actualTokens)
 	}()
-	meterSession, err := service.beginMetering(ctx, principal, dispatch, protocol, endpoint, acceptedAt, stream, estimatedTokens)
+	meterSession, err := service.beginMetering(ctx, principal, dispatch, protocol, endpoint, acceptedAt, stream, estimate.total())
 	if err != nil {
 		if errors.Is(err, metering.ErrMoneyBudget) {
 			writeError(response, request, 429, "monetary_budget_exceeded", "Monthly monetary budget exceeded.")
@@ -282,7 +282,7 @@ func (service *Service) proxyInference(
 		if track == nil {
 			// 注册在途进度：从拿到租约起该请求就占用一个并发槽。defer 在
 			// 函数返回时注销，重试换后端复用同一条记录。
-			track = service.inflight.Start(principal.APIKeyID, dispatch.ID, principal.Priority, estimatedTokens, service.now())
+			track = service.inflight.Start(principal.APIKeyID, dispatch.ID, principal.Priority, estimate.input, service.now())
 			defer service.inflight.Finish(track.ID())
 		}
 		track.ObserveTarget(target.BackendID)

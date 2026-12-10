@@ -96,8 +96,8 @@ func TestReadChatRequestEnforcesBodyLimitAndWorkCap(t *testing.T) {
 	if work := estimatedChatWork(parsed, 4); work != maximumEstimatedOutput+1 {
 		t.Fatalf("estimated work = %v", work)
 	}
-	if tokens := estimatedChatTokens(parsed, 4); tokens != int64(maximum+1) {
-		t.Fatalf("quota estimate = %d", tokens)
+	if tokens := estimatedChatTokens(parsed, 4); tokens.input != 1 || tokens.total() != int64(maximum+1) {
+		t.Fatalf("quota estimate = %+v", tokens)
 	}
 
 	deep := strings.Repeat(`{"nested":`, 66) + `0` + strings.Repeat(`}`, 66)

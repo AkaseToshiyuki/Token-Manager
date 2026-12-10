@@ -90,7 +90,7 @@ func TestClaudeSchedulerCapsWorkButQuotaReservesDeclaredMaximum(t *testing.T) {
 	if work := estimatedClaudeWork(request, 4); work != maximumEstimatedOutput+1 {
 		t.Fatalf("estimated work = %v", work)
 	}
-	if tokens := estimatedClaudeTokens(request, 4); tokens != maximumOutputTokens+1 {
-		t.Fatalf("quota estimate = %d", tokens)
+	if tokens := estimatedClaudeTokens(request, 4); tokens.input != 1 || tokens.total() != maximumOutputTokens+1 {
+		t.Fatalf("quota estimate = %+v", tokens)
 	}
 }

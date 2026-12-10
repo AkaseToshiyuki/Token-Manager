@@ -95,11 +95,11 @@ func validateClaudeRequest(request claudeRequest) error {
 }
 
 func estimatedClaudeWork(request claudeRequest, rawBytes int) float64 {
-	return float64(max(1, (rawBytes-request.translated.media.encodedBytes+3)/4) + request.translated.media.estimatedTokens + min(request.MaxTokens, maximumEstimatedOutput))
+	return estimatedClaudeTokens(request, rawBytes).work()
 }
 
-func estimatedClaudeTokens(request claudeRequest, rawBytes int) int64 {
-	return int64(max(1, (rawBytes-request.translated.media.encodedBytes+3)/4)+request.translated.media.estimatedTokens) + int64(request.MaxTokens)
+func estimatedClaudeTokens(request claudeRequest, rawBytes int) tokenEstimate {
+	return estimateTokens(request.translated.media, rawBytes, request.MaxTokens)
 }
 
 func translateClaude(request claudeRequest) (chatRequest, error) {

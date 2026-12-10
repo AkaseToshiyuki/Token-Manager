@@ -224,7 +224,9 @@ func (fake *dualBackendCatalog) WithEnabledCredentialAtRevision(
 
 // 客户端中断：tracker 中曾可见该请求，断开后移除。
 func TestInflightLifecycleClientDisconnect(t *testing.T) {
+	upstreamStarted := make(chan struct{})
 	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
 	upstreamDone := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		defer close(upstreamDone)
@@ -233,9 +235,11 @@ func TestInflightLifecycleClientDisconnect(t *testing.T) {
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
+		close(upstreamStarted)
 		<-release
 	}))
 	defer upstream.Close()
+	defer finish()
 	service, err := NewService(inferenceCatalogForURL(upstream.URL), scheduler.NewBroker(), Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -252,14 +256,22 @@ func TestInflightLifecycleClientDisconnect(t *testing.T) {
 		done <- response.Code
 	}()
 
-	waitForInflightCount(t, service, 1)
+	select {
+	case <-upstreamStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream did not receive request")
+	}
+	record := waitForInflightCount(t, service, 1)[0]
+	if want := int64((len(chatStreamBody) + 3) / 4); record.InputObserved || record.InputTokens != want {
+		t.Errorf("inflight input = %d (observed %v), want estimate %d", record.InputTokens, record.InputObserved, want)
+	}
 	cancel()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("ServeChat did not return after client disconnect")
 	}
-	close(release) // 先松开上游 handler，再等它退出
+	finish() // 先松开上游 handler，再等它退出
 	select {
 	case <-upstreamDone:
 	case <-time.After(5 * time.Second):
@@ -290,7 +302,7 @@ func TestInflightLifecyclePanicRemovesRecord(t *testing.T) {
 			}
 		}()
 		service.proxyInference(
-			httptest.NewRecorder(), request, principal, "logical/chat", 1, 10, service.now(),
+			httptest.NewRecorder(), request, principal, "logical/chat", 1, tokenEstimate{input: 1, output: 9}, service.now(),
 			metering.ProtocolOpenAI, metering.EndpointChatCompletions, false, false, chatMedia{}, "",
 			func(catalog.DispatchTarget) ([]byte, error) { panic("boom") },
 			func(http.ResponseWriter, upstreamhttp.StreamingResponse, string, func() time.Time, *InflightRecord) (responseObservation, error) {

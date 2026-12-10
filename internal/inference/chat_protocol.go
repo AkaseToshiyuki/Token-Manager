@@ -199,19 +199,26 @@ func validateStop(raw json.RawMessage) error {
 	return nil
 }
 
-func estimatedChatWork(request chatRequest, rawBytes int) float64 {
-	output := defaultEstimatedOutput
-	if request.MaxTokens != nil {
-		output = min(*request.MaxTokens, maximumEstimatedOutput)
-	}
-	if request.MaxCompletionTokens != nil {
-		output = min(*request.MaxCompletionTokens, maximumEstimatedOutput)
-	}
-	input := max(1, (rawBytes-request.media.encodedBytes+3)/4) + request.media.estimatedTokens
-	return float64(input + output)
+type tokenEstimate struct {
+	input, output int64
 }
 
-func estimatedChatTokens(request chatRequest, rawBytes int) int64 {
+func estimateTokens(media chatMedia, rawBytes, output int) tokenEstimate {
+	input := max(1, (rawBytes-media.encodedBytes+3)/4) + media.estimatedTokens
+	return tokenEstimate{input: int64(input), output: int64(output)}
+}
+
+func (e tokenEstimate) total() int64 { return e.input + e.output }
+
+func (e tokenEstimate) work() float64 {
+	return float64(e.input + min(e.output, maximumEstimatedOutput))
+}
+
+func estimatedChatWork(request chatRequest, rawBytes int) float64 {
+	return estimatedChatTokens(request, rawBytes).work()
+}
+
+func estimatedChatTokens(request chatRequest, rawBytes int) tokenEstimate {
 	output := defaultEstimatedOutput
 	if request.MaxTokens != nil {
 		output = *request.MaxTokens
@@ -219,8 +226,7 @@ func estimatedChatTokens(request chatRequest, rawBytes int) int64 {
 	if request.MaxCompletionTokens != nil {
 		output = *request.MaxCompletionTokens
 	}
-	input := max(1, (rawBytes-request.media.encodedBytes+3)/4) + request.media.estimatedTokens
-	return int64(input) + int64(output)
+	return estimateTokens(request.media, rawBytes, output)
 }
 
 func rewriteChatModel(request chatRequest, upstreamModel string) ([]byte, error) {
