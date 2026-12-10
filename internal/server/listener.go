@@ -219,12 +219,12 @@ func (l *Listener) Shutdown(ctx context.Context) error {
 	l.beginDrain()
 	l.closeNewConns()
 	l.mu.RLock()
-	started := l.started
+	bound := l.listener
 	l.mu.RUnlock()
-	if !started {
+	if bound == nil {
 		return nil
 	}
-	if err := l.server.Shutdown(ctx); err != nil {
+	if err := closeBoundSocket(bound, l.server.Shutdown(ctx)); err != nil {
 		return fmt.Errorf("shutdown listener %s: %w", l.name, err)
 	}
 	return nil
@@ -235,13 +235,26 @@ func (l *Listener) Shutdown(ctx context.Context) error {
 func (l *Listener) Close() error {
 	l.beginDrain()
 	l.mu.RLock()
-	started := l.started
+	bound := l.listener
 	l.mu.RUnlock()
-	if !started {
+	if bound == nil {
 		return nil
 	}
-	if err := l.server.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := closeBoundSocket(bound, l.server.Close()); err != nil {
 		return fmt.Errorf("close listener %s: %w", l.name, err)
 	}
 	return nil
+}
+
+// net/http closes registered listeners. Start may have bound this one before
+// Serve registered it, so also release the socket we own before returning.
+func closeBoundSocket(bound net.Listener, serverErr error) error {
+	err := bound.Close()
+	if errors.Is(err, net.ErrClosed) {
+		err = nil
+	}
+	if errors.Is(serverErr, http.ErrServerClosed) {
+		serverErr = nil
+	}
+	return errors.Join(serverErr, err)
 }
