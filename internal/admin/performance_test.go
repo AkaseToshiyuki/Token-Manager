@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -115,4 +116,123 @@ func TestPerformanceAggregatesTotalOutputTPSAcrossInflightStreams(t *testing.T) 
 	if targets := monitor.broker.Snapshot(); len(targets) != 0 {
 		t.Fatalf("tracker leaked into broker state: %+v", targets)
 	}
+}
+
+// 0.2.10：「总输出速度」展示值改为最近 10 秒滑动窗口均值。
+func TestTotalOutputTPSUsesTenSecondSlidingWindow(t *testing.T) {
+	f := newUsageHTTPFixture(t)
+	defer f.database.Close()
+	repo, err := catalog.NewRepository(f.database.DB(), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker := inference.NewInflightTracker()
+	monitor := NewPerformanceMonitor(repo, scheduler.NewBroker(), tracker)
+	base := time.UnixMilli(1_700_000_000_000)
+	start := tracker.Start("key-usage", "logical-usage", 3, 0, base.Add(-3*time.Second))
+	start.ObserveTarget("backend-usage")
+	start.Observe(10, 0, false, base.Add(-2*time.Second))
+	start.Observe(40, 0, false, base.Add(-time.Second))
+	t.Cleanup(func() { tracker.Finish(start.ID()) })
+
+	routeMean := func(frame performanceFrame) *float64 {
+		for _, resource := range frame.Resources {
+			if resource.Kind == "route" {
+				return resource.OutputTPSTotal
+			}
+		}
+		t.Fatal("route resource missing")
+		return nil
+	}
+	expectMean := func(got *float64, want float64, at string) {
+		t.Helper()
+		if got == nil || *got < want-0.1 || *got > want+0.1 {
+			t.Fatalf("%s mean = %+v, want %.2f", at, got, want)
+		}
+	}
+	// 秒 0/1：单流瞬时速率 40 tok/s（40 Token 交付于 1 秒内）。
+	if _, err := monitor.collect(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := monitor.collect(context.Background(), base.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	tracker.Finish(start.ID()) // 流结束：后续秒的瞬时和为 0
+	// 窗口衰减：[40,40,0,0,0] → 均值随零样本进入线性下降。
+	for _, tc := range []struct {
+		offset int64
+		want   float64
+	}{{2, 26.67}, {3, 20}, {4, 16}} {
+		frame, err := monitor.collect(context.Background(), base.Add(time.Duration(tc.offset)*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectMean(routeMean(frame), tc.want, fmt.Sprintf("+%ds", tc.offset))
+	}
+	// 旧样本滚出窗口：+1s 样本在 +12s 起离开 10 秒半开窗口，
+	// 全零窗口均值归零（展示位为 nil）。
+	for offset := int64(5); offset <= 12; offset++ {
+		frame, err := monitor.collect(context.Background(), base.Add(time.Duration(offset)*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mean := routeMean(frame)
+		if offset < 12 && mean == nil {
+			t.Fatalf("+%ds mean unexpectedly nil", offset)
+		}
+		if offset == 12 && mean != nil {
+			t.Fatalf("+12s mean = %+v, want nil（旧样本已滚出窗口）", *mean)
+		}
+	}
+}
+
+// 单次采样（窗口仅 1 样本）均值等于瞬时值：行为与 0.2.9 兼容。
+func TestTotalOutputTPSSingleSampleMatchesInstantaneous(t *testing.T) {
+	f := newUsageHTTPFixture(t)
+	defer f.database.Close()
+	repo, err := catalog.NewRepository(f.database.DB(), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker := inference.NewInflightTracker()
+	monitor := NewPerformanceMonitor(repo, scheduler.NewBroker(), tracker)
+	now := time.UnixMilli(1_700_000_000_000)
+	first := tracker.Start("key-usage", "logical-usage", 3, 0, now.Add(-3*time.Second))
+	first.ObserveTarget("backend-usage")
+	first.Observe(10, 0, false, now.Add(-2*time.Second))
+	first.Observe(40, 0, false, now.Add(-time.Second))
+	t.Cleanup(func() { tracker.Finish(first.ID()) })
+	frame, err := monitor.collect(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range frame.Resources {
+		if resource.Kind == "route" && (resource.OutputTPSTotal == nil || *resource.OutputTPSTotal < 39.9 || *resource.OutputTPSTotal > 40.1) {
+			t.Fatalf("route single-sample mean = %+v", resource.OutputTPSTotal)
+		}
+	}
+}
+
+// Run 采样与 HTTP 读取并发安全（-race 下运行）：窗口状态仅属采样
+// goroutine，HTTP 只读不可变 frame，不出现数据竞争。
+func TestPerformanceMonitorRunConcurrentWithReaders(t *testing.T) {
+	f := newUsageHTTPFixture(t)
+	defer f.database.Close()
+	repo, err := catalog.NewRepository(f.database.DB(), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	monitor := NewPerformanceMonitor(repo, scheduler.NewBroker(), inference.NewInflightTracker())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		monitor.Run(ctx)
+	}()
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		_ = monitor.recent(time.Now())
+	}
+	cancel()
+	<-done
 }

@@ -17,7 +17,8 @@ type resourcePerformance struct {
 	TTFT      *float64 `json:"ttft_ms"`
 	OutputTPS *float64 `json:"output_tps"`
 	// OutputTPSTotal 是「总输出速度」：所有在途流瞬时速率之和（按交付
-	// 时刻口径逐请求推进后求和）。OutputTPS 则是调度器对单流速率的
+	// 时刻口径逐请求推进后求和）的最近 10 秒滑动窗口均值（0.2.10，
+	// 平滑轮询间隙与单点闪跳）。OutputTPS 则是调度器对单流速率的
 	// EWMA 均值——两者口径不同，展示位置不得混用。
 	OutputTPSTotal *float64 `json:"output_tps_total"`
 }
@@ -60,10 +61,58 @@ type PerformanceMonitor struct {
 	inflight *inference.InflightTracker
 	mu       sync.RWMutex
 	frames   [60]*performanceFrame
+	// tpsWindows 维护每个资源「总输出速度」的最近 10 秒滑动窗口样本，
+	// 展示值取窗口均值，平滑轮询间隙与单点闪跳（0.2.10）。仅由 Run 的
+	// 采样 goroutine（collect）读写，HTTP 侧只消费发布后的不可变 frame，
+	// 无需额外锁。每 identity 上限 tpsWindowCapacity 个样本，总内存上限
+	// = 资源数 × tpsWindowCapacity × 16B，固定。
+	tpsWindows map[identity][]tpsSample
+}
+
+const (
+	// 采样频率 1Hz：16 个样本 ≥ 10 秒窗口 + 时钟抖动余量。
+	tpsWindowCapacity = 16
+	tpsWindowDuration = 10 * time.Second
+)
+
+type tpsSample struct {
+	at    int64
+	value float64
+}
+
+// pruneTPSWindow 丢弃滚出窗口的旧样本，并在超容量时丢弃最旧样本。
+func pruneTPSWindow(window []tpsSample, nowMillis int64) []tpsSample {
+	cutoff := nowMillis - tpsWindowDuration.Milliseconds()
+	start := 0
+	for start < len(window) && window[start].at < cutoff {
+		start++
+	}
+	window = window[start:]
+	if len(window) > tpsWindowCapacity {
+		window = window[len(window)-tpsWindowCapacity:]
+	}
+	return window
+}
+
+// tpsWindowMean 返回窗口内样本均值；窗口为空或均值 ≤0 返回 nil
+// （语义与旧瞬时口径一致：真无流量时展示为空/零）。
+func tpsWindowMean(window []tpsSample) *float64 {
+	if len(window) == 0 {
+		return nil
+	}
+	var sum float64
+	for _, sample := range window {
+		sum += sample.value
+	}
+	mean := sum / float64(len(window))
+	if mean <= 0 {
+		return nil
+	}
+	return &mean
 }
 
 func NewPerformanceMonitor(c *catalog.Repository, b *scheduler.Broker, inflight *inference.InflightTracker) *PerformanceMonitor {
-	return &PerformanceMonitor{catalog: c, broker: b, inflight: inflight}
+	return &PerformanceMonitor{catalog: c, broker: b, inflight: inflight, tpsWindows: make(map[identity][]tpsSample)}
 }
 func (m *PerformanceMonitor) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
@@ -113,17 +162,35 @@ func (m *PerformanceMonitor) collect(ctx context.Context, now time.Time) (perfor
 			values[k] = v
 		}
 	}
+	if m.tpsWindows == nil {
+		m.tpsWindows = make(map[identity][]tpsSample)
+	}
 	result := make([]resourcePerformance, 0, len(resources))
 	for _, res := range resources {
-		v := values[identity{res.Kind, res.ID}]
-		var tpsTotal *float64
-		if v.tpsTotal > 0 {
-			total := v.tpsTotal
-			tpsTotal = &total
-		}
+		id := identity{res.Kind, res.ID}
+		v := values[id]
+		// 每秒为目录内每个资源记录一个样本（含 0），窗口均值随流量
+		// 退潮自然衰减；10 秒前的样本滚出窗口。
+		m.tpsWindows[id] = pruneTPSWindow(append(m.tpsWindows[id], tpsSample{now.UnixMilli(), v.tpsTotal}), now.UnixMilli())
+		tpsTotal := tpsWindowMean(m.tpsWindows[id])
 		result = append(result, resourcePerformance{res, v.inflight, measuredAverage(v.ttftSum, v.ttftWeight), measuredAverage(v.tpsSum, v.tpsWeight), tpsTotal})
 	}
+	// 清理目录中已消失资源的窗口，保证内存上限与目录规模挂钩。
+	for id := range m.tpsWindows {
+		if !identityInResources(id, resources) {
+			delete(m.tpsWindows, id)
+		}
+	}
 	return performanceFrame{now.UnixMilli(), m.broker.QueueSnapshot().Waiting, inflight, result}, nil
+}
+
+func identityInResources(id identity, resources []catalog.PerformanceResource) bool {
+	for _, res := range resources {
+		if res.Kind == id.kind && res.ID == id.id {
+			return true
+		}
+	}
+	return false
 }
 
 type performanceTrend struct {

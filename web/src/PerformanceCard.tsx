@@ -18,7 +18,7 @@ const metrics: { key: CardMetric; label: string }[] = [
   { key: 'input_tokens', label: '输入 Token/分' },
   { key: 'output_tokens', label: '输出 Token/分' },
   { key: 'ttft_ms', label: '首 Token 均值' },
-  { key: 'output_tps_total', label: '总输出速度' },
+  { key: 'output_tps_total', label: '总输出速度·10 秒均值' },
   { key: 'output_tps', label: '单流均值' },
 ];
 const integer = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 });
