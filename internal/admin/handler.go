@@ -90,7 +90,6 @@ func NewHandler(service *auth.Service, options Options) http.Handler {
 		mux.HandleFunc("PUT /api/admin/v1/settings/scheduler", handler.schedulerSettings)
 	}
 	if options.RuntimePressure != nil {
-		handler.registerPressureRoutes(mux)
 		handler.registerRuntimeRoutes(mux)
 	}
 	for _, path := range []string{

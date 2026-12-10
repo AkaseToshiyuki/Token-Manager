@@ -17,14 +17,12 @@ import {
   type APIKeyResource,
   type BackendResource,
   type LogicalModelResource,
-  type RuntimePressure,
   type UsageBucket,
   type UsageDimension,
   type UsageMetrics,
   type UsageReport,
   adminErrorMessage,
   finishedSuccessRate,
-  getRuntimePressure,
   getUsageReport,
   listAPIKeys,
   listBackends,
@@ -283,105 +281,6 @@ function DimensionTable({
   );
 }
 
-function RuntimePressurePanel({
-  pressure,
-  backends,
-  models,
-}: {
-  pressure: RuntimePressure;
-  backends: BackendResource[];
-  models: LogicalModelResource[];
-}) {
-  const backendNames = new Map(backends.map((backend) => [backend.id, backend.name]));
-  const modelNames = new Map(models.map((model) => [model.id, model.name]));
-  const physicalNames = new Map(
-    models.flatMap((model) =>
-      model.targets.map((target) => [target.physical_model_id, target.upstream_model_id] as const),
-    ),
-  );
-  const waitingPriorities = pressure.queue.by_priority
-    .map((count, priority) => ({ count, priority }))
-    .filter((item) => item.count > 0);
-  return (
-    <section className="panel runtime-pressure" aria-label="实时路由压力">
-      <div className="panel__heading">
-        <div>
-          <h2>
-            <Gauge size={16} />
-            实时路由压力
-          </h2>
-          <small>全部后端</small>
-        </div>
-        <div className="runtime-pressure__queue">
-          <strong>{pressure.queue.waiting}</strong>
-          <span>等待请求</span>
-          <small>估算工作量 {formatNumber(pressure.queue.estimated_work_milli / 1000)}</small>
-        </div>
-      </div>
-      {waitingPriorities.length > 0 && (
-        <div className="runtime-pressure__priorities">
-          {waitingPriorities.map((item) => (
-            <span key={item.priority}>
-              P{item.priority} · {item.count}
-            </span>
-          ))}
-        </div>
-      )}
-      {pressure.targets.length === 0 ? (
-        <p className="usage-dimension__empty">暂无调度记录。</p>
-      ) : (
-        <div className="usage-table-wrap">
-          <table className="usage-table runtime-pressure__table">
-            <thead>
-              <tr>
-                <th>后端 / 目标</th>
-                <th>并发</th>
-                <th>工作量</th>
-                <th>TTFT EWMA</th>
-                <th>TPS EWMA</th>
-                <th>样本 / 惩罚</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pressure.targets.map((target) => (
-                <tr
-                  key={`${target.logical_model_id}:${target.physical_model_id}:${target.backend_revision}`}
-                >
-                  <td>
-                    <strong>{backendNames.get(target.backend_id) ?? target.backend_id}</strong>
-                    <small>
-                      {modelNames.get(target.logical_model_id) ?? target.logical_model_id} →{' '}
-                      {physicalNames.get(target.physical_model_id) ?? target.physical_model_id}
-                    </small>
-                  </td>
-                  <td>
-                    {target.inflight} / {target.max_concurrency}
-                  </td>
-                  <td>{formatNumber(target.inflight_work_milli / 1000)}</td>
-                  <td>{formatDuration(target.samples > 0 ? target.ewma_ttft_us : null)}</td>
-                  <td>
-                    {formatTPS(
-                      target.samples > 0 && target.ewma_output_tps_milli > 0
-                        ? target.ewma_output_tps_milli
-                        : null,
-                    )}
-                  </td>
-                  <td>
-                    {target.samples} / {formatDuration(target.error_penalty_us)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <small className="runtime-pressure__updated">
-        更新于 {new Date(pressure.generated_at).toLocaleString('zh-CN')}
-      </small>
-    </section>
-  );
-}
-
 export default function UsagePage() {
   const [windowID, setWindowID] = useState<WindowID>('day');
   const [apiKeyID, setAPIKeyID] = useState('');
@@ -401,8 +300,6 @@ export default function UsagePage() {
     error?: string;
   } | null>(null);
   const [catalogErrors, setCatalogErrors] = useState<string[]>([]);
-  const [pressure, setPressure] = useState<RuntimePressure | null>(null);
-  const [pressureError, setPressureError] = useState('');
   const [exportError, setExportError] = useState<{
     selection: typeof selection;
     message: string;
@@ -462,17 +359,6 @@ export default function UsagePage() {
         }));
     }
   }, selection);
-  usePagePolling(async (signal) => {
-    try {
-      const next = await getRuntimePressure(undefined, signal);
-      if (!signal.aborted) {
-        setPressure(next);
-        setPressureError('');
-      }
-    } catch (err) {
-      if (!signal.aborted) setPressureError(adminErrorMessage(err));
-    }
-  }, refresh);
   const keyOptions = useMemo(
     () => mergeFilterOptions(apiKeys, report?.by_api_key, apiKeyID),
     [apiKeys, report?.by_api_key, apiKeyID],
@@ -597,17 +483,6 @@ export default function UsagePage() {
         <div className="form-alert usage-alert" role="alert">
           {catalogErrors.join('、')}筛选目录加载失败，可使用已有选项或刷新重试。
         </div>
-      )}
-      {pressure ? (
-        <RuntimePressurePanel pressure={pressure} backends={backends} models={models} />
-      ) : pressureError ? (
-        <div className="form-alert usage-alert" role="alert">
-          实时路由压力不可用：{pressureError}
-        </div>
-      ) : (
-        <p className="usage-dimension__empty" role="status">
-          正在读取全局实时路由压力…
-        </p>
       )}
       {current?.error && (
         <div className="form-alert usage-alert" role="alert">

@@ -12,6 +12,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"sort"
 	"time"
@@ -277,4 +278,23 @@ func (handler *handler) routeNames(ctx context.Context) (map[string]string, erro
 		names[model.ID] = model.Name
 	}
 	return names, nil
+}
+
+func boundedSafeInteger(value uint64) int64 {
+	const maximumJSONSafeInteger = uint64(9_007_199_254_740_991)
+	if value > maximumJSONSafeInteger {
+		return int64(maximumJSONSafeInteger)
+	}
+	return int64(value)
+}
+
+func boundedMilli(value float64) int64 {
+	if math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
+		return 0
+	}
+	maximum := float64(math.MaxInt64) / 1000
+	if value >= maximum {
+		return math.MaxInt64
+	}
+	return int64(math.Round(value * 1000))
 }
