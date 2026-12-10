@@ -73,6 +73,9 @@ export default defineConfig({
   preview: { cors: false },
   test: {
     environment: 'jsdom',
+    // jsdom 25 + Node 26 缺 window.localStorage/sessionStorage，测试环境
+    // 固有限制；setup 内按需补齐（CI 的 Node 版本本就正常）。
+    setupFiles: ['./src/test-setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
   },
 });

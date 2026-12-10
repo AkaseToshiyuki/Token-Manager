@@ -146,11 +146,13 @@ INSERT INTO invoice_items(
     invoice_id, request_id, logical_model_id, logical_model_name,
     pricing_version_id, pricing_plan_name, pricing_plan_version, usage_accuracy,
     input_tokens, output_tokens, total_tokens, input_rate, output_rate,
+    cached_input_tokens, cached_input_rate, cached_input_amount,
     input_amount, output_amount, total_amount, priced_at
 )
 SELECT ?, bl.request_id, bl.logical_model_id, lm.name,
        bl.pricing_version_id, pp.name, pv.version, bl.usage_accuracy,
        bl.input_tokens, bl.output_tokens, bl.total_tokens, bl.input_rate, bl.output_rate,
+       bl.cached_input_tokens, bl.cached_input_rate, bl.cached_input_amount,
        bl.input_amount, bl.output_amount, bl.total_amount, bl.priced_at
 FROM billing_ledger bl
 JOIN logical_models lm ON lm.id = bl.logical_model_id
@@ -166,14 +168,15 @@ ORDER BY bl.priced_at, bl.request_id`,
 		return Invoice{}, fmt.Errorf("insert invoice items: %w", err)
 	}
 
-	var requestCount, inputTokens, outputTokens, totalTokens int64
+	var requestCount, inputTokens, outputTokens, totalTokens, cachedTokens int64
 	var inputAmount, outputAmount, totalAmount int64
 	if err := tx.QueryRowContext(ctx, `
 SELECT COUNT(*),
        COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(total_tokens), 0),
+       COALESCE(SUM(cached_input_tokens), 0),
        COALESCE(SUM(input_amount), 0), COALESCE(SUM(output_amount), 0), COALESCE(SUM(total_amount), 0)
 FROM invoice_items WHERE invoice_id = ?`, invoiceID).Scan(
-		&requestCount, &inputTokens, &outputTokens, &totalTokens,
+		&requestCount, &inputTokens, &outputTokens, &totalTokens, &cachedTokens,
 		&inputAmount, &outputAmount, &totalAmount,
 	); err != nil {
 		return Invoice{}, fmt.Errorf("sum invoice items: %w", err)
@@ -181,10 +184,10 @@ FROM invoice_items WHERE invoice_id = ?`, invoiceID).Scan(
 	result, err := tx.ExecContext(ctx, `
 UPDATE invoices
 SET status = 'finalized', request_count = ?,
-    input_tokens = ?, output_tokens = ?, total_tokens = ?,
+    input_tokens = ?, output_tokens = ?, total_tokens = ?, cached_input_tokens = ?,
     input_amount = ?, output_amount = ?, total_amount = ?, finalized_at = ?
 WHERE id = ? AND status = 'draft'`,
-		requestCount, inputTokens, outputTokens, totalTokens,
+		requestCount, inputTokens, outputTokens, totalTokens, cachedTokens,
 		inputAmount, outputAmount, totalAmount, now, invoiceID,
 	)
 	if err != nil {
@@ -215,7 +218,7 @@ func validInvoiceInput(input GenerateInvoiceInput) bool {
 const invoiceSelect = `
 SELECT id, api_key_id, api_key_name, api_key_prefix, currency,
        period_start, period_end, status, request_count,
-       input_tokens, output_tokens, total_tokens,
+       input_tokens, output_tokens, total_tokens, cached_input_tokens,
        input_amount, output_amount, total_amount,
        created_by_admin_id, created_at, finalized_at,
  total_amount+COALESCE((SELECT SUM(amount) FROM invoice_adjustments WHERE invoice_id=invoices.id),0),
@@ -249,7 +252,7 @@ func scanInvoice(row scanner) (Invoice, error) {
 	if err := row.Scan(
 		&invoice.ID, &invoice.APIKeyID, &invoice.APIKeyName, &invoice.APIKeyPrefix, &invoice.Currency,
 		&invoice.PeriodStart, &invoice.PeriodEnd, &invoice.Status, &invoice.RequestCount,
-		&invoice.InputTokens, &invoice.OutputTokens, &invoice.TotalTokens,
+		&invoice.InputTokens, &invoice.OutputTokens, &invoice.TotalTokens, &invoice.CachedInputTokens,
 		&invoice.InputAmount, &invoice.OutputAmount, &invoice.TotalAmount,
 		&invoice.CreatedByAdminID, &invoice.CreatedAt, &finalized, &invoice.NetAmount, &invoice.AdjustmentCount, &invoice.Voided,
 	); err != nil {
@@ -266,14 +269,15 @@ func invoiceLines(ctx context.Context, query invoiceQueryer, invoiceID string) (
 SELECT logical_model_id, logical_model_name, pricing_version_id,
        pricing_plan_name, pricing_plan_version, usage_accuracy,
        COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(total_tokens),
+       SUM(cached_input_tokens), cached_input_rate, SUM(cached_input_amount),
        input_rate, output_rate,
        SUM(input_amount), SUM(output_amount), SUM(total_amount)
 FROM invoice_items
 WHERE invoice_id = ?
 GROUP BY logical_model_id, logical_model_name, pricing_version_id,
-         pricing_plan_name, pricing_plan_version, usage_accuracy, input_rate, output_rate
+         pricing_plan_name, pricing_plan_version, usage_accuracy, input_rate, output_rate, cached_input_rate
 ORDER BY logical_model_name COLLATE BINARY, pricing_plan_name COLLATE BINARY,
-         pricing_plan_version, usage_accuracy, input_rate, output_rate`, invoiceID)
+         pricing_plan_version, usage_accuracy, input_rate, output_rate, cached_input_rate`, invoiceID)
 	if err != nil {
 		return nil, fmt.Errorf("list invoice lines: %w", err)
 	}
@@ -281,14 +285,20 @@ ORDER BY logical_model_name COLLATE BINARY, pricing_plan_name COLLATE BINARY,
 	lines := make([]InvoiceLine, 0)
 	for rows.Next() {
 		var line InvoiceLine
+		var cachedRate sql.NullInt64
 		if err := rows.Scan(
 			&line.LogicalModelID, &line.LogicalModelName, &line.PricingVersionID,
 			&line.PricingPlanName, &line.PricingPlanVersion, &line.UsageAccuracy,
 			&line.RequestCount, &line.InputTokens, &line.OutputTokens, &line.TotalTokens,
+			&line.CachedInputTokens, &cachedRate, &line.CachedInputAmount,
 			&line.InputRate, &line.OutputRate,
 			&line.InputAmount, &line.OutputAmount, &line.TotalAmount,
 		); err != nil {
 			return nil, fmt.Errorf("scan invoice line: %w", err)
+		}
+		if cachedRate.Valid {
+			value := cachedRate.Int64
+			line.CachedInputRate = &value
 		}
 		lines = append(lines, line)
 	}

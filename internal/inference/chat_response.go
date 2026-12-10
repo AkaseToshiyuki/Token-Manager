@@ -28,6 +28,14 @@ var (
 	errClientWrite             = errors.New("client response write failed")
 )
 
+// upstreamErrorPresent 判定响应帧的 error 字段是否携带真实错误。部分网关
+// 包装器（OneAPI/new-api 等）在成功响应里携带 "error": null 或空对象，
+// 那不是错误帧。
+func upstreamErrorPresent(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) != 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("{}"))
+}
+
 // Classify downstream failures at the writer, independently of when the
 // server receives the client cancellation signal.
 type clientResponseWriter struct{ http.ResponseWriter }
@@ -54,13 +62,15 @@ func (w clientResponseWriter) FlushError() error {
 }
 
 type responseObservation struct {
-	Started       bool
-	Completed     bool
-	LastTokenAt   time.Time
-	FirstTokenAt  time.Time
-	InputTokens   int64
-	OutputTokens  int64
-	UsageObserved bool
+	Started      bool
+	Completed    bool
+	LastTokenAt  time.Time
+	FirstTokenAt time.Time
+	InputTokens  int64
+	OutputTokens int64
+	// CachedInputTokens 是最新观测到的缓存命中输入读数（已钳制到输入内）。
+	CachedInputTokens int64
+	UsageObserved     bool
 }
 
 func (o *responseObservation) delivered(at time.Time) {
@@ -77,6 +87,7 @@ func forwardChatResponse(
 	exposeUsage bool,
 	logicalModel string,
 	now func() time.Time,
+	track ...*InflightRecord,
 ) (responseObservation, error) {
 	if upstream.StatusCode == http.StatusTooManyRequests {
 		return responseObservation{}, errUpstreamOverloaded
@@ -95,12 +106,12 @@ func forwardChatResponse(
 		if mediaType != "text/event-stream" {
 			return responseObservation{}, errInvalidUpstreamResponse
 		}
-		return forwardChatSSE(response, upstream.Body, exposeUsage, logicalModel, now)
+		return forwardChatSSE(response, upstream.Body, exposeUsage, logicalModel, now, track...)
 	}
 	if mediaType != "application/json" {
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
-	return forwardChatJSON(response, upstream.Body, logicalModel, now)
+	return forwardChatJSON(response, upstream.Body, logicalModel, now, track...)
 }
 
 func forwardChatJSON(
@@ -108,6 +119,7 @@ func forwardChatJSON(
 	body io.Reader,
 	logicalModel string,
 	now func() time.Time,
+	track ...*InflightRecord,
 ) (responseObservation, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maximumJSONResponseBytes+1))
 	if err != nil || len(raw) == 0 || len(raw) > maximumJSONResponseBytes {
@@ -115,7 +127,7 @@ func forwardChatJSON(
 	}
 	defer clear(raw)
 	encodedModel, _ := json.Marshal(logicalModel)
-	document, inputTokens, outputTokens, usageObserved, _, err := rewriteResponseDocument(raw, encodedModel, true, true, nil)
+	document, inputTokens, outputTokens, cachedRead, usageObserved, _, err := rewriteResponseDocument(raw, encodedModel, true, true, nil)
 	if err != nil {
 		return responseObservation{}, err
 	}
@@ -124,7 +136,7 @@ func forwardChatJSON(
 	response.WriteHeader(http.StatusOK)
 	observation := responseObservation{
 		Started:     true,
-		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: usageObserved,
+		InputTokens: inputTokens, OutputTokens: outputTokens, CachedInputTokens: cachedRead, UsageObserved: usageObserved,
 	}
 	if _, err := response.Write(document); err != nil {
 		clear(document)
@@ -132,6 +144,8 @@ func forwardChatJSON(
 	}
 	clear(document)
 	observation.delivered(now())
+	// 非流式响应一次性到达：在途观测只有最终读数，没有中间速度。
+	observeProgress(track, observation, now())
 	observation.Completed = true
 	return observation, nil
 }
@@ -142,6 +156,7 @@ func forwardChatSSE(
 	exposeUsage bool,
 	logicalModel string,
 	now func() time.Time,
+	track ...*InflightRecord,
 ) (responseObservation, error) {
 	observation := responseObservation{}
 	done := false
@@ -158,7 +173,7 @@ func forwardChatSSE(
 			return errInvalidUpstreamResponse
 		}
 		var hasContent bool
-		rewritten, inputTokens, outputTokens, usageObserved, skip, err := rewriteResponseDocument(
+		rewritten, inputTokens, outputTokens, cachedRead, usageObserved, skip, err := rewriteResponseDocument(
 			data, encodedModel, false, exposeUsage, &hasContent,
 		)
 		if err != nil {
@@ -171,6 +186,7 @@ func forwardChatSSE(
 		if usageObserved {
 			observation.InputTokens = inputTokens
 			observation.OutputTokens = outputTokens
+			observation.CachedInputTokens = cachedRead
 			observation.UsageObserved = true
 		}
 		if skip {
@@ -179,6 +195,7 @@ func forwardChatSSE(
 		err = writeSSEData(response, rewritten, &observation)
 		if err == nil && hasContent {
 			observation.delivered(now())
+			observeProgress(track, observation, observation.LastTokenAt)
 		}
 		return err
 	})
@@ -221,14 +238,14 @@ func rewriteResponseDocument(
 	requireChoices bool,
 	exposeUsage bool,
 	hasContent *bool,
-) ([]byte, int64, int64, bool, bool, error) {
+) ([]byte, int64, int64, int64, bool, bool, error) {
 	var offsets deltaOffsets
 	var inspect *deltaOffsets
 	if hasContent != nil {
 		inspect = &offsets
 	}
 	if err := inspectWireJSON(raw, inspect); err != nil {
-		return nil, 0, 0, false, false, errInvalidUpstreamResponse
+		return nil, 0, 0, 0, false, false, errInvalidUpstreamResponse
 	}
 	// Preserve the wire representation when only the model string changes.
 	// Multiline data must be compacted before writing a single SSE data line.
@@ -239,18 +256,18 @@ func rewriteResponseDocument(
 		rewritten = append(rewritten, raw[:offsets.modelStart]...)
 		rewritten = append(rewritten, encodedModel...)
 		rewritten = append(rewritten, raw[offsets.modelEnd:]...)
-		return rewritten, 0, 0, false, false, nil
+		return rewritten, 0, 0, 0, false, false, nil
 	}
 	var document map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &document); err != nil || len(document) == 0 {
-		return nil, 0, 0, false, false, errInvalidUpstreamResponse
+		return nil, 0, 0, 0, false, false, errInvalidUpstreamResponse
 	}
-	if _, exists := document["error"]; exists {
-		return nil, 0, 0, false, false, errUpstreamFailed
+	if raw := document["error"]; upstreamErrorPresent(raw) {
+		return nil, 0, 0, 0, false, false, errUpstreamFailed
 	}
 	choices, choicesExist := document["choices"]
 	if requireChoices && !choicesExist {
-		return nil, 0, 0, false, false, errInvalidUpstreamResponse
+		return nil, 0, 0, 0, false, false, errInvalidUpstreamResponse
 	}
 	choicesEmpty := false
 	if choicesExist {
@@ -263,7 +280,7 @@ func rewriteResponseDocument(
 		case 'n':
 			choicesEmpty = true
 		default:
-			return nil, 0, 0, false, false, errInvalidUpstreamResponse
+			return nil, 0, 0, 0, false, false, errInvalidUpstreamResponse
 		}
 	}
 	if hasContent != nil && !choicesEmpty {
@@ -273,12 +290,12 @@ func rewriteResponseDocument(
 	usage, usageExists := document["usage"]
 	meta, err := decodeUsage(usage)
 	if err != nil {
-		return nil, 0, 0, false, false, err
+		return nil, 0, 0, 0, false, false, err
 	}
 	inputTokens, outputTokens, err := meta.totals(false)
 	observed := meta.complete()
 	if err != nil {
-		return nil, 0, 0, false, false, err
+		return nil, 0, 0, 0, false, false, err
 	}
 	hideUsage := !exposeUsage || (!requireChoices && usageExists && !observed && !bytes.Equal(usage, []byte("null")))
 	if hideUsage {
@@ -288,10 +305,10 @@ func rewriteResponseDocument(
 	}
 	rewritten, err := json.Marshal(document)
 	if err != nil {
-		return nil, 0, 0, false, false, fmt.Errorf("%w: encode response", errInvalidUpstreamResponse)
+		return nil, 0, 0, 0, false, false, fmt.Errorf("%w: encode response", errInvalidUpstreamResponse)
 	}
 	skip := hideUsage && usageExists && choicesExist && choicesEmpty
-	return rewritten, inputTokens, outputTokens, observed, skip, nil
+	return rewritten, inputTokens, outputTokens, meta.cachedReadTokens(inputTokens), observed, skip, nil
 }
 
 // A role, finish reason or empty argument fragment can precede the first model output.

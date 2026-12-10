@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -346,8 +347,13 @@ func TestPausedKeyRejectsAuthenticationAndResumesOriginalCredential(t *testing.T
 	if err != nil || !p.Paused {
 		t.Fatal(p, err)
 	}
-	if _, err := repo.Authenticate(ctx, key.Raw); !errors.Is(err, ErrInvalidAPIKey) {
-		t.Fatalf("accepted paused credential: %v", err)
+	if _, err := repo.Authenticate(ctx, key.Raw); !errors.Is(err, ErrKeyPaused) {
+		t.Fatalf("paused credential must fail with ErrKeyPaused, got: %v", err)
+	}
+	// 无效凭据不得因 Key 暂停而泄露暂停状态：仍是 ErrInvalidAPIKey。
+	bogus := []byte("tm_live_BadKey00000000." + strings.Repeat("A", 43))
+	if _, err := repo.Authenticate(ctx, bogus); !errors.Is(err, ErrInvalidAPIKey) {
+		t.Fatalf("invalid credential on paused key must stay ErrInvalidAPIKey, got: %v", err)
 	}
 	if _, err := repo.SetPaused(ctx, p.ID, p.Revision-1, false); !errors.Is(err, ErrRevisionConflict) {
 		t.Fatal("stale revision accepted", err)

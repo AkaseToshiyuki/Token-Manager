@@ -126,9 +126,11 @@ func (handler *handler) registerAPIKeyRoutes(mux *http.ServeMux) {
 	handler.registerAPIKeyGroupRoutes(mux)
 	mux.HandleFunc("GET /api/admin/v1/api-keys", handler.listAPIKeys)
 	mux.HandleFunc("POST /api/admin/v1/api-keys", handler.createAPIKey)
+	mux.HandleFunc("GET /api/admin/v1/api-keys/revoked", handler.listRevokedAPIKeys)
 	mux.HandleFunc("GET /api/admin/v1/api-keys/{id}", handler.getAPIKey)
 	mux.HandleFunc("PATCH /api/admin/v1/api-keys/{id}", handler.patchAPIKey)
 	mux.HandleFunc("DELETE /api/admin/v1/api-keys/{id}", handler.deleteAPIKey)
+	mux.HandleFunc("DELETE /api/admin/v1/api-keys/{id}/purge", handler.purgeAPIKey)
 	mux.HandleFunc("POST /api/admin/v1/api-keys/{id}/pause", handler.pauseAPIKey)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/api-keys/{id}/pause", "POST", http.MethodPost)
 	mux.HandleFunc("POST /api/admin/v1/api-keys/{id}/rotate", handler.rotateAPIKey)
@@ -137,6 +139,7 @@ func (handler *handler) registerAPIKeyRoutes(mux *http.ServeMux) {
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/api-keys/{id}", "GET, PATCH, DELETE", http.MethodGet, http.MethodPatch, http.MethodDelete)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/api-keys/{id}/rotate", "POST", http.MethodPost)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/api-keys/{id}/reveal", "POST", http.MethodPost)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/api-keys/{id}/purge", "DELETE", http.MethodDelete)
 }
 
 func (handler *handler) listAPIKeys(response http.ResponseWriter, request *http.Request) {
@@ -292,6 +295,56 @@ func (handler *handler) deleteAPIKey(response http.ResponseWriter, request *http
 	response.WriteHeader(http.StatusNoContent)
 }
 
+func (handler *handler) purgeAPIKey(response http.ResponseWriter, request *http.Request) {
+	user, err := handler.authorizeOwnerMutation(request)
+	if err != nil {
+		handler.writeAPIKeyAuthError(response, err)
+		return
+	}
+	if len(request.URL.Query()) != 0 || request.Body != nil && request.ContentLength != 0 {
+		handler.writeAPIKeyError(response, apikey.ErrInvalidInput)
+		return
+	}
+	ctx, err := apiKeyAuditContext(request, user)
+	if err != nil {
+		handler.writeAPIKeyError(response, err)
+		return
+	}
+	if err := handler.apiKeys.Purge(ctx, request.PathValue("id")); err != nil {
+		handler.writeAPIKeyError(response, err)
+		return
+	}
+	response.Header().Set("Cache-Control", "no-store")
+	response.WriteHeader(http.StatusNoContent)
+}
+
+type revokedAPIKeyResponse struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Prefix    string `json:"prefix"`
+	RevokedAt *int64 `json:"revoked_at"`
+	Purgeable bool   `json:"purgeable"`
+	BlockedBy string `json:"blocked_by"`
+}
+
+func (handler *handler) listRevokedAPIKeys(response http.ResponseWriter, request *http.Request) {
+	_, err := handler.authorizeOwnerRead(request)
+	if err != nil {
+		handler.writeAPIKeyAuthError(response, err)
+		return
+	}
+	if len(request.URL.Query()) != 0 {
+		writeError(response, http.StatusBadRequest, "validation_failed", "请求参数不符合已撤销 Key 清单契约")
+		return
+	}
+	items, err := handler.apiKeys.ListRevoked(request.Context())
+	if err != nil {
+		handler.writeAPIKeyError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"items": items})
+}
+
 func (handler *handler) rotateAPIKey(response http.ResponseWriter, request *http.Request) {
 	user, err := handler.authorizeOwnerMutation(request)
 	if err != nil {
@@ -392,6 +445,14 @@ func (handler *handler) writeAPIKeyError(response http.ResponseWriter, err error
 		writeError(response, http.StatusConflict, "no_changes", "请求没有产生配置变化")
 	case errors.Is(err, apikey.ErrRevealForbidden):
 		writeError(response, http.StatusForbidden, "owner_required", "该操作需要 Owner 权限")
+	case errors.Is(err, apikey.ErrNotRevoked):
+		writeError(response, http.StatusConflict, "key_not_revoked", "仅已撤销的 Key 可以清除数据")
+	case errors.Is(err, apikey.ErrKeyHasBilling):
+		writeError(response, http.StatusConflict, "key_has_billing",
+			"该 Key 存在账单历史，账本与发票为财务记录不可删除，已撤销 Key 默认隐藏")
+	case errors.Is(err, apikey.ErrKeyHasRequests):
+		writeError(response, http.StatusConflict, "key_has_request_history",
+			"该 Key 存在按设计保留的请求明细，无法清除数据")
 	default:
 		writeError(response, http.StatusInternalServerError, "internal_error", "API Key 管理服务处理请求失败")
 	}

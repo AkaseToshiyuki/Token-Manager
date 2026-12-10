@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
 	"github.com/AkaseToshiyuki/TokenManager/internal/config"
 	"github.com/AkaseToshiyuki/TokenManager/internal/store"
+	"github.com/AkaseToshiyuki/TokenManager/internal/version"
 )
 
 func TestRunRejectsMissingConfigWithStructuredError(t *testing.T) {
@@ -147,5 +149,14 @@ func TestRecoveryConfigurationDefaultsRemainValid(t *testing.T) {
 	cfg := config.Default()
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTokenVersionLineUsesSingleSource(t *testing.T) {
+	if TokenVersionLine() != "TokenManager "+version.Version {
+		t.Fatalf("version line = %q, want single-source constant %q", TokenVersionLine(), version.Version)
+	}
+	if matched, _ := regexp.MatchString(`^\d+\.\d+\.\d+$`, version.Version); !matched {
+		t.Fatalf("version constant %q is not a semantic version", version.Version)
 	}
 }

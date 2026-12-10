@@ -21,8 +21,13 @@ func claudeOutputBlocks(c openAIClaudeChoice, reason string) ([]any, error) {
 	if len(c.Message.ToolCalls) > 0 && json.Unmarshal(c.Message.ToolCalls, &calls) != nil {
 		return nil, errInvalidUpstreamResponse
 	}
-	if len(calls) > maxToolCalls || (reason == "tool_use") != (len(calls) > 0) || c.Message.Content == nil && len(calls) == 0 {
+	if len(calls) > maxToolCalls || (reason == "tool_use") != (len(calls) > 0) {
 		return nil, errInvalidUpstreamResponse
+	}
+	// 推理类后端可能把整个 token 预算耗在推理通道上，返回 content 为 null 的合法
+	// 响应（finish_reason 通常为 "length"）。这是有效的空消息，不应判为上游错误。
+	if c.Message.Content == nil && len(calls) == 0 {
+		return []any{}, nil
 	}
 	blocks := make([]any, 0, len(calls)+1)
 	if c.Message.Content != nil && (*c.Message.Content != "" || len(calls) == 0) {

@@ -363,11 +363,13 @@ WHERE id = ?`,
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO usage_records(
     request_id, api_key_id, logical_model_id, backend_id, physical_model_id,
-    input_tokens, output_tokens, total_tokens, source, accuracy, recorded_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    input_tokens, output_tokens, total_tokens, cached_input_tokens,
+    source, accuracy, recorded_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			input.RequestID, requestState.apiKeyID, requestState.logicalModelID,
 			attempt.backendID, attempt.physicalModelID, normalized.Usage.InputTokens,
 			normalized.Usage.OutputTokens, normalized.Usage.InputTokens+normalized.Usage.OutputTokens,
+			min(normalized.Usage.CachedInputTokens, normalized.Usage.InputTokens),
 			normalized.Usage.Source, normalized.Usage.Accuracy, normalized.CompletedAt,
 		); err != nil {
 			return fmt.Errorf("insert usage record: %w", err)
@@ -553,7 +555,8 @@ func validErrorCode(status FinalStatus, code string) bool {
 
 func validUsage(usage Usage) bool {
 	if usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.InputTokens > MaximumMeteredTokens ||
-		usage.OutputTokens > MaximumMeteredTokens {
+		usage.OutputTokens > MaximumMeteredTokens || usage.CachedInputTokens < 0 ||
+		usage.CachedInputTokens > MaximumMeteredTokens {
 		return false
 	}
 	return usage.Source == UsageUpstream && usage.Accuracy == UsageExact ||

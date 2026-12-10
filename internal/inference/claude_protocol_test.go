@@ -33,6 +33,35 @@ func TestReadClaudeRequestTranslatesSupportedTextSubset(t *testing.T) {
 	}
 }
 
+// tool_result.content 是可选字段：null、[] 与字段省略三种空结果写法必须
+// 等价；assistant 消息中 tool_use 之后的 text 块与响应侧并存语义一致。
+func TestReadClaudeRequestAcceptsEmptyToolResultsAndTextAfterToolUse(t *testing.T) {
+	for name, content := range map[string]string{
+		"null":  `{"type":"tool_result","tool_use_id":"t1","content":null}`,
+		"empty": `{"type":"tool_result","tool_use_id":"t1","content":[]}`,
+	} {
+		body := `{"model":"logical/chat","max_tokens":64,"messages":[` +
+			`{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"f","input":{}},{"type":"text","text":"note"}]},` +
+			`{"role":"user","content":[` + content + `]}]}`
+		request := httptest.NewRequest("POST", "http://tokenmanager.test/v1/messages", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		parsed, _, _, err := readClaudeRequest(request)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		translated, err := rewriteClaudeRequest(parsed, "physical/model")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !bytes.Contains(translated, []byte(`"tool_calls"`)) || !bytes.Contains(translated, []byte(`"content":"note"`)) {
+			t.Fatalf("%s: assistant text after tool_use lost: %s", name, translated)
+		}
+		if !bytes.Contains(translated, []byte(`"role":"tool"`)) || !bytes.Contains(translated, []byte(`"content":""`)) {
+			t.Fatalf("%s: empty tool result not translated: %s", name, translated)
+		}
+	}
+}
+
 func TestReadClaudeRequestRejectsUnsupportedShapes(t *testing.T) {
 	tests := map[string]string{
 		"missing max tokens":   `{"model":"a","messages":[{"role":"user","content":"x"}]}`,

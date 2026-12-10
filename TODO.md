@@ -83,8 +83,9 @@
 ## 阶段 7：计费与告警
 
 - [x] 不可变价格版本、LogicalModel 覆盖费率、定点金额与 Owner 管理 API/Web
-- [~] Key 时段绑定、CAS 管理 API、accepted-at 实际结算与 Token 额度预占已完成；金额额度规划
-- [~] usage 同事务 append-only ledger 与幂等 finalized 内部账单已完成；adjustment/作废规划
+- [x] Key 时段绑定、CAS 管理 API、accepted-at 实际结算与 Token 额度预占、金额额度（money budgets/holds，软限制语义：结算可越支，越支照记）
+- [x] usage 同事务 append-only ledger、幂等 finalized 内部账单、adjustment/作废（expected_count CAS + operation_id 回放）
+- [~] 计费费率纳单位化 + 缓存命中输入分价 + 发票缓存拆分已完成（0.2.6）；`/responses`（Codex）路径缓存读数采集规划
 - [x] Owner 账单管理 API/Web 与 CSV 对账
 - [x] 后端 incident、SMTP 加密配置、durable outbox、TLS 投递、退避/去重/恢复和 Owner API/Web
 
@@ -104,3 +105,11 @@
 - 不提交或记录 Prompt、响应正文、完整 API Key、SMTP/后端凭据。
 - 不在首 Token 已发送后透明重试生成请求。
 - 一个客户端逻辑请求最多产生一次计费结算。
+
+## 审查遗留（规划，0.2.5 审查未采纳项）
+
+- [ ] Claude 流式：tool call 开始后再收到 content delta 目前断流（非流式却接受两者共存）。取齐需乱序缓冲，属语义决策，待定。
+- [ ] chat 流式：客户端声明 `stream_options.include_usage` 时，上游只发部分 usage 帧的帧会被删除；与 Claude 流式"保留并尽力输出"的口径不对称。改动牵连 usage-only 帧的 skip 计量逻辑，需先厘清原意。
+- [ ] SSE 单帧上限 1MiB：上游把大段内容放单帧（base64 回显、整份 JSON 转流）会整体判无效；64MiB 总量上限已兜底，可评估放宽单帧计数。
+- [ ] 调度器：配置 revision 切换窗口内，逐次 acquire 的过期状态 GC 会反复丢弃 EWMA 历史，预测打分退化为冷启动；可改惰性过期（TTL 或按 revision 代数延迟回收）。
+- [ ] 请求体尾随 `null` 可绕过尾随数据校验（仅多接受一个无意义体，影响极小）。

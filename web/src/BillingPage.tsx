@@ -1,42 +1,52 @@
-import { getUsageReport, type UsageMetrics } from './adminApi';
-import { usePagePolling, withSignal } from './pagePolling';
-import InvoiceAdjustmentEditor from './InvoiceAdjustmentEditor';
-import MoneyBudgetEditor from './MoneyBudgetEditor';
-import { CircleDollarSign, Download, Plus, RefreshCw, Save, X } from 'lucide-react';
-import { type FormEvent, useCallback, useMemo, useState } from 'react';
 import {
+  getUsageReport,
+  type UsageMetrics,
   type APIKeyResource,
   type BillingSubject,
   type Invoice,
+  type InvoiceLine,
   type LogicalModelResource,
   type PricingAssignment,
   type PricingPlan,
+  type PricingVersion,
   type PricingVersionInput,
   adminErrorMessage,
   createPricingPlan,
   createPricingVersion,
+  deletePricingPlan,
   generateInvoice,
+  invoiceDetail,
   listAPIKeys,
   listBillingSubjects,
   listInvoices,
   listLogicalModels,
   listPricingAssignments,
   listPricingPlans,
+  patchPricingPlan,
   setPricingAssignment,
 } from './adminApi';
+import { decimalMicros, formatNanoRate, parseNanoRate } from './money';
+import { type FormEvent, Fragment, useCallback, useMemo, useState } from 'react';
+import { usePagePolling, withSignal } from './pagePolling';
+import InvoiceAdjustmentEditor from './InvoiceAdjustmentEditor';
+import MoneyBudgetEditor from './MoneyBudgetEditor';
+import {
+  Archive,
+  ArchiveRestore,
+  CircleDollarSign,
+  Download,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Trash2,
+  X,
+} from 'lucide-react';
 
-type RateDraft = { input: string; output: string };
-
-function integerRate(value: string): number | null {
-  if (!value.trim()) return null;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 1_000_000_000_000 ? parsed : null;
-}
+type RateDraft = { input: string; output: string; cached: string };
 
 function formatMoney(microunits: number, currency: string): string {
-  const whole = Math.floor(microunits / 1_000_000);
-  const fraction = String(microunits % 1_000_000).padStart(6, '0');
-  return `${currency} ${whole}.${fraction}`;
+  return `${currency} ${decimalMicros(microunits)}`;
 }
 
 function formatDate(value: number): string {
@@ -69,8 +79,17 @@ function PricingEditor({
   const existingRates = new Map(latest?.model_rates.map((rate) => [rate.logical_model_id, rate]));
   const [name, setName] = useState(plan?.name ?? '');
   const [currency, setCurrency] = useState(plan?.currency ?? 'CNY');
-  const [inputRate, setInputRate] = useState(String(latest?.default_input_rate ?? 0));
-  const [outputRate, setOutputRate] = useState(String(latest?.default_output_rate ?? 0));
+  const [inputRate, setInputRate] = useState(
+    latest ? formatNanoRate(latest.default_input_rate) : '0',
+  );
+  const [outputRate, setOutputRate] = useState(
+    latest ? formatNanoRate(latest.default_output_rate) : '0',
+  );
+  const [cachedRate, setCachedRate] = useState(
+    latest?.default_cached_input_rate != null
+      ? formatNanoRate(latest.default_cached_input_rate)
+      : '',
+  );
   const [allowEstimated, setAllowEstimated] = useState(latest?.allow_estimated ?? false);
   const [rates, setRates] = useState<Record<string, RateDraft>>(() =>
     Object.fromEntries(
@@ -79,8 +98,9 @@ function PricingEditor({
         return [
           model.id,
           {
-            input: rate ? String(rate.input_rate) : '',
-            output: rate ? String(rate.output_rate) : '',
+            input: rate ? formatNanoRate(rate.input_rate) : '',
+            output: rate ? formatNanoRate(rate.output_rate) : '',
+            cached: rate?.cached_input_rate != null ? formatNanoRate(rate.cached_input_rate) : '',
           },
         ];
       }),
@@ -91,28 +111,45 @@ function PricingEditor({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const parsedInput = integerRate(inputRate);
-    const parsedOutput = integerRate(outputRate);
+    const parsedInput = parseNanoRate(inputRate.trim());
+    const parsedOutput = parseNanoRate(outputRate.trim());
+    const cachedProvided = cachedRate.trim() !== '';
+    const parsedCached = cachedProvided ? parseNanoRate(cachedRate.trim()) : null;
     if (
       (!plan && !name.trim()) ||
       !/^[A-Z]{3}$/.test(currency) ||
       parsedInput === null ||
-      parsedOutput === null
+      parsedOutput === null ||
+      (cachedProvided && parsedCached === null) ||
+      (parsedCached !== null && parsedCached > (parsedInput ?? 0))
     ) {
-      setError('名称、三位大写币种和整数费率必须有效。');
+      setError(
+        '费率必须为非负且最多 3 位小数的「元/百万 Token」，缓存命中输入价不得高于输入费率。',
+      );
       return;
     }
     const modelRates: PricingVersionInput['model_rates'] = [];
     for (const model of models) {
-      const draft = rates[model.id] ?? { input: '', output: '' };
-      if (!draft.input.trim() && !draft.output.trim()) continue;
-      const input = integerRate(draft.input);
-      const output = integerRate(draft.output);
-      if (input === null || output === null) {
-        setError(`模型 ${model.name} 的覆盖费率必须同时填写为非负整数。`);
+      const draft = rates[model.id] ?? { input: '', output: '', cached: '' };
+      if (!draft.input.trim() && !draft.output.trim() && !draft.cached.trim()) continue;
+      const input = parseNanoRate(draft.input.trim());
+      const output = parseNanoRate(draft.output.trim());
+      const cachedProvidedModel = draft.cached.trim() !== '';
+      const cached = cachedProvidedModel ? parseNanoRate(draft.cached.trim()) : null;
+      if (input === null || output === null || (cachedProvidedModel && cached === null)) {
+        setError(`模型 ${model.name} 的覆盖费率必须填写为合法的「元/百万 Token」数值。`);
         return;
       }
-      modelRates.push({ logical_model_id: model.id, input_rate: input, output_rate: output });
+      if (cached !== null && cached > (input ?? 0)) {
+        setError(`模型 ${model.name} 的缓存命中输入价不得高于其输入费率。`);
+        return;
+      }
+      modelRates.push({
+        logical_model_id: model.id,
+        input_rate: input,
+        output_rate: output,
+        cached_input_rate: cached,
+      });
     }
     setSaving(true);
     setError('');
@@ -121,6 +158,7 @@ function PricingEditor({
         allow_estimated: allowEstimated,
         default_input_rate: parsedInput,
         default_output_rate: parsedOutput,
+        default_cached_input_rate: parsedCached,
         model_rates: modelRates,
       };
       const saved = plan
@@ -171,20 +209,40 @@ function PricingEditor({
         )}
         <div className="form-row">
           <label className="form-field">
-            <span>默认输入费率（microunits / 百万 Token）</span>
+            <span>默认输入费率（元 / 百万 Token）</span>
             <input
-              inputMode="numeric"
+              inputMode="decimal"
+              step={0.001}
+              min={0}
               value={inputRate}
               onChange={(event) => setInputRate(event.target.value)}
             />
           </label>
           <label className="form-field">
-            <span>默认输出费率</span>
+            <span>默认输出费率（元 / 百万 Token）</span>
             <input
-              inputMode="numeric"
+              inputMode="decimal"
+              step={0.001}
+              min={0}
               value={outputRate}
               onChange={(event) => setOutputRate(event.target.value)}
             />
+          </label>
+          <label className="form-field">
+            <span>默认缓存命中输入价（元 / 百万 Token）</span>
+            <input
+              aria-label="默认缓存命中输入价（元 / 百万 Token）"
+              inputMode="decimal"
+              step={0.001}
+              min={0}
+              placeholder="留空 = 无折扣"
+              value={cachedRate}
+              onChange={(event) => setCachedRate(event.target.value)}
+            />
+            <small className="form-hint">
+              缓存命中输入价的折扣范围：留空表示命中部分按输入价计价（无折扣）；填 0
+              表示缓存命中免费；最多 3 位小数。
+            </small>
           </label>
         </div>
         <label className="management-check">
@@ -197,13 +255,14 @@ function PricingEditor({
         </label>
         {models.length > 0 && (
           <div className="rate-overrides">
-            <strong>按逻辑模型覆盖（留空使用默认费率）</strong>
+            <strong>按逻辑模型覆盖（单位：元/百万 Token，留空使用默认费率）</strong>
             {models.map((model) => (
               <div className="rate-row" key={model.id}>
                 <span>{model.name}</span>
                 <input
                   aria-label={`${model.name} 输入覆盖费率`}
                   placeholder="输入"
+                  inputMode="decimal"
                   value={rates[model.id]?.input ?? ''}
                   onChange={(event) =>
                     setRates((current) => ({
@@ -211,6 +270,7 @@ function PricingEditor({
                       [model.id]: {
                         input: event.target.value,
                         output: current[model.id]?.output ?? '',
+                        cached: current[model.id]?.cached ?? '',
                       },
                     }))
                   }
@@ -218,6 +278,7 @@ function PricingEditor({
                 <input
                   aria-label={`${model.name} 输出覆盖费率`}
                   placeholder="输出"
+                  inputMode="decimal"
                   value={rates[model.id]?.output ?? ''}
                   onChange={(event) =>
                     setRates((current) => ({
@@ -225,6 +286,23 @@ function PricingEditor({
                       [model.id]: {
                         input: current[model.id]?.input ?? '',
                         output: event.target.value,
+                        cached: current[model.id]?.cached ?? '',
+                      },
+                    }))
+                  }
+                />
+                <input
+                  aria-label={`${model.name} 缓存命中输入覆盖价`}
+                  placeholder="缓存命中（可空）"
+                  inputMode="decimal"
+                  value={rates[model.id]?.cached ?? ''}
+                  onChange={(event) =>
+                    setRates((current) => ({
+                      ...current,
+                      [model.id]: {
+                        input: current[model.id]?.input ?? '',
+                        output: current[model.id]?.output ?? '',
+                        cached: event.target.value,
                       },
                     }))
                   }
@@ -276,6 +354,9 @@ export default function BillingPage() {
   );
   const [invoices, setInvoices] = useState<Invoice[] | null>(null);
   const [editing, setEditing] = useState<PricingPlan | null | undefined>(undefined);
+  const [renamingPlan, setRenamingPlan] = useState('');
+  const [renameValue, setRenameValue] = useState('');
+  const [planBusy, setPlanBusy] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [savingKey, setSavingKey] = useState('');
@@ -285,6 +366,9 @@ export default function BillingPage() {
   const [periodStart, setPeriodStart] = useState(localInput(now - 30 * 24 * 60 * 60_000));
   const [periodEnd, setPeriodEnd] = useState(localInput(now - 60_000));
   const [generating, setGenerating] = useState(false);
+  const [expandedInvoice, setExpandedInvoice] = useState('');
+  const [invoiceLines, setInvoiceLines] = useState<InvoiceLine[] | null>(null);
+  const [linesError, setLinesError] = useState('');
 
   const refresh = useCallback(async (signal?: AbortSignal, background = false) => {
     const fetcher = signal ? withSignal(signal) : undefined;
@@ -334,9 +418,92 @@ export default function BillingPage() {
     () => new Map(assignments?.map((item) => [item.api_key_id, item])),
     [assignments],
   );
-  const versions = (plans ?? []).flatMap((plan) =>
-    plan.versions.map((version) => ({ plan, version })),
+  // 「生成账单」选择器过滤无账单历史的已撤销 Key（0.2.9）：已撤销且从未
+  // 产生发票的 Key 不能再产生新用量，无需出现在选择器中；有账单历史的
+  // 已撤销 Key 保留，便于核对其历史账单。
+  const billingSubjects = useMemo(
+    () =>
+      subjects
+        ? subjects.filter(
+            (subject) =>
+              subject.status !== 'revoked' ||
+              (invoices ?? []).some((invoice) => invoice.api_key_id === subject.id),
+          )
+        : subjects,
+    [subjects, invoices],
   );
+  const activePlans = useMemo(
+    () => (plans ?? []).filter((plan) => plan.status === 'active'),
+    [plans],
+  );
+  const archivedPlans = useMemo(
+    () => (plans ?? []).filter((plan) => plan.status === 'archived'),
+    [plans],
+  );
+  // 「当前生效价格」只允许绑定 active 方案的最新版本；旧版本不再出现在
+  // 新指派下拉中。既有指派按原版本快照继续计费（快照不可变，不自动迁移）。
+  const versions = activePlans.flatMap((plan) => {
+    const latest = plan.versions.reduce<PricingVersion | null>(
+      (latest, version) => (latest === null || version.version > latest.version ? version : latest),
+      null,
+    );
+    return latest === null ? [] : [{ plan, version: latest }];
+  });
+
+  const applySavedPlan = (saved: PricingPlan) => {
+    setPlans((current) => (current ?? []).map((item) => (item.id === saved.id ? saved : item)));
+  };
+
+  const renamePlan = async (plan: PricingPlan) => {
+    const name = renameValue.trim();
+    if (!name || name === plan.name) {
+      setRenamingPlan('');
+      return;
+    }
+    setPlanBusy(plan.id);
+    setError('');
+    try {
+      applySavedPlan(await patchPricingPlan(plan.id, plan.revision, { name }));
+      setRenamingPlan('');
+    } catch (cause) {
+      setError(adminErrorMessage(cause));
+    } finally {
+      setPlanBusy('');
+    }
+  };
+
+  const togglePlanStatus = async (plan: PricingPlan) => {
+    const status = plan.status === 'active' ? 'archived' : 'active';
+    setPlanBusy(plan.id);
+    setError('');
+    try {
+      applySavedPlan(await patchPricingPlan(plan.id, plan.revision, { status }));
+    } catch (cause) {
+      setError(adminErrorMessage(cause));
+    } finally {
+      setPlanBusy('');
+    }
+  };
+
+  const removePlan = async (plan: PricingPlan) => {
+    if (
+      !window.confirm(
+        `确定删除价格方案「${plan.name}」？该操作不可恢复；若存在历史版本与账单引用，服务端会拒绝并提示改用归档。`,
+      )
+    ) {
+      return;
+    }
+    setPlanBusy(plan.id);
+    setError('');
+    try {
+      await deletePricingPlan(plan.id);
+      setPlans((current) => (current ?? []).filter((item) => item.id !== plan.id));
+    } catch (cause) {
+      setError(adminErrorMessage(cause));
+    } finally {
+      setPlanBusy('');
+    }
+  };
 
   const assign = async (keyID: string, versionID: string) => {
     const current = assignmentByKey.get(keyID);
@@ -366,6 +533,14 @@ export default function BillingPage() {
       setError('请选择 Key、币种和有效的已结束账期。');
       return;
     }
+    const assignment = assignmentByKey.get(invoiceKey);
+    if (assignment && assignment.currency !== invoiceCurrency) {
+      const proceed = window.confirm(
+        `Key「${assignment.api_key_name}」当前生效价格方案币种为 ${assignment.currency}，` +
+          `与账单币种 ${invoiceCurrency} 不一致；币种不匹配会生成 0 请求 / 0 金额的空账单。是否仍要继续？`,
+      );
+      if (!proceed) return;
+    }
     setGenerating(true);
     setError('');
     try {
@@ -382,6 +557,136 @@ export default function BillingPage() {
       setGenerating(false);
     }
   };
+
+  const toggleInvoiceDetail = async (invoiceID: string) => {
+    if (expandedInvoice === invoiceID) {
+      setExpandedInvoice('');
+      return;
+    }
+    setExpandedInvoice(invoiceID);
+    setInvoiceLines(null);
+    setLinesError('');
+    try {
+      const detail = await invoiceDetail(invoiceID);
+      setInvoiceLines(detail.lines ?? []);
+    } catch (cause) {
+      setLinesError(adminErrorMessage(cause));
+    }
+  };
+
+  const planCard = (plan: PricingPlan, archived: boolean) => (
+    <article
+      className={`management-card${archived ? ' management-card--archived' : ''}`}
+      key={plan.id}
+    >
+      <div>
+        {renamingPlan === plan.id ? (
+          <form
+            className="plan-rename-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void renamePlan(plan);
+            }}
+          >
+            <input
+              aria-label="方案名称"
+              value={renameValue}
+              maxLength={128}
+              autoFocus
+              onChange={(event) => setRenameValue(event.target.value)}
+            />
+            <button
+              className="text-button"
+              type="submit"
+              disabled={planBusy === plan.id || !renameValue.trim()}
+            >
+              保存
+            </button>
+            <button
+              className="text-button"
+              type="button"
+              disabled={planBusy === plan.id}
+              onClick={() => setRenamingPlan('')}
+            >
+              取消
+            </button>
+          </form>
+        ) : (
+          <strong>{plan.name}</strong>
+        )}
+        <span>
+          {plan.currency} · revision {plan.revision}
+          {archived ? ' · 已归档' : ''}
+        </span>
+      </div>
+      <div className="plan-actions">
+        {renamingPlan !== plan.id && (
+          <button
+            className="text-button"
+            type="button"
+            disabled={planBusy === plan.id}
+            aria-label={`重命名 ${plan.name}`}
+            onClick={() => {
+              setRenameValue(plan.name);
+              setRenamingPlan(plan.id);
+            }}
+          >
+            <Pencil size={13} aria-hidden="true" /> 重命名
+          </button>
+        )}
+        {archived ? (
+          <button
+            className="text-button"
+            type="button"
+            disabled={planBusy === plan.id}
+            aria-label={`恢复 ${plan.name}`}
+            onClick={() => void togglePlanStatus(plan)}
+          >
+            <ArchiveRestore size={13} aria-hidden="true" /> 恢复
+          </button>
+        ) : (
+          <>
+            <button
+              className="text-button"
+              type="button"
+              disabled={loading || !models || planBusy === plan.id}
+              onClick={() => setEditing(plan)}
+            >
+              创建新版本
+            </button>
+            <button
+              className="text-button"
+              type="button"
+              disabled={planBusy === plan.id}
+              aria-label={`归档 ${plan.name}`}
+              onClick={() => void togglePlanStatus(plan)}
+            >
+              <Archive size={13} aria-hidden="true" /> 归档
+            </button>
+          </>
+        )}
+        <button
+          className="text-button text-button--danger"
+          type="button"
+          disabled={planBusy === plan.id}
+          aria-label={`删除 ${plan.name}`}
+          onClick={() => void removePlan(plan)}
+        >
+          <Trash2 size={13} aria-hidden="true" /> 删除
+        </button>
+      </div>
+      {plan.versions.map((version) => (
+        <p key={version.id}>
+          v{version.version} · 输入 {formatNanoRate(version.default_input_rate)} / 输出{' '}
+          {formatNanoRate(version.default_output_rate)} 元/M · 缓存{' '}
+          {version.default_cached_input_rate === null
+            ? '无折扣'
+            : `${formatNanoRate(version.default_cached_input_rate)} 元/M`}{' '}
+          · {version.allow_estimated ? '允许估算' : '仅精确'}
+        </p>
+      ))}
+    </article>
+  );
 
   return (
     <div className="page management-page">
@@ -438,38 +743,31 @@ export default function BillingPage() {
             <h2>版本化价格方案</h2>
           </div>
         </div>
-        {plans?.length === 0 ? (
+        {plans === null ? (
+          <p className="management-empty">加载中…</p>
+        ) : activePlans.length === 0 && archivedPlans.length === 0 ? (
           <p className="management-empty">尚未创建价格方案。</p>
+        ) : activePlans.length === 0 ? (
+          <p className="management-empty">没有生效中的价格方案；已归档方案见下方。</p>
         ) : (
-          <div className="management-cards">
-            {plans?.map((plan) => (
-              <article className="management-card" key={plan.id}>
-                <div>
-                  <strong>{plan.name}</strong>
-                  <span>
-                    {plan.currency} · revision {plan.revision}
-                  </span>
-                </div>
-                <button
-                  className="text-button"
-                  type="button"
-                  disabled={loading || !models}
-                  onClick={() => setEditing(plan)}
-                >
-                  创建新版本
-                </button>
-                {plan.versions.map((version) => (
-                  <p key={version.id}>
-                    v{version.version} · 输入 {version.default_input_rate.toLocaleString()} / 输出{' '}
-                    {version.default_output_rate.toLocaleString()} ·{' '}
-                    {version.allow_estimated ? '允许估算' : '仅精确'}
-                  </p>
-                ))}
-              </article>
-            ))}
-          </div>
+          <div className="management-cards">{activePlans.map((plan) => planCard(plan, false))}</div>
         )}
       </section>
+      {archivedPlans.length > 0 && (
+        <section className="panel management-section">
+          <div className="panel__heading">
+            <div>
+              <h2>已归档方案</h2>
+            </div>
+          </div>
+          <p className="management-empty">
+            归档方案保留历史版本与账单可核对性，不能创建新版本或被新指派；恢复时如与生效方案重名会被拒绝。
+          </p>
+          <div className="management-cards">
+            {archivedPlans.map((plan) => planCard(plan, true))}
+          </div>
+        </section>
+      )}
       <section className="panel management-section">
         <div className="panel__heading">
           <div>
@@ -506,6 +804,27 @@ export default function BillingPage() {
                           {plan.name} · v{version.version} · {plan.currency}
                         </option>
                       ))}
+                      {(() => {
+                        // 指派不再指向下拉中任何版本时保留一项禁用选项，避免误显示
+                        // 为“不计价”。两种情形：方案已归档，或 active 方案的
+                        // legacy 旧版本指派（0.2.9 时代遗留，创建新版本后由
+                        // 自动迁移消除）。
+                        const current = assignmentByKey.get(key.id);
+                        if (!current) return null;
+                        const stillActive = versions.some(
+                          ({ version }) => version.id === current.pricing_version_id,
+                        );
+                        if (stillActive) return null;
+                        const planArchived = (plans ?? []).some(
+                          ({ id, status }) => id === current.plan_id && status === 'archived',
+                        );
+                        const suffix = planArchived ? '已归档（保持计费）' : '旧版本（保持计费）';
+                        return (
+                          <option value={current.pricing_version_id} disabled>
+                            {current.plan_name} · v{current.plan_version} · {suffix}
+                          </option>
+                        );
+                      })()}
                     </select>
                   </td>
                 </tr>
@@ -524,7 +843,7 @@ export default function BillingPage() {
           <label className="form-field">
             <span>API Key</span>
             <select value={invoiceKey} onChange={(event) => setInvoiceKey(event.target.value)}>
-              {subjects?.map((key) => (
+              {billingSubjects?.map((key) => (
                 <option key={key.id} value={key.id}>
                   {key.name}
                   {key.status === 'revoked' ? '（已撤销）' : ''}
@@ -577,7 +896,7 @@ export default function BillingPage() {
             }}
           >
             <option value="">全部 Key</option>
-            {subjects?.map((k) => (
+            {billingSubjects?.map((k) => (
               <option key={k.id} value={k.id}>
                 {k.name}
               </option>
@@ -591,7 +910,10 @@ export default function BillingPage() {
               <span role="alert">{detailError}</span>
             ) : detail ? (
               <>
-                <span>请求 {detail.requests.toLocaleString()}</span>
+                <span>
+                  计量 {detail.metered_requests.toLocaleString()} / 总{' '}
+                  {detail.requests.toLocaleString()} 请求
+                </span>
                 <span>成功 {detail.succeeded.toLocaleString()}</span>
                 <span>输入 {detail.input_tokens.toLocaleString()} Token</span>
                 <span>输出 {detail.output_tokens.toLocaleString()} Token</span>
@@ -614,49 +936,134 @@ export default function BillingPage() {
             <tbody>
               {invoices
                 ?.filter((i) => !detailKey || i.api_key_id === detailKey)
-                .map((invoice) => (
-                  <tr key={invoice.id}>
-                    <td>
-                      <strong>{invoice.api_key_name}</strong>
-                      <small>
-                        {formatDate(invoice.period_start)} – {formatDate(invoice.period_end)}
-                      </small>
-                    </td>
-                    <td>
-                      {invoice.request_count.toLocaleString()} /{' '}
-                      {invoice.total_tokens.toLocaleString()}
-                    </td>
-                    <td>
-                      {formatMoney(invoice.net_amount ?? invoice.total_amount, invoice.currency)}
-                      {Boolean(invoice.adjustment_count) && (
-                        <small>
-                          {invoice.voided ? '已作废' : '已调整'} · 原额{' '}
-                          {formatMoney(invoice.total_amount, invoice.currency)}
-                        </small>
+                .map((invoice) => {
+                  const emptyBill = invoice.request_count === 0 && invoice.total_amount === 0;
+                  return (
+                    <Fragment key={invoice.id}>
+                      <tr className={emptyBill ? 'invoice-row--empty' : undefined}>
+                        <td>
+                          <strong>{invoice.api_key_name}</strong>
+                          <small>
+                            {formatDate(invoice.period_start)} – {formatDate(invoice.period_end)}
+                          </small>
+                        </td>
+                        <td>
+                          {invoice.request_count.toLocaleString()} /{' '}
+                          {invoice.total_tokens.toLocaleString()}
+                          {invoice.cached_input_tokens > 0 && (
+                            <small>命中 {invoice.cached_input_tokens.toLocaleString()} Token</small>
+                          )}
+                        </td>
+                        <td>
+                          {formatMoney(
+                            invoice.net_amount ?? invoice.total_amount,
+                            invoice.currency,
+                          )}
+                          {emptyBill && (
+                            <small className="invoice-empty-flag">
+                              空账单（0 请求 / 0 金额，常见原因：币种与 Key 生效价格方案不一致）
+                            </small>
+                          )}
+                          {Boolean(invoice.adjustment_count) && (
+                            <small>
+                              {invoice.voided ? '已作废' : '已调整'} · 原额{' '}
+                              {formatMoney(invoice.total_amount, invoice.currency)}
+                            </small>
+                          )}
+                        </td>
+                        <td>
+                          <a
+                            className="text-button"
+                            href={`/api/admin/v1/invoices/${encodeURIComponent(invoice.id)}/csv`}
+                          >
+                            <Download size={14} />
+                            CSV
+                          </a>
+                          <button
+                            className="text-button"
+                            type="button"
+                            onClick={() => setAdjusting(invoice.id)}
+                          >
+                            调整记录
+                          </button>
+                          <button
+                            className="text-button"
+                            type="button"
+                            aria-expanded={expandedInvoice === invoice.id}
+                            onClick={() => void toggleInvoiceDetail(invoice.id)}
+                          >
+                            {expandedInvoice === invoice.id ? '收起明细' : '明细'}
+                          </button>
+                        </td>
+                      </tr>
+                      {expandedInvoice === invoice.id && (
+                        <tr className="invoice-lines-row">
+                          <td colSpan={4}>
+                            {linesError ? (
+                              <span role="alert">{linesError}</span>
+                            ) : invoiceLines === null ? (
+                              <span>明细读取中…</span>
+                            ) : invoiceLines.length === 0 ? (
+                              <span className="management-empty">该账单无明细行。</span>
+                            ) : (
+                              <table className="management-table invoice-lines">
+                                <thead>
+                                  <tr>
+                                    <th>模型 / 价格版本</th>
+                                    <th>请求</th>
+                                    <th>输入 Token</th>
+                                    <th>命中 Token</th>
+                                    <th>输出 Token</th>
+                                    <th>输入金额</th>
+                                    <th>命中金额</th>
+                                    <th>输出金额</th>
+                                    <th>合计</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {invoiceLines.map((line) => (
+                                    <tr key={`${line.logical_model_id}-${line.usage_accuracy}`}>
+                                      <td>
+                                        <strong>{line.logical_model_name}</strong>
+                                        <small>
+                                          {line.pricing_plan_name} v{line.pricing_plan_version} ·{' '}
+                                          {line.usage_accuracy === 'exact' ? '精确' : '估算'}
+                                        </small>
+                                      </td>
+                                      <td>{line.request_count.toLocaleString()}</td>
+                                      <td>{line.input_tokens.toLocaleString()}</td>
+                                      <td>
+                                        {line.cached_input_tokens === 0
+                                          ? '—'
+                                          : line.cached_input_tokens.toLocaleString()}
+                                      </td>
+                                      <td>{line.output_tokens.toLocaleString()}</td>
+                                      <td>{formatMoney(line.input_amount, invoice.currency)}</td>
+                                      <td>
+                                        {line.cached_input_tokens === 0
+                                          ? '—'
+                                          : formatMoney(line.cached_input_amount, invoice.currency)}
+                                      </td>
+                                      <td>{formatMoney(line.output_amount, invoice.currency)}</td>
+                                      <td>{formatMoney(line.total_amount, invoice.currency)}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            )}
+                          </td>
+                        </tr>
                       )}
-                    </td>
-                    <td>
-                      <a
-                        className="text-button"
-                        href={`/api/admin/v1/invoices/${encodeURIComponent(invoice.id)}/csv`}
-                      >
-                        <Download size={14} />
-                        CSV
-                      </a>
-                      <button
-                        className="text-button"
-                        type="button"
-                        onClick={() => setAdjusting(invoice.id)}
-                      >
-                        调整记录
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                    </Fragment>
+                  );
+                })}
             </tbody>
           </table>
           {invoices && !invoices.some((i) => !detailKey || i.api_key_id === detailKey) && (
             <p className="management-empty">尚无账单。</p>
+          )}
+          {invoices && invoices.length === 500 && (
+            <p className="management-empty">仅显示最近 500 条账单。</p>
           )}
         </div>
       </section>

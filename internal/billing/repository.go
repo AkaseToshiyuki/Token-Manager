@@ -73,7 +73,9 @@ func (repository *Repository) ListPlans(ctx context.Context) ([]Plan, error) {
 	if repository == nil || repository.db == nil {
 		return nil, ErrInvalidInput
 	}
-	rows, err := repository.db.QueryContext(ctx, planSelect+` WHERE status = 'active' ORDER BY name COLLATE BINARY, id`)
+	// 返回全部方案（含已归档），由调用方按 status 过滤展示；归档方案
+	// 携带 archived_at，JSON 序列化包含 status 字段。
+	rows, err := repository.db.QueryContext(ctx, planSelect+` ORDER BY name COLLATE BINARY, id`)
 	if err != nil {
 		return nil, fmt.Errorf("list pricing plans: %w", err)
 	}
@@ -130,7 +132,7 @@ func (repository *Repository) GetPlan(ctx context.Context, id string) (Plan, err
 	if repository == nil || !validID(id) {
 		return Plan{}, ErrInvalidInput
 	}
-	plan, err := scanPlan(repository.db.QueryRowContext(ctx, planSelect+` WHERE id = ? AND status = 'active'`, id))
+	plan, err := scanPlan(repository.db.QueryRowContext(ctx, planSelect+` WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrNotFound
 	}
@@ -245,13 +247,180 @@ func (repository *Repository) CreateVersion(ctx context.Context, planID string, 
 	if changed, _ := result.RowsAffected(); changed != 1 {
 		return Plan{}, ErrRevisionConflict
 	}
-	if err := appendAudit(ctx, tx, metadata, "pricing_plan.version", "pricing_plan", planID, now, map[string]any{"revision": revision + 1, "pricing_version_id": versionID, "version": version.Version}); err != nil {
+	// 计费标准修订自动前移（0.2.10）：新版本创建即把该方案全部活跃指派
+	// 原子迁移到新版本（同事务，任一失败整体回滚）。旧 assignment 置
+	// valid_until=now，新 assignment valid_from=now 指向新版本；不选择、
+	// 不保留旧版本计费。历史账本/发票/已结算快照一行不动——不可变历史
+	// 只约束已发生的事实，迁移只影响未来计价。
+	migrated, err := migrateActiveAssignments(ctx, tx, repository, planID, versionID, now)
+	if err != nil {
+		return Plan{}, err
+	}
+	if err := appendAudit(ctx, tx, metadata, "pricing_plan.version", "pricing_plan", planID, now, map[string]any{"revision": revision + 1, "pricing_version_id": versionID, "version": version.Version, "migrated_assignments": migrated}); err != nil {
 		return Plan{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Plan{}, fmt.Errorf("commit pricing version creation: %w", err)
 	}
 	return repository.GetPlan(ctx, planID)
+}
+
+// UpdatePlan 按补丁语义修改价格方案名称或状态（归档/恢复）。
+// 币种与既有版本永久不可变；每次成功修改 revision 严格 +1 并落审计。
+func (repository *Repository) UpdatePlan(ctx context.Context, planID string, input PlanPatchInput) (Plan, error) {
+	if repository == nil || !validID(planID) || input.Revision < 1 {
+		return Plan{}, ErrInvalidInput
+	}
+	if input.Name == nil && input.Status == nil {
+		return Plan{}, ErrInvalidInput
+	}
+	if input.Name != nil && !validPlanName(*input.Name) {
+		return Plan{}, ErrInvalidInput
+	}
+	if input.Status != nil && *input.Status != StatusActive && *input.Status != StatusArchived {
+		return Plan{}, ErrInvalidInput
+	}
+	metadata, err := requiredAuditMetadata(ctx)
+	if err != nil {
+		return Plan{}, err
+	}
+	now := repository.now().UTC().UnixMilli()
+	if now < 0 {
+		return Plan{}, ErrInvalidInput
+	}
+	tx, err := repository.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Plan{}, fmt.Errorf("begin pricing plan update: %w", err)
+	}
+	defer tx.Rollback()
+	var name, status string
+	var revision int64
+	var archived sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT name, status, revision, archived_at FROM pricing_plans WHERE id = ?`, planID).
+		Scan(&name, &status, &revision, &archived); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Plan{}, ErrNotFound
+		}
+		return Plan{}, fmt.Errorf("read pricing plan for update: %w", err)
+	}
+	if revision != input.Revision {
+		return Plan{}, ErrRevisionConflict
+	}
+	newName, newStatus := name, Status(status)
+	if input.Name != nil {
+		newName = *input.Name
+	}
+	if input.Status != nil {
+		newStatus = *input.Status
+	}
+	if newName == name && newStatus == Status(status) {
+		return Plan{}, ErrNoChanges
+	}
+	// 名称在 active 方案内唯一（partial index 语义）；恢复或改名到 active
+	// 状态时与既有 active 方案重名必须返回明确冲突，而不是数据库错误。
+	if newStatus == StatusActive {
+		var count int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pricing_plans WHERE status = 'active' AND name = ? AND id <> ?`, newName, planID).Scan(&count); err != nil {
+			return Plan{}, fmt.Errorf("check pricing plan name: %w", err)
+		}
+		if count != 0 {
+			return Plan{}, ErrConflict
+		}
+	}
+	var newArchived any
+	switch {
+	case newStatus == StatusArchived && archived.Valid:
+		newArchived = archived.Int64
+	case newStatus == StatusArchived:
+		newArchived = now
+	default:
+		newArchived = nil
+	}
+	result, err := tx.ExecContext(ctx, `
+UPDATE pricing_plans SET name = ?, status = ?, revision = ?, updated_at = ?, archived_at = ?
+WHERE id = ? AND revision = ?`, newName, string(newStatus), revision+1, now, newArchived, planID, revision)
+	if err != nil {
+		return Plan{}, fmt.Errorf("update pricing plan: %w", err)
+	}
+	if changed, _ := result.RowsAffected(); changed != 1 {
+		return Plan{}, ErrRevisionConflict
+	}
+	details := map[string]any{"revision": revision + 1}
+	if newName != name {
+		details["previous_name"] = name
+	}
+	if string(newStatus) != status {
+		details["previous_status"] = status
+	}
+	if err := appendAudit(ctx, tx, metadata, "pricing_plan.update", "pricing_plan", planID, now, details); err != nil {
+		return Plan{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Plan{}, fmt.Errorf("commit pricing plan update: %w", err)
+	}
+	return repository.GetPlan(ctx, planID)
+}
+
+// DeletePlan 物理删除未被计费历史引用的价格方案（连带其版本与模型费率）。
+// 方案的任何 version 被 billing_ledger、invoice_items 或 price_assignments
+// 引用时返回 ErrPlanInUse，历史快照必须永久可核对，应改用归档。
+func (repository *Repository) DeletePlan(ctx context.Context, planID string) error {
+	if repository == nil || !validID(planID) {
+		return ErrInvalidInput
+	}
+	metadata, err := requiredAuditMetadata(ctx)
+	if err != nil {
+		return err
+	}
+	now := repository.now().UTC().UnixMilli()
+	tx, err := repository.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin pricing plan deletion: %w", err)
+	}
+	defer tx.Rollback()
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pricing_plans WHERE id = ?`, planID).Scan(&exists); err != nil {
+		return fmt.Errorf("read pricing plan for deletion: %w", err)
+	}
+	if exists != 1 {
+		return ErrNotFound
+	}
+	const billingHistoryReference = `
+SELECT COUNT(*) FROM pricing_versions pv
+WHERE pv.plan_id = ?
+  AND (
+    EXISTS (SELECT 1 FROM billing_ledger bl WHERE bl.pricing_version_id = pv.id)
+    OR EXISTS (SELECT 1 FROM invoice_items ii WHERE ii.pricing_version_id = pv.id)
+    OR EXISTS (SELECT 1 FROM price_assignments pa WHERE pa.pricing_version_id = pv.id)
+  )`
+	var referenced int
+	if err := tx.QueryRowContext(ctx, billingHistoryReference, planID).Scan(&referenced); err != nil {
+		return fmt.Errorf("check pricing plan billing history: %w", err)
+	}
+	if referenced != 0 {
+		return ErrPlanInUse
+	}
+	// 删除顺序：先删费率行，再删版本，最后删方案本身；触发器与外键
+	// RESTRICT 保证任何被计费历史引用的行都会响亮失败并整体回滚。
+	if _, err := tx.ExecContext(ctx, `
+DELETE FROM pricing_model_rates
+WHERE pricing_version_id IN (SELECT id FROM pricing_versions WHERE plan_id = ?)`, planID); err != nil {
+		return fmt.Errorf("delete pricing plan model rates: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pricing_versions WHERE plan_id = ?`, planID); err != nil {
+		return fmt.Errorf("delete pricing plan versions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pricing_plans WHERE id = ?`, planID); err != nil {
+		return fmt.Errorf("delete pricing plan: %w", err)
+	}
+	if err := appendAudit(ctx, tx, metadata, "pricing_plan.delete", "pricing_plan", planID, now, map[string]any{}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit pricing plan deletion: %w", err)
+	}
+	return nil
 }
 
 func (repository *Repository) ListAssignments(ctx context.Context) ([]Assignment, error) {
@@ -279,6 +448,81 @@ ORDER BY ak.name COLLATE BINARY, ak.id`)
 	return result, nil
 }
 
+// migrateActiveAssignments 把方案下全部活跃指派原子前移到新版本：
+// 旧 assignment 关闭于 effective，新 assignment 从 effective 起指向新
+// 版本，逐 key 落 pricing_assignment.migrate 审计，返回迁移数量。
+// 锁内保持最小工作集：一次扫描收集目标，逐行关闭+插入。
+func migrateActiveAssignments(
+	ctx context.Context, tx *sql.Tx, repository *Repository,
+	planID, versionID string, now int64,
+) (int, error) {
+	type activeAssignment struct {
+		apiKeyID     string
+		assignmentID string
+		validFrom    int64
+	}
+	rows, err := tx.QueryContext(ctx, `
+SELECT pa.api_key_id, pa.id, pa.valid_from
+FROM price_assignments pa
+JOIN pricing_versions pv ON pv.id = pa.pricing_version_id
+WHERE pv.plan_id = ? AND pa.valid_until IS NULL`, planID)
+	if err != nil {
+		return 0, fmt.Errorf("scan active price assignments for migration: %w", err)
+	}
+	targets := make([]activeAssignment, 0)
+	for rows.Next() {
+		var item activeAssignment
+		if err := rows.Scan(&item.apiKeyID, &item.assignmentID, &item.validFrom); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("list active price assignment for migration: %w", err)
+		}
+		targets = append(targets, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("iterate active price assignments for migration: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("close active price assignment scan: %w", err)
+	}
+	for _, target := range targets {
+		// valid_until CHECK (> valid_from)：同毫秒创建的指派顺延 1ms，
+		// 与 SetAssignment 的有效时刻规则一致。
+		effective := now
+		if effective <= target.validFrom {
+			effective = target.validFrom + 1
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE price_assignments SET valid_until = ? WHERE id = ? AND valid_until IS NULL`,
+			effective, target.assignmentID); err != nil {
+			return 0, fmt.Errorf("close price assignment for migration: %w", err)
+		}
+		assignmentID, err := repository.newID("price-assignment")
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO price_assignments(id, api_key_id, pricing_version_id, valid_from, created_at)
+VALUES (?, ?, ?, ?, ?)`, assignmentID, target.apiKeyID, versionID, effective, now); err != nil {
+			return 0, fmt.Errorf("insert migrated price assignment: %w", err)
+		}
+		metadata, err := requiredAuditMetadata(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if err := appendAudit(ctx, tx, metadata, "pricing_assignment.migrate", "api_key", target.apiKeyID, now, map[string]any{
+			"previous_assignment_id": target.assignmentID, "assignment_id": assignmentID,
+			"pricing_version_id": versionID, "effective_at": effective, "reason": "plan_version_created",
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return len(targets), nil
+}
+
+// SetAssignment 把一个 API Key 绑定/解绑到指定价格版本：expected 为
+// CAS 比较（空表示当前未绑定），new version 为空表示解绑。0.2.10 起
+// 指派只允许方案的最新版本——旧版本已由创建新版本时的自动迁移取代。
 func (repository *Repository) SetAssignment(
 	ctx context.Context,
 	apiKeyID string,
@@ -331,6 +575,18 @@ WHERE pv.id = ? AND pp.status = 'active'`, pricingVersionID).Scan(&versionExists
 		if versionExists != 1 {
 			return nil, ErrNotFound
 		}
+		// 只允许最新版本（0.2.10）：旧版本不接受新指派——创建新版本时
+		// 活跃指派已自动前移，旧版本仅作为账本历史引用存在。
+		if err := tx.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM pricing_versions pv
+WHERE pv.id = ?
+  AND pv.version = (SELECT MAX(v.version) FROM pricing_versions v WHERE v.plan_id = pv.plan_id)`,
+			pricingVersionID).Scan(&versionExists); err != nil {
+			return nil, fmt.Errorf("check pricing version is latest: %w", err)
+		}
+		if versionExists != 1 {
+			return nil, ErrVersionSuperseded
+		}
 	}
 	effective := now
 	if currentID != "" && effective <= currentFrom {
@@ -379,8 +635,9 @@ func insertVersion(ctx context.Context, tx *sql.Tx, id, planID string, number in
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO pricing_versions(
-    id, plan_id, version, allow_estimated, default_input_rate, default_output_rate, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?)`, id, planID, number, allowEstimated, input.DefaultInputRate, input.DefaultOutputRate, now); err != nil {
+    id, plan_id, version, allow_estimated, default_input_rate, default_output_rate,
+    default_cached_input_rate, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, planID, number, allowEstimated, input.DefaultInputRate, input.DefaultOutputRate, input.DefaultCachedInputRate, now); err != nil {
 		return Version{}, fmt.Errorf("insert pricing version: %w", err)
 	}
 	for _, rate := range input.ModelRates {
@@ -392,12 +649,28 @@ INSERT INTO pricing_versions(
 			return Version{}, ErrInvalidInput
 		}
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO pricing_model_rates(pricing_version_id, logical_model_id, input_rate, output_rate)
-VALUES (?, ?, ?, ?)`, id, rate.LogicalModelID, rate.InputRate, rate.OutputRate); err != nil {
+INSERT INTO pricing_model_rates(pricing_version_id, logical_model_id, input_rate, output_rate, cached_input_rate)
+VALUES (?, ?, ?, ?, ?)`, id, rate.LogicalModelID, rate.InputRate, rate.OutputRate, rate.CachedInputRate); err != nil {
 			return Version{}, fmt.Errorf("insert pricing model rate: %w", err)
 		}
 	}
-	return Version{ID: id, PlanID: planID, Version: number, AllowEstimated: input.AllowEstimated, DefaultInputRate: input.DefaultInputRate, DefaultOutputRate: input.DefaultOutputRate, ModelRates: append([]ModelRate(nil), input.ModelRates...), CreatedAt: now}, nil
+	return Version{ID: id, PlanID: planID, Version: number, AllowEstimated: input.AllowEstimated, DefaultInputRate: input.DefaultInputRate, DefaultOutputRate: input.DefaultOutputRate, DefaultCachedInputRate: nullableInt64Copy(input.DefaultCachedInputRate), ModelRates: appendModelRates(input.ModelRates), CreatedAt: now}, nil
+}
+
+func nullableInt64Copy(value *int64) *int64 {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func appendModelRates(rates []ModelRate) []ModelRate {
+	copied := append([]ModelRate(nil), rates...)
+	for index := range copied {
+		copied[index].CachedInputRate = nullableInt64Copy(copied[index].CachedInputRate)
+	}
+	return copied
 }
 
 const planSelect = `
@@ -423,7 +696,8 @@ func (repository *Repository) versionsForPlan(ctx context.Context, query interfa
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, planID string) ([]Version, error) {
 	rows, err := query.QueryContext(ctx, `
-SELECT id, plan_id, version, allow_estimated, default_input_rate, default_output_rate, created_at
+SELECT id, plan_id, version, allow_estimated, default_input_rate, default_output_rate,
+       default_cached_input_rate, created_at
 FROM pricing_versions WHERE plan_id = ? ORDER BY version DESC`, planID)
 	if err != nil {
 		return nil, fmt.Errorf("list pricing versions: %w", err)
@@ -433,10 +707,15 @@ FROM pricing_versions WHERE plan_id = ? ORDER BY version DESC`, planID)
 	for rows.Next() {
 		var version Version
 		var allowEstimated int
-		if err := rows.Scan(&version.ID, &version.PlanID, &version.Version, &allowEstimated, &version.DefaultInputRate, &version.DefaultOutputRate, &version.CreatedAt); err != nil {
+		var defaultCached sql.NullInt64
+		if err := rows.Scan(&version.ID, &version.PlanID, &version.Version, &allowEstimated, &version.DefaultInputRate, &version.DefaultOutputRate, &defaultCached, &version.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan pricing version: %w", err)
 		}
 		version.AllowEstimated = allowEstimated == 1
+		if defaultCached.Valid {
+			cached := defaultCached.Int64
+			version.DefaultCachedInputRate = &cached
+		}
 		versions = append(versions, version)
 	}
 	if err := rows.Err(); err != nil {
@@ -458,7 +737,7 @@ func modelRatesForVersion(ctx context.Context, query interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, versionID string) ([]ModelRate, error) {
 	rows, err := query.QueryContext(ctx, `
-SELECT logical_model_id, input_rate, output_rate
+SELECT logical_model_id, input_rate, output_rate, cached_input_rate
 FROM pricing_model_rates WHERE pricing_version_id = ? ORDER BY logical_model_id`, versionID)
 	if err != nil {
 		return nil, fmt.Errorf("list pricing model rates: %w", err)
@@ -467,8 +746,13 @@ FROM pricing_model_rates WHERE pricing_version_id = ? ORDER BY logical_model_id`
 	result := make([]ModelRate, 0)
 	for rows.Next() {
 		var rate ModelRate
-		if err := rows.Scan(&rate.LogicalModelID, &rate.InputRate, &rate.OutputRate); err != nil {
+		var cached sql.NullInt64
+		if err := rows.Scan(&rate.LogicalModelID, &rate.InputRate, &rate.OutputRate, &cached); err != nil {
 			return nil, fmt.Errorf("scan pricing model rate: %w", err)
+		}
+		if cached.Valid {
+			value := cached.Int64
+			rate.CachedInputRate = &value
 		}
 		result = append(result, rate)
 	}
@@ -512,9 +796,13 @@ func validVersionInput(input VersionInput) bool {
 	if !validRate(input.DefaultInputRate) || !validRate(input.DefaultOutputRate) || len(input.ModelRates) > maximumModelRates {
 		return false
 	}
+	if !validNullableRate(input.DefaultCachedInputRate) {
+		return false
+	}
 	seen := make(map[string]struct{}, len(input.ModelRates))
 	for _, rate := range input.ModelRates {
-		if !validID(rate.LogicalModelID) || !validRate(rate.InputRate) || !validRate(rate.OutputRate) {
+		if !validID(rate.LogicalModelID) || !validRate(rate.InputRate) || !validRate(rate.OutputRate) ||
+			!validNullableRate(rate.CachedInputRate) {
 			return false
 		}
 		if _, duplicate := seen[rate.LogicalModelID]; duplicate {
@@ -523,6 +811,10 @@ func validVersionInput(input VersionInput) bool {
 		seen[rate.LogicalModelID] = struct{}{}
 	}
 	return true
+}
+
+func validNullableRate(value *int64) bool {
+	return value == nil || validRate(*value)
 }
 
 func validRate(value int64) bool { return value >= 0 && value <= maximumRate }

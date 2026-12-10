@@ -41,6 +41,7 @@ func forwardClaudeResponse(
 	stream bool,
 	logicalModel string,
 	now func() time.Time,
+	track ...*InflightRecord,
 ) (responseObservation, error) {
 	if upstream.StatusCode == http.StatusTooManyRequests {
 		return responseObservation{}, errUpstreamOverloaded
@@ -59,12 +60,12 @@ func forwardClaudeResponse(
 		if mediaType != "text/event-stream" {
 			return responseObservation{}, errInvalidUpstreamResponse
 		}
-		return forwardClaudeSSE(response, upstream.Body, logicalModel, now)
+		return forwardClaudeSSE(response, upstream.Body, logicalModel, now, track...)
 	}
 	if mediaType != "application/json" {
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
-	return forwardClaudeJSON(response, upstream.Body, logicalModel, now)
+	return forwardClaudeJSON(response, upstream.Body, logicalModel, now, track...)
 }
 
 func forwardClaudeJSON(
@@ -72,6 +73,7 @@ func forwardClaudeJSON(
 	body io.Reader,
 	logicalModel string,
 	now func() time.Time,
+	track ...*InflightRecord,
 ) (responseObservation, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maximumJSONResponseBytes+1))
 	if err != nil || len(raw) == 0 || len(raw) > maximumJSONResponseBytes || rejectDuplicateJSONKeys(raw) != nil {
@@ -80,7 +82,7 @@ func forwardClaudeJSON(
 	}
 	defer clear(raw)
 	var document openAIClaudeDocument
-	if err := json.Unmarshal(raw, &document); err != nil || len(document.Error) != 0 || document.ID == "" || len(document.Choices) != 1 {
+	if err := json.Unmarshal(raw, &document); err != nil || upstreamErrorPresent(document.Error) || document.ID == "" || len(document.Choices) != 1 {
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
 	stopReason, err := claudeStopReason(document.Choices[0].FinishReason)
@@ -91,15 +93,20 @@ func forwardClaudeJSON(
 	if err != nil {
 		return responseObservation{}, err
 	}
-	inputTokens, outputTokens, err := document.Usage.totals(true)
+	inputTokens, outputTokens, err := document.Usage.totals(false)
 	if err != nil {
 		return responseObservation{}, err
+	}
+	// 与流式路径对齐：上游可以不回 usage，此时照常出帧，仅不记账。
+	usageCounts := map[string]int64{"input_tokens": inputTokens, "output_tokens": outputTokens}
+	if document.Usage != nil {
+		usageCounts = document.Usage.counts(inputTokens).messagesUsage(inputTokens, outputTokens)
 	}
 	encoded, err := json.Marshal(map[string]any{
 		"id": claudeMessageID(document.ID), "type": "message", "role": "assistant",
 		"content": content,
 		"model":   logicalModel, "stop_reason": stopReason, "stop_sequence": nil,
-		"usage": document.Usage.counts(inputTokens).messagesUsage(inputTokens, outputTokens),
+		"usage": usageCounts,
 	})
 	if err != nil {
 		return responseObservation{}, errInvalidUpstreamResponse
@@ -110,12 +117,16 @@ func forwardClaudeJSON(
 	response.WriteHeader(http.StatusOK)
 	observation := responseObservation{
 		Started:     true,
-		InputTokens: inputTokens, OutputTokens: outputTokens, UsageObserved: true,
+		InputTokens: inputTokens, OutputTokens: outputTokens,
+		CachedInputTokens: document.Usage.cachedReadTokens(inputTokens),
+		UsageObserved:     document.Usage.complete(),
 	}
 	if _, err := response.Write(encoded); err != nil {
 		return observation, err
 	}
 	observation.delivered(now())
+	// 非流式响应一次性到达：在途观测只有最终读数，没有中间速度。
+	observeProgress(track, observation, observation.LastTokenAt)
 	observation.Completed = true
 	return observation, nil
 }
@@ -124,6 +135,7 @@ type claudeStreamState struct {
 	response      http.ResponseWriter
 	logicalModel  string
 	now           func() time.Time
+	track         *InflightRecord
 	observation   responseObservation
 	id            string
 	opened        bool
@@ -141,8 +153,13 @@ func forwardClaudeSSE(
 	body io.Reader,
 	logicalModel string,
 	now func() time.Time,
+	track ...*InflightRecord,
 ) (responseObservation, error) {
-	state := &claudeStreamState{response: response, logicalModel: logicalModel, now: now}
+	var progress *InflightRecord
+	if len(track) > 0 {
+		progress = track[0]
+	}
+	state := &claudeStreamState{response: response, logicalModel: logicalModel, now: now, track: progress}
 	done := false
 	err := readDataEvents(body, func(data []byte) error {
 		if bytes.Equal(data, []byte("[DONE]")) {
@@ -172,7 +189,7 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		return errInvalidUpstreamResponse
 	}
 	var chunk openAIClaudeDocument
-	if err := json.Unmarshal(raw, &chunk); err != nil || len(chunk.Error) != 0 || len(chunk.Choices) > 1 {
+	if err := json.Unmarshal(raw, &chunk); err != nil || upstreamErrorPresent(chunk.Error) || len(chunk.Choices) > 1 {
 		return errInvalidUpstreamResponse
 	}
 	if (!state.opened && chunk.ID == "") || (state.opened && chunk.ID != "" && chunk.ID != state.id) {
@@ -184,6 +201,7 @@ func (state *claudeStreamState) consume(raw []byte) error {
 	}
 	if chunk.Usage != nil {
 		state.prompt.observe(chunk.Usage)
+		state.observation.CachedInputTokens = state.prompt.cachedRead()
 		if chunk.Usage.CompletionTokens != nil {
 			state.outputTokens = output
 		}
@@ -207,6 +225,9 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		}); err != nil {
 			return err
 		}
+		// message_start 即首帧：推理模型可能长时间只有 reasoning delta，
+		// 计时口径与 chat 路径对齐，避免 TTFT 缺测。
+		state.observation.delivered(state.now())
 		state.opened = true
 	}
 	if len(chunk.Choices) == 0 {

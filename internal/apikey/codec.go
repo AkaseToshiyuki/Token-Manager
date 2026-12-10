@@ -29,8 +29,12 @@ const (
 var (
 	ErrInvalidInput  = errors.New("invalid API Key input")
 	ErrInvalidAPIKey = errors.New("invalid API Key")
-	ErrEnvelope      = errors.New("invalid API Key envelope")
-	keyEncoding      = base64.RawURLEncoding.Strict()
+	// ErrKeyPaused 仅在凭据本身有效但 Key 处于暂停态时返回，与
+	// ErrInvalidAPIKey（未知/过期/撤销，一律 401）区分，便于推理面
+	// 给出明确的 403 提示；不向无效凭据泄露 Key 存在性。
+	ErrKeyPaused = errors.New("API Key is paused")
+	ErrEnvelope  = errors.New("invalid API Key envelope")
+	keyEncoding  = base64.RawURLEncoding.Strict()
 )
 
 // Codec derives a domain-separated API Key pepper from the database-external

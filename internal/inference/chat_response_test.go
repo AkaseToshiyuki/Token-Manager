@@ -80,6 +80,18 @@ func TestForwardChatResponseRejectsUpstreamFailuresWithoutForwardingBody(t *test
 	}
 }
 
+// 部分网关包装器在成功响应里携带 "error": null——不是错误帧。
+func TestForwardChatResponseAcceptsNullErrorField(t *testing.T) {
+	response := httptest.NewRecorder()
+	observation, err := forwardChatResponse(response, upstreamhttp.StreamingResponse{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+		Body: strings.NewReader(`{"id":"x","error":null,"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4},"model":"physical"}`),
+	}, false, true, "logical/chat", time.Now)
+	if err != nil || !observation.Started || response.Body.Len() == 0 {
+		t.Fatalf("observation=%+v err=%v body=%s", observation, err, response.Body.String())
+	}
+}
+
 func TestForwardChatSSEMetersInternalUsageWithoutExposingIt(t *testing.T) {
 	response := httptest.NewRecorder()
 	body := "data: {\"id\":\"x\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}],\"usage\":null}\n\n" +
@@ -121,7 +133,7 @@ func TestResponseChoicesWireCompatibility(t *testing.T) {
 			for _, tc := range []struct{ requireChoices, exposeUsage bool }{
 				{true, true}, {false, true}, {false, false},
 			} {
-				data, in, out, seen, skip, err := rewriteResponseDocument(raw, []byte(`"logical"`), tc.requireChoices, tc.exposeUsage, nil)
+				data, in, out, _, seen, skip, err := rewriteResponseDocument(raw, []byte(`"logical"`), tc.requireChoices, tc.exposeUsage, nil)
 				if tt.invalid || (tc.requireChoices && tt.choices == "") {
 					if !errors.Is(err, errInvalidUpstreamResponse) || len(data) != 0 {
 						t.Fatalf("mode=%+v: expected rejection, got %q, %v", tc, data, err)
@@ -161,8 +173,8 @@ func FuzzChatDeltaRewrite(f *testing.F) {
 		}
 		model := json.RawMessage(`"logical/model"`)
 		var content bool
-		got, i, o, seen, skip, err := rewriteResponseDocument([]byte(frame), model, false, expose, &content)
-		ref, ri, ro, rs, rskip, re := rewriteResponseDocument([]byte(frame), model, false, expose, nil)
+		got, i, o, _, seen, skip, err := rewriteResponseDocument([]byte(frame), model, false, expose, &content)
+		ref, ri, ro, _, rs, rskip, re := rewriteResponseDocument([]byte(frame), model, false, expose, nil)
 		if !errors.Is(err, re) || i != ri || o != ro || seen != rs || skip != rskip {
 			t.Fatal("different observations")
 		}

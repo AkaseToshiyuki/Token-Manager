@@ -93,4 +93,18 @@ var (
 	ErrRevisionConflict = errors.New("API Key revision conflict")
 	ErrNoChanges        = errors.New("API Key update has no changes")
 	ErrRevealForbidden  = errors.New("API Key cannot be revealed")
+	// Purge 语义错误（0.2.9）：清除仅允许已撤销且无财务/请求留痕的 Key。
+	ErrNotRevoked     = errors.New("API Key is not revoked")
+	ErrKeyHasBilling  = errors.New("API Key has billing history")
+	ErrKeyHasRequests = errors.New("API Key has retained request records")
 )
+
+// RevokedKey 是已撤销 Key 的精简视图：供管理面板评估与执行数据清除。
+type RevokedKey struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Prefix    string `json:"prefix"`
+	RevokedAt *int64 `json:"revoked_at"`
+	Purgeable bool   `json:"purgeable"`
+	BlockedBy string `json:"blocked_by"`
+}

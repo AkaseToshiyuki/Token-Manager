@@ -91,8 +91,11 @@ type Attempt struct {
 type Usage struct {
 	InputTokens  int64
 	OutputTokens int64
-	Source       UsageSource
-	Accuracy     UsageAccuracy
+	// CachedInputTokens 是提示词缓存命中读数，仅参与计费口径，
+	// 计费时会被钳制到 InputTokens 内；上游未报告缓存明细时为 0。
+	CachedInputTokens int64
+	Source            UsageSource
+	Accuracy          UsageAccuracy
 }
 
 type FinalizeInput struct {

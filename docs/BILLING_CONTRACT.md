@@ -8,15 +8,27 @@
 
 - 币种使用三个 ASCII 大写字母的内部币种码，例如 `CNY`、`USD`。TokenManager 不执行汇率换算。
 - 所有金额使用整数 `microunits` 保存，1 个币种单位等于 1,000,000 microunits；数据库和 API 禁止使用浮点金额。
-- 输入和输出费率分别表示“每 1,000,000 Token 的 microunits”，范围为 0–1,000,000,000,000。0 表示免费，不表示缺少价格。
+- 输入和输出费率表示“每 Token 的纳单位（nanounits）”，即 1 microunit = 1000 nanounits，范围为 0–1,000,000,000,000（等价 1000 元/Token 封顶）。0 表示免费，不表示缺少价格。0.8 元/每百万 Token 记为 800。迁移 0032 已把存量费率数值 ×1000 换算到新口径。
 - Web 表单必须区分空白与显式 0：默认费率不能为空；模型覆盖双空继承默认、双实值覆盖、单边空拒绝，不能把空字符串转换成免费费率。
 - 单项金额使用正整数 half-up 舍入：
 
 ```text
-amount_microunits = floor((tokens * rate_microunits_per_million + 500,000) / 1,000,000)
+amount_microunits = floor((tokens * rate_nanounits_per_token + 500) / 1,000)
 ```
 
 输入、输出金额分别舍入后相加为总额。实现必须使用无溢出的整数运算，不能先转为浮点数。
+
+缓存命中输入分价（0.2.6 起实现）：费率快照在 input/output 之外增加缓存命中输入价，回落链为 `pricing_model_rates.cached_input_rate` → `pricing_versions.default_cached_input_rate` → 该请求的有效 input_rate。可空表示继承下一级，显式 `0` 表示命中部分免费。单次结算口径：
+
+```text
+cached_tokens = min(report_cached_input_tokens, input_tokens)
+miss_tokens   = input_tokens - cached_tokens
+input_amount  = floor((miss_tokens * input_rate + cached_tokens * cached_rate + 500) / 1,000)
+output_amount = floor((output_tokens * output_rate + 500) / 1,000)
+total_amount  = input_amount + output_amount
+```
+
+账本另存参考列 `cached_input_tokens`、`cached_input_rate`（回落后的有效缓存价）与 `cached_input_amount = floor((cached_tokens * cached_rate + 500) / 1,000)`；`cached_input_amount` 只是分项参考值，`input_amount` 始终是合成分子的单次取整结果，两者与未命中分项之和可以相差 ±1 microunit。缓存写入（cache write）只透传客户端，不计费。金额预算预占仍按 `max(input_rate, output_rate)` 与准入 Token 估算换算，不使用缓存折扣价。
 
 ## 2. 价格对象
 
@@ -25,14 +37,15 @@ amount_microunits = floor((tokens * rate_microunits_per_million + 500,000) / 1,0
 `pricing_version` 是不可变快照：
 
 - 每个 plan 内 version 从 1 严格递增。
-- 保存默认 input/output 费率和 `allow_estimated`。
-- 可为某个 LogicalModel 保存覆盖费率；未覆盖的模型使用默认费率。
+- 保存默认 input/output 费率、可空 `default_cached_input_rate` 和 `allow_estimated`。
+- 可为某个 LogicalModel 保存覆盖费率（含可空 `cached_input_rate`）；未覆盖的模型使用默认费率。
 - 创建后不得更新或删除。调价必须创建新 version。
 
 `price_assignment` 把一个 API Key 与一个明确的 pricing version 绑定到 UTC 半开时段 `[valid_from, valid_until)`：
 
 - 同一 Key 任一时刻最多一个 assignment。
 - 绑定变更只允许关闭当前时段并创建新时段，不能改写历史起点或版本。
+- **版本修订自动前移（0.2.10 反转 0.2.9 的“不自动迁移”）**：对某方案创建新版本时，该方案全部**活跃** assignment 在同一事务内原子迁移到新版本——旧 assignment 置 `valid_until=now`，新 assignment `valid_from=now` 指向新版本；逐 Key 落 `pricing_assignment.migrate` 审计，`pricing_plan.version` 审计携带受影响 Key 数。不选择、不保留旧版本计费；历史账本/发票/已结算快照一行不动（不可变历史只约束已发生的事实，迁移只影响未来计价）。旧版本仅作为账本历史引用存在，不再接受新指派（`SetAssignment` 指向非最新版本返回 409 `version_superseded`）。
 - 请求使用 `logical_request.accepted_at` 时刻生效的 assignment 和模型费率；请求执行期间调价不影响它。
 - 没有 assignment 的 usage 保持“未定价”，不自动按后续创建的价格追溯收费。
 
@@ -55,7 +68,7 @@ amount_microunits = floor((tokens * rate_microunits_per_million + 500,000) / 1,0
 - finalized 的金额和明细不可更新或删除。退款、补差和作废通过独立的追加记录入账。
 - 空账期允许生成金额为 0 的幂等账单，用于明确证明该 Key/币种/账期没有已定价用量。
 - 已撤销 Key 仍可结算和查看历史账单。Web 的账单选择器使用独立只读计费主体目录（包含 active/revoked）；策略绑定仍只允许 active Key。目录不暴露 scopes、grants、限额或凭据，也不恢复推理或 reveal 权限。
-- Web 与 CSV 都显示币种、microunits 换算后的十进制定点金额、费率版本、输入/输出 Token 和金额。
+- Web 与 CSV 都显示币种、microunits 换算后的十进制定点金额、费率版本、输入/输出/缓存命中 Token 和金额。发票头 `cached_input_tokens` 为明细之和；行项目按费率（含缓存命中费率）分组，迁移 0032 之前生成的历史明细缓存费率为 `null`。CSV 的费率列为“纳单位/Token”（`*_rate_nanounits_per_token`），金额列为固定 6 位十进制。
 - 不同币种不得合并为一张账单；V1 不提供支付、税务发票、汇率、催收或 PDF。
 
 ## 5. 隐私与权限
@@ -69,24 +82,37 @@ amount_microunits = floor((tokens * rate_microunits_per_million + 500,000) / 1,0
 首个管理切片使用以下 JSON API：
 
 ```text
-GET  /api/admin/v1/pricing-plans
-POST /api/admin/v1/pricing-plans
-GET  /api/admin/v1/pricing-plans/{id}
-POST /api/admin/v1/pricing-plans/{id}/versions
-GET  /api/admin/v1/pricing-assignments
-GET  /api/admin/v1/billing-subjects
-POST /api/admin/v1/api-keys/{id}/pricing
-GET  /api/admin/v1/invoices
-POST /api/admin/v1/invoices
-GET  /api/admin/v1/invoices/{id}
-GET  /api/admin/v1/invoices/{id}/csv
+GET    /api/admin/v1/pricing-plans
+POST   /api/admin/v1/pricing-plans
+GET    /api/admin/v1/pricing-plans/{id}
+PATCH  /api/admin/v1/pricing-plans/{id}
+DELETE /api/admin/v1/pricing-plans/{id}
+POST   /api/admin/v1/pricing-plans/{id}/versions
+GET    /api/admin/v1/pricing-assignments
+GET    /api/admin/v1/billing-subjects
+POST   /api/admin/v1/api-keys/{id}/pricing
+GET    /api/admin/v1/invoices
+POST   /api/admin/v1/invoices
+GET    /api/admin/v1/invoices/{id}
+GET    /api/admin/v1/invoices/{id}/csv
 ```
 
 - 创建 plan 时同时创建 version 1；后续调价要求 plan `revision` CAS 并追加 version，不能修改已有 version。
-- version 请求包含 `allow_estimated`、默认 input/output 费率，以及 0–1000 条按 LogicalModel id 唯一的覆盖费率。
+- version 请求包含 `allow_estimated`、默认 input/output 费率、可空 `default_cached_input_rate`，以及 0–1000 条按 LogicalModel id 唯一的覆盖费率（每条可带可空 `cached_input_rate`）。
+
+### 价格方案的修改与删除（0.2.6）
+
+**版本费率与币种永久不可变是计费正确性的有意设计**：账本与发票明细通过 `accepted_at` 时刻的 pricing version 快照计价，历史账单必须永远可按当时费率核对。修改价格 = 创建新版本；不存在任何"改费率"的接口。币种在创建后永久固定（数据库触发器兜底），PATCH 请求体中出现 `currency` 一律返回 400 `currency_immutable`（币种不可变更）。
+
+- `PATCH /api/admin/v1/pricing-plans/{id}`：请求体 `{name?, status?, revision}`。`revision` 为 CAS 乐观锁，与服务端不一致返回 409 `revision_conflict`；成功后 revision 严格 +1 并落 `pricing_plan.update` 审计，返回更新后的 plan JSON。
+  - 改名需满足 active 方案内名称唯一（归档方案不受此约束，其名称不占用唯一索引）；冲突返回 409 `resource_conflict`。
+  - `status='archived'` 归档并置 `archived_at`；`status='active'` 恢复（重新启用）并清空 `archived_at`。恢复时若名称与某个 active 方案重名，返回 409 `resource_conflict`，需先改名再恢复。
+  - 请求体没有任何修改字段时返回 400 `validation_failed`；名称与状态均与现状一致时返回 409 `no_changes`。
+- `DELETE /api/admin/v1/pricing-plans/{id}`：物理删除。删除条件按计费历史判定——方案的任何 version 被 `billing_ledger`、`invoice_items` 或 `price_assignments` 引用时返回 409 `plan_in_use`（"该方案存在历史版本与账单引用，请改用归档"）；完全未被计费历史引用的方案（含其版本与模型费率）在单事务中级联删除并落 `pricing_plan.delete` 审计。被引用的版本与费率在数据库触发器层仍不可删除（迁移 0033 条件化重建 delete guard，保护不降级）。
+- `GET /pricing-plans` 与 `GET /pricing-plans/{id}` 返回全部方案（含 archived），JSON 携带 `status` 与 `archived_at`；前端负责过滤展示。归档方案不能创建新版本，也不能被新指派；已有指派继续按原版本计费直到被改绑。
 - Key 定价变更请求包含 `expected_assignment_id` 与 `pricing_version_id`。两者都可为 `null`：expected 表示调用方观察到“当前未绑定”，new version 为 null 表示解绑。服务端比较当前 assignment id，冲突返回 409，避免并发管理员静默覆盖。
 - 绑定/解绑采用服务端当前 UTC 时间；若同一毫秒内连续变更，下一边界单调推进至少 1 ms。
-- GET 只要求 Owner session；POST 同时要求 same-origin、Cookie-CSRF 和显式 Owner。所有成功写入与 `pricing_plan.create`、`pricing_plan.version`、`pricing_assignment.set` audit 位于同一事务。
+- GET 只要求 Owner session；POST/PATCH/DELETE 同时要求 same-origin、Cookie-CSRF 和显式 Owner。所有成功写入与 `pricing_plan.create`、`pricing_plan.version`、`pricing_plan.update`、`pricing_plan.delete`、`pricing_assignment.set`、`pricing_assignment.migrate` audit 位于同一事务。
 - 普通响应设置 `Cache-Control: no-store`，只返回内部资源 id、管理员名称、Key 安全 prefix、币种、整数费率/金额和时间，不返回任何完整凭据。
 - 生成账单请求包含 `api_key_id`、`currency`、`period_start` 和 `period_end`（UTC Unix 毫秒）。列表返回汇总，详情和 CSV 按 LogicalModel、价格版本、费率与 usage 精确度聚合行项目；CSV 金额从 microunits 格式化为固定 6 位十进制定点字符串，不使用浮点数。
 

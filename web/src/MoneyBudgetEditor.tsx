@@ -41,7 +41,7 @@ export default function MoneyBudgetEditor({ keys }: { keys: { id: string; name: 
       onToggle={(e) => setOpen(e.currentTarget.open)}
       className="panel management-section policy-panel"
     >
-      <summary>月度金额预算</summary>
+      <summary>月度金额预算（UTC 自然月）</summary>
       <form
         className="policy-form"
         onSubmit={async (e) => {

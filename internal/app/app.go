@@ -255,7 +255,7 @@ func (a *App) buildListeners() error {
 	}
 
 	if a.config.Listeners.Admin.Enabled {
-		a.performance = admin.NewPerformanceMonitor(a.catalog, a.schedulerBroker)
+		a.performance = admin.NewPerformanceMonitor(a.catalog, a.schedulerBroker, a.chat.Inflight())
 	}
 	adminAPI := admin.NewHandler(a.auth, admin.Options{
 		InferenceAddresses: a.Addresses,
@@ -269,6 +269,7 @@ func (a *App) buildListeners() error {
 		Alerts:             a.alerts,
 		RuntimePressure:    a.schedulerBroker,
 		Performance:        a.performance,
+		Inflight:           a.chat.Inflight(),
 	})
 	definitions := []struct {
 		name    string

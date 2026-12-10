@@ -351,6 +351,15 @@ WHERE id = ? AND active = 1 AND password_hash = ?`,
 		return Authenticated{}, fmt.Errorf("read created session count: %w", err)
 	}
 	if changed != 1 {
+		// 密码在 Argon 验证期间被轮换/恢复：与其它拒绝路径一致地留审计。
+		// 先回滚本事务再写审计，避免两个写事务互等（SQLITE_BUSY）；不计入
+		// 失败锁定，避免惩罚正常轮换密码的合法用户。
+		if err := tx.Rollback(); err != nil {
+			return Authenticated{}, fmt.Errorf("roll back login: %w", err)
+		}
+		if auditErr := service.recordLoginDeniedAudit(ctx, user.ID, meta, "rotated_during_verification"); auditErr != nil {
+			return Authenticated{}, auditErr
+		}
 		return Authenticated{}, ErrInvalidCredentials
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM admin_login_attempts WHERE subject_digest = ?", subject[:]); err != nil {
@@ -501,6 +510,24 @@ WHERE admin_id = ? AND revoked_at IS NULL`, now, ownerID); err != nil {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit Owner recovery: %w", err)
+	}
+	return nil
+}
+
+// recordLoginDeniedAudit 在独立事务里补一条登录拒绝审计，供主登录事务
+// 已注定回滚的拒绝路径使用（如密码在验证期间被轮换）。
+func (service *Service) recordLoginDeniedAudit(ctx context.Context, adminID string, meta RequestMeta, reason string) error {
+	now := service.now().UnixMilli()
+	tx, err := service.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin login audit: %w", err)
+	}
+	defer tx.Rollback()
+	if err := appendAudit(ctx, tx, now, &adminID, "admin.login", "denied", "admin_user", adminID, meta, map[string]any{"reason": reason}); err != nil {
+		return fmt.Errorf("write login audit event: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit login audit: %w", err)
 	}
 	return nil
 }
@@ -831,6 +858,23 @@ func writeSecretFile(path, token string) error {
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close setup token file: %w", err)
 	}
+	// 与 masterkey 写盘对齐：目录项落盘后才算持久化成功。否则数据库已提交
+	// digest 而文件在崩溃中丢失时，服务将因 digest 不一致永远拒绝启动。
+	if err := syncDirectory(directory); err != nil {
+		return err
+	}
 	removeOnFailure = false
+	return nil
+}
+
+func syncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open setup token directory for sync: %w", err)
+	}
+	defer directory.Close()
+	if err := directory.Sync(); err != nil {
+		return fmt.Errorf("sync setup token directory: %w", err)
+	}
 	return nil
 }

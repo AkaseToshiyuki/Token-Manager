@@ -156,7 +156,7 @@ func TestInvoiceAPIWaitsAndExportsSettledAmount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := prices.CreatePlan(ctx, billing.CreatePlanInput{Name: "CSV fixture", Currency: "CNY", Version: billing.VersionInput{DefaultInputRate: 1000000, DefaultOutputRate: 2000000}})
+	plan, err := prices.CreatePlan(ctx, billing.CreatePlanInput{Name: "CSV fixture", Currency: "CNY", Version: billing.VersionInput{DefaultInputRate: 1000, DefaultOutputRate: 2000}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,11 @@ func TestInvoiceAPIWaitsAndExportsSettledAmount(t *testing.T) {
 	for i, label := range rows[0] {
 		fields[label] = rows[1][i]
 	}
-	for label, want := range map[string]string{"invoice_id": invoice.ID, "request_count": "1", "input_tokens": "5", "output_tokens": "2", "total_amount_decimal": "0.000009"} {
+	for label, want := range map[string]string{
+		"invoice_id": invoice.ID, "request_count": "1", "input_tokens": "5", "output_tokens": "2",
+		"total_amount_decimal": "0.000009", "cached_input_tokens": "0",
+		"cached_input_rate_nanounits_per_token": "1000", "cached_input_amount_decimal": "0.000000",
+	} {
 		if fields[label] != want {
 			t.Errorf("CSV %s=%q want %q", label, fields[label], want)
 		}

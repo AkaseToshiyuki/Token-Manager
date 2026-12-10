@@ -68,6 +68,12 @@ func requireAnthropicPrincipal(authenticator InferenceAuthenticator, next http.H
 		principal, err := authenticator.Authenticate(request.Context(), raw)
 		clear(raw)
 		if err != nil {
+			if errors.Is(err, apikey.ErrKeyPaused) {
+				// 凭据有效但 Key 已暂停：403 明确区分，不计量不排队。
+				writeAnthropicError(response, request, http.StatusForbidden, "permission_error",
+					"该 API Key 已暂停 (API key is paused).")
+				return
+			}
 			if errors.Is(err, apikey.ErrInvalidAPIKey) {
 				writeAnthropicError(response, request, http.StatusUnauthorized, "authentication_error", "Invalid API key.")
 				return

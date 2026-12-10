@@ -131,7 +131,8 @@ func (session *meterSession) finalize(
 	if forwarded.UsageObserved {
 		input.Usage = &metering.Usage{
 			InputTokens: forwarded.InputTokens, OutputTokens: forwarded.OutputTokens,
-			Source: metering.UsageUpstream, Accuracy: metering.UsageExact,
+			CachedInputTokens: forwarded.CachedInputTokens,
+			Source:            metering.UsageUpstream, Accuracy: metering.UsageExact,
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), meteringWriteTimeout)

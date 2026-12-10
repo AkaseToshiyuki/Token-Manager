@@ -183,6 +183,96 @@ func TestServiceDoesNotMeterUnauthorizedOrMissingLogicalModel(t *testing.T) {
 	}
 }
 
+func TestServiceRecordsPromptCacheReadTokens(t *testing.T) {
+	cases := []struct {
+		name       string
+		claude     bool
+		stream     bool
+		wire       func(body string) string
+		request    string
+		wantCached int64
+	}{
+		{
+			name: "chat json details", wire: func(body string) string {
+				return `{"id":"x","model":"physical","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":40}}}`
+			}, request: `{"model":"logical/chat","messages":[{"role":"user","content":"x"}]}`,
+			wantCached: 40,
+		},
+		{
+			name: "chat json deepseek field clamped", wire: func(body string) string {
+				return `{"id":"x","model":"physical","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_cache_hit_tokens":150}}`
+			}, request: `{"model":"logical/chat","messages":[{"role":"user","content":"x"}]}`,
+			wantCached: 100,
+		},
+		{
+			name: "chat json without cache detail", wire: func(body string) string {
+				return `{"id":"x","model":"physical","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":100,"completion_tokens":5}}`
+			}, request: `{"model":"logical/chat","messages":[{"role":"user","content":"x"}]}`,
+			wantCached: 0,
+		},
+		{
+			name: "chat sse cache hit", stream: true, wire: func(body string) string {
+				return "data: {\"id\":\"x\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n" +
+					"data: {\"id\":\"x\",\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":5,\"prompt_cache_hit_tokens\":70}}\n\ndata: [DONE]\n\n"
+			}, request: `{"model":"logical/chat","messages":[{"role":"user","content":"x"}],"stream":true}`,
+			wantCached: 70,
+		},
+		{
+			name: "claude json details", claude: true, wire: func(body string) string {
+				return `{"id":"x","model":"physical","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":20,"cache_write_tokens":7}}}`
+			}, request: `{"model":"logical/chat","max_tokens":16,"messages":[{"role":"user","content":"x"}]}`,
+			wantCached: 20,
+		},
+		{
+			name: "claude stream cache hit", claude: true, stream: true, wire: func(body string) string {
+				return "data: {\"id\":\"x\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}],\"usage\":{\"prompt_tokens\":50,\"prompt_cache_hit_tokens\":20}}\n\n" +
+					"data: {\"id\":\"x\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n" +
+					"data: {\"id\":\"x\",\"choices\":[],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":4,\"prompt_cache_hit_tokens\":20}}\n\ndata: [DONE]\n\n"
+			}, request: `{"model":"logical/chat","max_tokens":16,"messages":[{"role":"user","content":"x"}],"stream":true}`,
+			wantCached: 20,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+				response.Header().Set("Content-Type", "application/json")
+				if tc.stream {
+					response.Header().Set("Content-Type", "text/event-stream")
+				}
+				_, _ = io.WriteString(response, tc.wire(""))
+			}))
+			defer upstream.Close()
+			meter := &fakeMeter{}
+			service, err := NewService(inferenceCatalogForURL(upstream.URL), scheduler.NewBroker(), Options{Meter: meter})
+			if err != nil {
+				t.Fatal(err)
+			}
+			principal := apikey.Principal{APIKeyID: "key-1", Revision: 1, ModelGrants: []string{"logical-1"}}
+			var response *httptest.ResponseRecorder
+			if tc.claude {
+				response = serveClaudeMessage(service, principal, tc.request)
+			} else {
+				response = serveChat(service, principal, tc.request)
+			}
+			if response.Code != http.StatusOK {
+				t.Fatalf("response=%d body=%s", response.Code, response.Body.String())
+			}
+			meter.mu.Lock()
+			defer meter.mu.Unlock()
+			if len(meter.finals) != 1 || meter.finals[0].Usage == nil {
+				t.Fatalf("finals=%+v", meter.finals)
+			}
+			usage := meter.finals[0].Usage
+			if usage.CachedInputTokens != tc.wantCached {
+				t.Fatalf("cached=%d want %d (usage=%+v)", usage.CachedInputTokens, tc.wantCached, usage)
+			}
+			if usage.CachedInputTokens > usage.InputTokens {
+				t.Fatalf("cached %d exceeds input %d", usage.CachedInputTokens, usage.InputTokens)
+			}
+		})
+	}
+}
+
 func TestToolCapabilityOnContinuation(t *testing.T) {
 	for _, msg := range []chatMessage{{Role: "tool", ToolCallID: "c"}, {Role: "assistant", ToolCalls: []chatToolCall{{}}}} {
 		if !(chatRequest{Messages: []chatMessage{msg}}).usesTools() {

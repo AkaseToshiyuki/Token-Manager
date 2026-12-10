@@ -305,8 +305,8 @@ func (s *Service) ServeResponses(w http.ResponseWriter, r *http.Request, p apike
 		func(t catalog.DispatchTarget) ([]byte, error) {
 			return rewriteThinkingChat(c, t, r.UserAgent())
 		},
-		func(w http.ResponseWriter, u upstreamhttp.StreamingResponse, model string, now func() time.Time) (responseObservation, error) {
-			return forwardResponses(w, u, model, stream, c, now)
+		func(w http.ResponseWriter, u upstreamhttp.StreamingResponse, model string, now func() time.Time, track *InflightRecord) (responseObservation, error) {
+			return forwardResponses(w, u, model, stream, c, now, track)
 		},
 		func(w http.ResponseWriter, _ *http.Request, status int, code, msg string) {
 			writeChatError(w, status, code, msg)

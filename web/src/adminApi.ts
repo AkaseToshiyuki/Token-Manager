@@ -332,36 +332,12 @@ export interface UsageQueryInput {
   backend_id?: string;
 }
 
-export interface RuntimePressureTarget {
-  logical_model_id: string;
-  logical_model_revision: number;
-  physical_model_id: string;
-  backend_id: string;
-  backend_revision: number;
-  weight: number;
-  max_concurrency: number;
-  inflight: number;
-  inflight_work_milli: number;
-  samples: number;
-  ewma_ttft_us: number;
-  ewma_output_tps_milli: number;
-  error_penalty_us: number;
-}
-
-export interface RuntimePressure {
-  generated_at: number;
-  queue: {
-    waiting: number;
-    estimated_work_milli: number;
-    by_priority: number[];
-  };
-  targets: RuntimePressureTarget[];
-}
-
 export interface PricingModelRate {
   logical_model_id: string;
   input_rate: number;
   output_rate: number;
+  /** 缓存命中输入价（纳单位/token）；null = 命中部分按 input_rate 计价（无折扣），0 = 命中免费。 */
+  cached_input_rate: number | null;
 }
 
 export interface PricingVersion {
@@ -371,26 +347,36 @@ export interface PricingVersion {
   allow_estimated: boolean;
   default_input_rate: number;
   default_output_rate: number;
+  /** 版本级默认缓存命中输入价（纳单位/token）；语义同 model rate 的 cached_input_rate。 */
+  default_cached_input_rate: number | null;
   model_rates: PricingModelRate[];
   created_at: number;
 }
+
+export type PricingPlanStatus = 'active' | 'archived';
 
 export interface PricingPlan {
   id: string;
   name: string;
   currency: string;
-  status: 'active';
+  status: PricingPlanStatus;
   revision: number;
   versions: PricingVersion[];
   created_at: number;
   updated_at: number;
-  archived_at: null;
+  archived_at: number | null;
+}
+
+export interface PricingPlanPatch {
+  name?: string;
+  status?: PricingPlanStatus;
 }
 
 export interface PricingVersionInput {
   allow_estimated: boolean;
   default_input_rate: number;
   default_output_rate: number;
+  default_cached_input_rate: number | null;
   model_rates: PricingModelRate[];
 }
 
@@ -418,9 +404,16 @@ export interface InvoiceLine {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  /** 缓存命中输入 token 数（未命中部分计入 input_tokens）。 */
+  cached_input_tokens: number;
   input_rate: number;
   output_rate: number;
+  /** item 级缓存命中输入价（纳单位/token）；null = 按 input_rate 计价。 */
+  cached_input_rate: number | null;
+  /** 未命中输入金额 + 命中输入金额之和（拆分见 cached_input_amount）。 */
   input_amount: number;
+  /** 命中输入金额（微单位，默认 0）。 */
+  cached_input_amount: number;
   output_amount: number;
   total_amount: number;
 }
@@ -442,6 +435,8 @@ export interface Invoice {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  /** 全发票缓存命中输入 token 合计（默认 0）。 */
+  cached_input_tokens: number;
   input_amount: number;
   output_amount: number;
   total_amount: number;
@@ -1066,46 +1061,6 @@ function parseUsageReport(body: unknown): UsageReport {
   };
 }
 
-function parseRuntimePressure(body: unknown): RuntimePressure {
-  if (
-    !isRecord(body) ||
-    !nonnegativeInteger(body.generated_at) ||
-    !isRecord(body.queue) ||
-    !nonnegativeInteger(body.queue.waiting) ||
-    !nonnegativeInteger(body.queue.estimated_work_milli) ||
-    !Array.isArray(body.queue.by_priority) ||
-    body.queue.by_priority.length !== 11 ||
-    !body.queue.by_priority.every(nonnegativeInteger) ||
-    !Array.isArray(body.targets)
-  ) {
-    return invalidUsageResponse();
-  }
-  const targets = body.targets.map((target) => {
-    if (
-      !isRecord(target) ||
-      ['logical_model_id', 'physical_model_id', 'backend_id'].some(
-        (field) => typeof target[field] !== 'string',
-      ) ||
-      [
-        'logical_model_revision',
-        'backend_revision',
-        'weight',
-        'max_concurrency',
-        'inflight',
-        'inflight_work_milli',
-        'samples',
-        'ewma_ttft_us',
-        'ewma_output_tps_milli',
-        'error_penalty_us',
-      ].some((field) => !nonnegativeInteger(target[field]))
-    ) {
-      return invalidUsageResponse();
-    }
-    return target as unknown as RuntimePressureTarget;
-  });
-  return { ...(body as unknown as RuntimePressure), targets };
-}
-
 function invalidBillingResponse(): never {
   throw new AdminApiError(
     'invalid_response',
@@ -1116,6 +1071,16 @@ function invalidBillingResponse(): never {
 
 function nonnegativeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+/** 纳单位费率字段：必须是非负整数或 null；后端旧版本缺省时归一为 null。 */
+function nanoRateOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  return nonnegativeInteger(value) ? value : invalidBillingResponse();
+}
+
+function countWithDefault(value: unknown): number {
+  return nonnegativeInteger(value) ? value : 0;
 }
 
 function parsePricingVersion(body: unknown): PricingVersion {
@@ -1141,9 +1106,16 @@ function parsePricingVersion(body: unknown): PricingVersion {
     ) {
       return invalidBillingResponse();
     }
-    return rate as unknown as PricingModelRate;
+    return {
+      ...(rate as unknown as PricingModelRate),
+      cached_input_rate: nanoRateOrNull(rate.cached_input_rate),
+    };
   });
-  return { ...(body as unknown as PricingVersion), model_rates: modelRates };
+  return {
+    ...(body as unknown as PricingVersion),
+    default_cached_input_rate: nanoRateOrNull(body.default_cached_input_rate),
+    model_rates: modelRates,
+  };
 }
 
 function parsePricingPlan(body: unknown): PricingPlan {
@@ -1152,7 +1124,6 @@ function parsePricingPlan(body: unknown): PricingPlan {
     typeof body.id !== 'string' ||
     typeof body.name !== 'string' ||
     typeof body.currency !== 'string' ||
-    body.status !== 'active' ||
     !nonnegativeInteger(body.revision) ||
     !Array.isArray(body.versions) ||
     !nonnegativeInteger(body.created_at) ||
@@ -1160,7 +1131,17 @@ function parsePricingPlan(body: unknown): PricingPlan {
   ) {
     return invalidBillingResponse();
   }
-  return { ...(body as unknown as PricingPlan), versions: body.versions.map(parsePricingVersion) };
+  // status/archived_at 为 0.2.6 新增字段，宽容解析：缺失归一为 active/null，
+  // 旧后端返回的 active-only 列表仍可解析。
+  const status: PricingPlanStatus = body.status === 'archived' ? 'archived' : 'active';
+  const archivedAt =
+    status === 'archived' && nonnegativeInteger(body.archived_at) ? body.archived_at : null;
+  return {
+    ...(body as unknown as PricingPlan),
+    status,
+    archived_at: archivedAt,
+    versions: body.versions.map(parsePricingVersion),
+  };
 }
 
 function parsePricingAssignment(body: unknown): PricingAssignment {
@@ -1184,6 +1165,24 @@ function parsePricingAssignment(body: unknown): PricingAssignment {
   return body as unknown as PricingAssignment;
 }
 
+function parseInvoiceLine(body: unknown): InvoiceLine {
+  if (
+    !isRecord(body) ||
+    typeof body.logical_model_name !== 'string' ||
+    !nonnegativeInteger(body.request_count) ||
+    !nonnegativeInteger(body.total_tokens) ||
+    !nonnegativeInteger(body.total_amount)
+  ) {
+    return invalidBillingResponse();
+  }
+  return {
+    ...(body as unknown as InvoiceLine),
+    cached_input_tokens: countWithDefault(body.cached_input_tokens),
+    cached_input_rate: nanoRateOrNull(body.cached_input_rate),
+    cached_input_amount: countWithDefault(body.cached_input_amount),
+  };
+}
+
 function parseInvoice(body: unknown): Invoice {
   if (
     !isRecord(body) ||
@@ -1202,7 +1201,11 @@ function parseInvoice(body: unknown): Invoice {
   ) {
     return invalidBillingResponse();
   }
-  return body as unknown as Invoice;
+  return {
+    ...(body as unknown as Invoice),
+    cached_input_tokens: countWithDefault(body.cached_input_tokens),
+    lines: body.lines === undefined ? undefined : body.lines.map(parseInvoiceLine),
+  };
 }
 
 function invalidAlertResponse(): never {
@@ -1559,6 +1562,53 @@ export async function listAPIKeys(fetcher?: Fetcher): Promise<APIKeyResource[]> 
   return body.items.map(parseAPIKey);
 }
 
+/** 已撤销 Key 的精简视图：清除数据端点用（0.2.9）。 */
+export interface RevokedAPIKey {
+  id: string;
+  name: string;
+  prefix: string;
+  revoked_at: number | null;
+  purgeable: boolean;
+  blocked_by: string;
+}
+
+function parseRevokedAPIKey(value: unknown): RevokedAPIKey {
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.name !== 'string') {
+    throw invalidAPIKeyResponse();
+  }
+  return {
+    id: value.id,
+    name: value.name,
+    prefix: typeof value.prefix === 'string' ? value.prefix : '',
+    revoked_at: typeof value.revoked_at === 'number' ? value.revoked_at : null,
+    purgeable: value.purgeable === true,
+    blocked_by: typeof value.blocked_by === 'string' ? value.blocked_by : '',
+  };
+}
+
+export async function listRevokedAPIKeys(fetcher?: Fetcher): Promise<RevokedAPIKey[]> {
+  const body = await request(
+    '/api/admin/v1/api-keys/revoked',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || !Array.isArray(body.items)) return invalidAPIKeyResponse();
+  return body.items.map(parseRevokedAPIKey);
+}
+
+/**
+ * 清除已撤销且无引用 Key 的配置与未计费数据（0.2.9）。
+ * 账单历史或按设计保留的请求明细存在时后端返回 409 中文提示；
+ * 请求体为空（Content-Length 0），无需 revision CAS。
+ */
+export async function purgeAPIKey(id: string, fetcher?: Fetcher): Promise<void> {
+  await request(
+    `/api/admin/v1/api-keys/${encodeURIComponent(id)}/purge`,
+    { method: 'DELETE', headers: mutationHeaders() },
+    fetcher,
+  );
+}
+
 export interface BillingSubject {
   id: string;
   name: string;
@@ -1765,19 +1815,6 @@ export async function getUsageReport(
   return report;
 }
 
-export async function getRuntimePressure(
-  fetcher?: Fetcher,
-  signal?: AbortSignal,
-): Promise<RuntimePressure> {
-  return parseRuntimePressure(
-    await request(
-      '/api/admin/v1/runtime/pressure',
-      { method: 'GET', cache: 'no-store', signal },
-      fetcher,
-    ),
-  );
-}
-
 export async function listPricingPlans(fetcher?: Fetcher): Promise<PricingPlan[]> {
   const body = await request(
     '/api/admin/v1/pricing-plans',
@@ -1822,6 +1859,45 @@ export async function createPricingVersion(
       fetcher,
     ),
   );
+}
+
+export async function patchPricingPlan(
+  planID: string,
+  revision: number,
+  patch: PricingPlanPatch,
+  fetcher?: Fetcher,
+): Promise<PricingPlan> {
+  return parsePricingPlan(
+    await request(
+      `/api/admin/v1/pricing-plans/${encodeURIComponent(planID)}`,
+      {
+        method: 'PATCH',
+        headers: mutationHeaders(),
+        body: JSON.stringify({ revision, ...patch }),
+      },
+      fetcher,
+    ),
+  );
+}
+
+export async function deletePricingPlan(planID: string, fetcher?: Fetcher): Promise<void> {
+  await request(
+    `/api/admin/v1/pricing-plans/${encodeURIComponent(planID)}`,
+    { method: 'DELETE', headers: mutationHeaders() },
+    fetcher,
+  );
+}
+
+export async function getServerInfo(fetcher?: Fetcher): Promise<{ version: string }> {
+  const body = await request(
+    '/api/admin/v1/server-info',
+    { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (!isRecord(body) || typeof body.version !== 'string' || body.version === '') {
+    throw new AdminApiError('invalid_response', '管理服务返回了无效的版本信息。', 200);
+  }
+  return { version: body.version };
 }
 
 export async function listPricingAssignments(fetcher?: Fetcher): Promise<PricingAssignment[]> {
@@ -2277,4 +2353,143 @@ export async function getKeyActivity(fetcher?: Fetcher): Promise<Map<string, Key
   )
     return invalidUsageResponse();
   return new Map((body.items as KeyActivity[]).map((v) => [v.id, v]));
+}
+
+// ---------- 运行总览「在途与排队」（0.2.7） ----------
+
+export interface RuntimeInflightRequest {
+  request_id: string;
+  api_key_id: string;
+  api_key_name: string;
+  backend_id: string;
+  started_at: number;
+  elapsed_ms: number;
+  priority: number;
+  /** usage 观测前为派发前估算值（input_observed=false）。 */
+  input_tokens: number;
+  input_observed: boolean;
+  /** 流式累计输出 Token；未结束时为当前读数。 */
+  output_tokens: number;
+  first_token_ms: number | null;
+  /** 在途单流瞬时速率（毫精度）；首 Token 未到或窗口为空时为 null。 */
+  output_tps_milli: number | null;
+}
+
+export interface RuntimeRouteInflight {
+  logical_model_id: string;
+  route_name: string;
+  slots_total: number;
+  slots_used: number;
+  requests: RuntimeInflightRequest[];
+}
+
+export interface RuntimeQueueItem {
+  request_id: string;
+  api_key_id: string;
+  api_key_name: string;
+  logical_model_id: string;
+  route_name: string;
+  priority: number;
+  waited_ms: number;
+  can_move_up: boolean;
+  can_move_down: boolean;
+}
+
+export interface RuntimeInflightSnapshot {
+  generated_at: number;
+  routes: RuntimeRouteInflight[];
+  queue: { items: RuntimeQueueItem[] };
+}
+
+export type QueueReorderDirection = 'up' | 'down';
+
+function parseRuntimeInflightSnapshot(body: unknown): RuntimeInflightSnapshot | null {
+  if (!isRecord(body) || !nonnegativeInteger(body.generated_at)) return null;
+  if (!isRecord(body.queue) || !Array.isArray(body.queue.items)) return null;
+  const routes: RuntimeRouteInflight[] = [];
+  if (Array.isArray(body.routes)) {
+    for (const route of body.routes) {
+      if (
+        !isRecord(route) ||
+        typeof route.logical_model_id !== 'string' ||
+        typeof route.route_name !== 'string' ||
+        !nonnegativeInteger(route.slots_total) ||
+        !nonnegativeInteger(route.slots_used) ||
+        !Array.isArray(route.requests)
+      )
+        return null;
+      const requests: RuntimeInflightRequest[] = [];
+      for (const row of route.requests) {
+        if (
+          !isRecord(row) ||
+          typeof row.request_id !== 'string' ||
+          typeof row.api_key_id !== 'string' ||
+          typeof row.api_key_name !== 'string' ||
+          typeof row.backend_id !== 'string' ||
+          !nonnegativeInteger(row.started_at) ||
+          !nonnegativeInteger(row.elapsed_ms) ||
+          !nonnegativeInteger(row.priority) ||
+          !nonnegativeInteger(row.input_tokens) ||
+          typeof row.input_observed !== 'boolean' ||
+          !nonnegativeInteger(row.output_tokens) ||
+          (row.first_token_ms !== null && !nonnegativeInteger(row.first_token_ms)) ||
+          (row.output_tps_milli !== null && !nonnegativeInteger(row.output_tps_milli))
+        )
+          return null;
+        requests.push(row as unknown as RuntimeInflightRequest);
+      }
+      routes.push({ ...(route as object), requests } as unknown as RuntimeRouteInflight);
+    }
+  }
+  const items: RuntimeQueueItem[] = [];
+  for (const item of body.queue.items) {
+    if (
+      !isRecord(item) ||
+      typeof item.request_id !== 'string' ||
+      typeof item.api_key_id !== 'string' ||
+      typeof item.api_key_name !== 'string' ||
+      typeof item.logical_model_id !== 'string' ||
+      typeof item.route_name !== 'string' ||
+      !nonnegativeInteger(item.priority) ||
+      !nonnegativeInteger(item.waited_ms) ||
+      typeof item.can_move_up !== 'boolean' ||
+      typeof item.can_move_down !== 'boolean'
+    )
+      return null;
+    items.push(item as unknown as RuntimeQueueItem);
+  }
+  return { generated_at: body.generated_at, routes, queue: { items } };
+}
+
+export async function getRuntimeInflight(
+  signal?: AbortSignal,
+  fetcher?: Fetcher,
+): Promise<RuntimeInflightSnapshot> {
+  const body = await request(
+    '/api/admin/v1/runtime/inflight',
+    { method: 'GET', cache: 'no-store', signal },
+    fetcher,
+  );
+  const snapshot = parseRuntimeInflightSnapshot(body);
+  if (!snapshot) throw new Error('在途与排队响应无效');
+  return snapshot;
+}
+
+export async function reorderQueueItem(
+  requestId: string,
+  direction: QueueReorderDirection,
+  fetcher?: Fetcher,
+): Promise<RuntimeQueueItem[]> {
+  const body = await request(
+    '/api/admin/v1/runtime/queue/reorder',
+    {
+      method: 'POST',
+      headers: mutationHeaders(),
+      body: JSON.stringify({ request_id: requestId, direction }),
+    },
+    fetcher,
+  );
+  const snapshot = parseRuntimeInflightSnapshot(body);
+  if (!snapshot) throw new Error('队列重排响应无效');
+  return snapshot.queue.items;
 }

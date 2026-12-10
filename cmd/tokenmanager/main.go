@@ -17,17 +17,24 @@ import (
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/app"
 	"github.com/AkaseToshiyuki/TokenManager/internal/config"
+	"github.com/AkaseToshiyuki/TokenManager/internal/version"
 	"golang.org/x/term"
 )
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
-		fmt.Println("TokenManager 0.2.4")
+		fmt.Println(TokenVersionLine())
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(runWithInput(ctx, os.Args[1:], os.Getenv, os.Stdin, os.Stderr))
+}
+
+// TokenVersionLine 返回 --version 的输出行。版本号来自 internal/version
+// 单一数据源，发布新版本时只修改 version.Version 常量。
+func TokenVersionLine() string {
+	return "TokenManager " + version.Version
 }
 
 func run(ctx context.Context, arguments []string, getenv func(string) string, stderr io.Writer) int {

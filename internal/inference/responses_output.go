@@ -21,6 +21,7 @@ type responseRelay struct {
 	model, id, upstreamID, finish string
 	stream                        bool
 	now                           func() time.Time
+	track                         *InflightRecord
 	created                       int64
 	seq                           int
 	prompt                        streamPromptUsage
@@ -34,7 +35,7 @@ type responseRelay struct {
 	required                      string
 }
 
-func forwardResponses(w http.ResponseWriter, u upstreamhttp.StreamingResponse, model string, stream bool, request chatRequest, now func() time.Time) (responseObservation, error) {
+func forwardResponses(w http.ResponseWriter, u upstreamhttp.StreamingResponse, model string, stream bool, request chatRequest, now func() time.Time, track ...*InflightRecord) (responseObservation, error) {
 	switch {
 	case u.StatusCode == 429:
 		return responseObservation{}, errUpstreamOverloaded
@@ -48,7 +49,11 @@ func forwardResponses(w http.ResponseWriter, u upstreamhttp.StreamingResponse, m
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
 	choice := request.ToolChoice
-	s := &responseRelay{w: w, model: model, id: "resp_" + rand.Text(), stream: stream, now: now, allowed: map[string]bool{}, required: wireString(choice), parallel: request.ParallelToolCalls == nil || *request.ParallelToolCalls}
+	var progress *InflightRecord
+	if len(track) > 0 {
+		progress = track[0]
+	}
+	s := &responseRelay{w: w, model: model, id: "resp_" + rand.Text(), stream: stream, now: now, track: progress, allowed: map[string]bool{}, required: wireString(choice), parallel: request.ParallelToolCalls == nil || *request.ParallelToolCalls}
 	for _, t := range request.Tools {
 		s.allowed[t.Function.Name] = true
 	}
@@ -87,6 +92,14 @@ func forwardResponses(w http.ResponseWriter, u upstreamhttp.StreamingResponse, m
 	}
 	s.obs.Completed = true
 	return s.obs, nil
+}
+
+// observeProgress 把当前观测喂给在途记录（无记录时为空操作）。
+func (s *responseRelay) observeProgress() {
+	if s.track == nil {
+		return
+	}
+	s.track.Observe(s.obs.OutputTokens, s.obs.InputTokens, s.obs.UsageObserved, s.now())
 }
 
 func (s *responseRelay) document(status string, output []any) responseMap {
@@ -170,6 +183,7 @@ func (s *responseRelay) textDelta(text string) error {
 	err := s.event("response.output_text.delta", responseMap{"output_index": 0, "content_index": 0, "item_id": s.messageID(), "delta": text})
 	if err == nil && s.stream {
 		s.obs.delivered(s.now())
+		s.observeProgress()
 	}
 	return err
 }
@@ -203,6 +217,7 @@ func (s *responseRelay) toolDeltas(raw []byte) error {
 			}
 			if s.stream {
 				s.obs.delivered(s.now())
+				s.observeProgress()
 			}
 		}
 		t := s.calls[i]
@@ -221,6 +236,7 @@ func (s *responseRelay) toolDeltas(raw []byte) error {
 			}
 			if s.stream {
 				s.obs.delivered(s.now())
+				s.observeProgress()
 			}
 		}
 	}
@@ -236,7 +252,7 @@ func (s *responseRelay) consume(raw []byte) error {
 		Choices json.RawMessage
 		Usage   json.RawMessage
 	}
-	if json.Unmarshal(raw, &chunk) != nil || len(chunk.Error) != 0 || (s.upstreamID == "" && chunk.ID == "") || len(chunk.ID) > 512 {
+	if json.Unmarshal(raw, &chunk) != nil || upstreamErrorPresent(chunk.Error) || (s.upstreamID == "" && chunk.ID == "") || len(chunk.ID) > 512 {
 		return errInvalidUpstreamResponse
 	}
 	choices, ok := wireArray(chunk.Choices, 1)
@@ -265,6 +281,7 @@ func (s *responseRelay) consume(raw []byte) error {
 		s.obs.InputTokens = in
 		s.obs.OutputTokens = out
 		s.obs.UsageObserved = true
+		s.observeProgress()
 	}
 	if len(choices) == 0 {
 		return nil
@@ -382,6 +399,8 @@ func (s *responseRelay) close() error {
 	err := jsonEncode(s.w, result)
 	if err == nil {
 		s.obs.delivered(s.now())
+		// 非流式响应一次性到达：在途观测只有最终读数，没有中间速度。
+		s.observeProgress()
 	}
 	return err
 }

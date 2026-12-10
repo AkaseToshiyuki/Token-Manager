@@ -82,6 +82,44 @@ describe('API Key management page', () => {
     expect(screen.queryByText(/未验证可达性/)).toBeNull();
     expect(fetcher).not.toHaveBeenCalled();
   });
+  it('renders NULL max_concurrency as 不限 in read-only spots and empty in the form', async () => {
+    const unlimitedLimits = {
+      max_concurrency: null,
+      requests_per_minute: null,
+      tokens_per_minute: null,
+      daily_token_limit: null,
+      monthly_token_limit: null,
+    };
+    let savedMaxConcurrency: unknown = 'not-sent';
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestURL(input);
+      if (url.endsWith('/api-keys'))
+        return response({ items: [resource({ limits: unlimitedLimits })] });
+      if (url.endsWith('/logical-models')) return response({ items: [logicalModel()] });
+      if (url.endsWith('/key-activity')) return response({ items: [] });
+      if (url.endsWith('/inference-listeners')) return response({ openai: null, claude: null });
+      if (url.endsWith('/key-1') && init?.method === 'PATCH') {
+        savedMaxConcurrency = JSON.parse(String(init.body)).limits.max_concurrency;
+        return response(resource({ revision: 2, limits: unlimitedLimits }));
+      }
+      return response({ items: [] });
+    });
+    const user = userEvent.setup();
+    render(<APIKeysPage />);
+    // 卡片视图：NULL 并发上限显示「不限」而非 0。
+    expect(await screen.findByText('不限')).toBeTruthy();
+    expect(screen.queryByText('最大并发0')).toBeNull();
+    // 列表视图同样显示「不限」。
+    await user.click(screen.getByRole('button', { name: '列表' }));
+    expect(screen.getByRole('table').textContent).toContain('不限');
+    // 编辑表单：NULL 显示空字符串而不是 0；不改动直接保存回写 null。
+    await user.click(screen.getByRole('button', { name: '编辑 Team Agent' }));
+    const input = screen.getByLabelText('最大并发') as HTMLInputElement;
+    expect(input.value).toBe('');
+    await user.click(screen.getByRole('button', { name: '保存策略' }));
+    await waitFor(() => expect(savedMaxConcurrency).toBe(null));
+  });
+
   it('loads an older null-grant key and edits it without implicitly granting a model', async () => {
     let saved: unknown;
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -419,5 +457,63 @@ describe('API Key management page', () => {
     expect(window.sessionStorage.length).toBe(0);
     expect(document.body.textContent).not.toContain(initialRaw);
     expect(document.body.textContent).not.toContain(rotatedRaw);
+  });
+
+  it('lists revoked keys and purges an unreferenced one after confirmation', async () => {
+    const purgeRequests: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestURL(input);
+      if (url.endsWith('/api-keys')) return response({ items: [resource()] });
+      if (url.endsWith('/logical-models')) return response({ items: [logicalModel()] });
+      if (url.endsWith('/key-activity')) return response({ items: [] });
+      if (url.endsWith('/inference-listeners')) return response({ openai: null, claude: null });
+      if (url.endsWith('/api-keys/revoked')) {
+        return response({
+          items: [
+            {
+              id: 'revoked-1',
+              name: 'Old Team Key',
+              prefix: 'tm_live_OlDkEy…',
+              revoked_at: 1_725_000_000_000,
+              purgeable: true,
+              blocked_by: '',
+            },
+            {
+              id: 'revoked-2',
+              name: 'Billed Key',
+              prefix: 'tm_live_BiLlEd…',
+              revoked_at: 1_725_000_000_000,
+              purgeable: false,
+              blocked_by: 'billing',
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/api-keys/revoked-1/purge') && init?.method === 'DELETE') {
+        purgeRequests.push(url);
+        expect((init.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-token');
+        return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+      }
+      return response({ items: [] });
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const user = userEvent.setup();
+    render(<APIKeysPage />);
+
+    expect(await screen.findByText('已撤销 Key')).toBeTruthy();
+    // 有账单历史的已撤销 Key 保留显示并标注原因；可清除的展示按钮。
+    expect(screen.getByText('Old Team Key')).toBeTruthy();
+    expect(screen.getByText('有账单历史（保留）')).toBeTruthy();
+    // 仅无引用的已撤销 Key 提供清除按钮。
+    expect(screen.getAllByRole('button', { name: '清除数据' })).toHaveLength(1);
+
+    // confirm 拒绝时不发请求。
+    await user.click(screen.getByRole('button', { name: '清除数据' }));
+    expect(purgeRequests).toHaveLength(0);
+
+    confirm.mockReturnValue(true);
+    await user.click(screen.getByRole('button', { name: '清除数据' }));
+    await waitFor(() => expect(purgeRequests).toHaveLength(1));
+    expect(await screen.findByText('已清除 Old Team Key 的数据。')).toBeTruthy();
   });
 });

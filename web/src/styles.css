@@ -2952,7 +2952,10 @@ select:focus-visible {
 
 .rate-row {
   display: grid;
-  grid-template-columns: minmax(150px, 1fr) 130px 130px;
+  grid-template-columns: minmax(150px, 1fr) minmax(90px, 120px) minmax(90px, 120px) minmax(
+      110px,
+      140px
+    );
   gap: 8px;
   align-items: center;
 }
@@ -3013,6 +3016,39 @@ select:focus-visible {
   margin: 8px 0 0;
   padding-top: 8px;
   border-top: 1px solid var(--line-soft);
+}
+
+/* 已归档的价格方案：灰显并折叠到独立区域，仅保留恢复/删除操作。 */
+.management-card--archived {
+  background: transparent;
+  border-style: dashed;
+  opacity: 0.62;
+}
+
+.plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.plan-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-rename-form input {
+  width: 140px;
+  padding: 3px 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.text-button--danger {
+  color: #a13c3c;
 }
 
 .management-table-wrap {
@@ -3310,81 +3346,6 @@ select:focus-visible {
   margin-top: 0;
 }
 
-.runtime-pressure {
-  padding: 20px 22px;
-}
-
-.runtime-pressure .panel__heading h2 {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: 5px 0 0;
-  color: var(--ink);
-  font-size: 15px;
-}
-
-.runtime-pressure .panel__heading h2 svg {
-  color: var(--green);
-}
-
-.runtime-pressure__queue {
-  display: grid;
-  grid-template-columns: auto auto;
-  align-items: baseline;
-  gap: 1px 7px;
-  text-align: right;
-}
-
-.runtime-pressure__queue strong {
-  color: var(--ink);
-  font:
-    700 20px ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    monospace;
-}
-
-.runtime-pressure__queue span,
-.runtime-pressure__queue small,
-.runtime-pressure__updated {
-  color: var(--muted-2);
-  font-size: 11px;
-}
-
-.runtime-pressure__queue small {
-  grid-column: 1 / -1;
-}
-
-.runtime-pressure__priorities {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 12px;
-}
-
-.runtime-pressure__priorities span {
-  padding: 4px 7px;
-  border-radius: 999px;
-  color: #4d6756;
-  background: var(--green-soft);
-  font:
-    700 8px ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    monospace;
-}
-
-.runtime-pressure__table td:first-child,
-.runtime-pressure__table th:first-child {
-  width: 32%;
-}
-
-.runtime-pressure__updated {
-  display: block;
-  margin-top: 12px;
-  text-align: right;
-}
-
 .usage-secondary {
   display: flex;
   align-items: center;
@@ -3638,8 +3599,7 @@ select:focus-visible {
   }
 
   .usage-chart-panel,
-  .usage-dimension,
-  .runtime-pressure {
+  .usage-dimension {
     padding: 18px;
   }
 }
@@ -5147,4 +5107,110 @@ select:focus-visible {
   .topbar .health-pill svg {
     display: block;
   }
+}
+
+/* Billing 0.2.6: cached-input pricing surfaces */
+.form-hint {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted-2);
+  font-size: 10.5px;
+  font-weight: normal;
+}
+
+.invoice-row--empty td {
+  background: #fff8f1;
+}
+
+.invoice-empty-flag {
+  color: #a3541a;
+}
+
+.invoice-lines-row > td {
+  background: #f7f9f7;
+}
+
+.invoice-lines {
+  margin: 4px 0;
+}
+
+.invoice-lines th,
+.invoice-lines td {
+  white-space: nowrap;
+}
+
+/* ---------- 运行总览「在途与排队」卡片（0.2.7） ---------- */
+/* 外壳复用 .performance-card（0.2.9）：页面级卡片的容器内边距
+   clamp(16px,2vw,28px) 与标题副行灰字都定义在该类上，本卡不得另造
+   padding/margin/标题字号。RuntimeSlotsCard.test.tsx 锁定根类一致。 */
+/* 与总览其它卡片对齐：12.5px 表体、tabular-nums 数字、宽松行距。 */
+.runtime-slots__table td,
+.runtime-slots__table th,
+.runtime-slots__queue td,
+.runtime-slots__queue th {
+  padding: 12px 10px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.runtime-slots__table td,
+.runtime-slots__queue td {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.runtime-slots__table td:first-child,
+.runtime-slots__queue td:first-child {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.runtime-slots h3 {
+  margin: 18px 0 8px;
+  font-size: 12px;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+
+.runtime-slots h3 small {
+  margin-left: 6px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.runtime-slots__table td small,
+.runtime-slots__table th small {
+  margin-left: 4px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--muted-2);
+}
+
+.runtime-slots__error {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+/* 未占用的并发槽与空态：灰字且对比度可读，不参与数据强调。 */
+.runtime-slots .slot-unused td {
+  font-weight: 400;
+  color: var(--muted-2);
+  opacity: 0.75;
+}
+
+.runtime-slots .slot-move {
+  padding: 2px 6px;
+  margin-right: 4px;
+}
+
+.runtime-slots .slot-move:disabled {
+  opacity: 0.35;
+  cursor: default;
 }

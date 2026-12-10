@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -12,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/AkaseToshiyuki/TokenManager/internal/version"
 )
 
 func TestRequestMiddlewareAssignsAndPreservesRequestID(t *testing.T) {
@@ -235,4 +238,36 @@ func TestForcedCloseDrainIncludesFinalizersAndRejectsNewHandlers(t *testing.T) {
 		t.Fatal("drain completed before finalizer")
 	}
 	<-clientDone
+}
+
+func TestAdminServerInfoIsPublicSingleSourceVersion(t *testing.T) {
+	// 模拟生产装配：/api/admin/v1/ 前缀交给需要鉴权的管理 API。
+	managementAPI := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		writeJSON(response, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+	})
+	handler := NewAdminHandler(func(context.Context) error { return nil }, nil, managementAPI)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://tokenmanager.test/api/admin/v1/server-info", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("server-info status = %d body=%s", response.Code, response.Body.String())
+	}
+	var body struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Version != version.Version {
+		t.Fatalf("server-info version = %q, want %q", body.Version, version.Version)
+	}
+	// 公开探针与 healthz 同级：不需要管理会话，只暴露版本号。
+	if response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("server-info cache-control = %q", response.Header().Get("Cache-Control"))
+	}
+	// 其他管理路径仍不因此放开。
+	other := httptest.NewRecorder()
+	handler.ServeHTTP(other, httptest.NewRequest(http.MethodGet, "http://tokenmanager.test/api/admin/v1/pricing-plans", nil))
+	if other.Code != http.StatusUnauthorized {
+		t.Fatalf("management API status = %d, want unauthorized", other.Code)
+	}
 }

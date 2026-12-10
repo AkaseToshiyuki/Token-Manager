@@ -504,11 +504,12 @@ SELECT
     k.id, k.revision, k.priority,
     k.max_concurrency, k.requests_per_minute, k.tokens_per_minute,
     k.daily_token_limit, k.monthly_token_limit,
-    c.secret_digest, COALESCE((SELECT group_id FROM api_key_group_members WHERE api_key_id=k.id),'')
+    c.secret_digest, COALESCE((SELECT group_id FROM api_key_group_members WHERE api_key_id=k.id),''),
+    k.paused
 FROM api_keys AS k
 JOIN api_key_credentials AS c ON c.api_key_id = k.id
 WHERE k.public_id = ?
-  AND k.status = 'active' AND k.paused = 0
+  AND k.status = 'active'
   AND (k.expires_at IS NULL OR ? < k.expires_at)
   AND c.valid_from <= ?
   AND c.revoked_at IS NULL
@@ -521,19 +522,23 @@ LIMIT 3`, publicID, now, now, now)
 	type candidate struct {
 		principal Principal
 		digest    [32]byte
+		paused    bool
 	}
 	candidates := make([]candidate, 0, 2)
 	for rows.Next() {
 		var item candidate
 		var digest []byte
 		var maxConcurrency, rpm, tpm, daily, monthly sql.NullInt64
+		var paused bool
 		if err := rows.Scan(
 			&item.principal.APIKeyID, &item.principal.Revision, &item.principal.Priority,
 			&maxConcurrency, &rpm, &tpm, &daily, &monthly, &digest, &item.principal.GroupID,
+			&paused,
 		); err != nil {
 			rows.Close()
 			return Principal{}, fmt.Errorf("scan API Key authentication candidate: %w", err)
 		}
+		item.paused = paused
 		if len(digest) != len(item.digest) {
 			rows.Close()
 			return Principal{}, ErrEnvelope
@@ -571,6 +576,11 @@ LIMIT 3`, publicID, now, now, now)
 	}
 	if matched < 0 {
 		return Principal{}, ErrInvalidAPIKey
+	}
+	// 暂停 Key 的凭据本身有效：在加载 scopes/grants 前直接拒绝（不计量、
+	// 不排队），由推理面映射为 403，与未知/撤销 Key 的 401 区分。
+	if candidates[matched].paused {
+		return Principal{}, ErrKeyPaused
 	}
 	principal := candidates[matched].principal
 	principal.Scopes, err = scopesForKey(ctx, tx, principal.APIKeyID)
@@ -1069,4 +1079,144 @@ func (repository *Repository) SetPaused(ctx context.Context, id string, revision
 		return Resource{}, err
 	}
 	return current, nil
+}
+
+// ListRevoked 返回已撤销 Key 的精简清单（管理面板「清除数据」用）。
+// purgeable 表示该 Key 无账单/发票引用且无按设计保留的请求明细，
+// 可以安全清除；blockedBy 说明阻塞原因。
+func (repository *Repository) ListRevoked(ctx context.Context) ([]RevokedKey, error) {
+	tx, err := repository.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin revoked API Key list: %w", err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `
+SELECT
+    k.id, k.name, k.public_id, k.revoked_at,
+    (SELECT COUNT(*) FROM billing_ledger WHERE api_key_id = k.id) +
+    (SELECT COUNT(*) FROM invoices WHERE api_key_id = k.id) AS billing_refs,
+    (SELECT COUNT(*) FROM logical_requests WHERE api_key_id = k.id) AS request_refs
+FROM api_keys AS k
+WHERE k.status = 'revoked'
+ORDER BY COALESCE(k.revoked_at, k.updated_at) DESC, k.id
+LIMIT ?`, maximumAPIKeys+1)
+	if err != nil {
+		return nil, fmt.Errorf("list revoked API Keys: %w", err)
+	}
+	defer rows.Close()
+	items := make([]RevokedKey, 0)
+	for rows.Next() {
+		var item RevokedKey
+		var revokedAt sql.NullInt64
+		var billingRefs, requestRefs int
+		if err := rows.Scan(&item.ID, &item.Name, &item.Prefix, &revokedAt, &billingRefs, &requestRefs); err != nil {
+			return nil, fmt.Errorf("scan revoked API Key: %w", err)
+		}
+		if revokedAt.Valid {
+			item.RevokedAt = &revokedAt.Int64
+		}
+		switch {
+		case billingRefs > 0:
+			item.BlockedBy = "billing"
+		case requestRefs > 0:
+			item.BlockedBy = "requests"
+		default:
+			item.Purgeable = true
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate revoked API Keys: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close revoked API Key list: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit revoked API Key list: %w", err)
+	}
+	return items, nil
+}
+
+// Purge 在单事务内清除一个已撤销 Key 在冻结契约内可删除的全部本地数据：
+// 额度预算与活跃 hold（即刻释放）、派生用量缓存、未计费用量记录、价格
+// 指派、分组关系、scope 与模型授权。api_keys 行、凭据密文与请求明细
+// （logical_requests）按「不可变历史」设计保留（0008/0010 删除守卫），
+// 撤销状态不可逆不变；清除以 revision 递增 + 审计事件 purge 留痕。
+// 账本（billing_ledger）与发票（invoices，items 经由 invoices 引用）
+// 存在任一引用时拒绝清除（ErrKeyHasBilling），请求明细存在时同样拒绝
+// （ErrKeyHasRequests），避免出现对账缺口。
+func (repository *Repository) Purge(ctx context.Context, apiKeyID string) error {
+	if apiKeyID == "" {
+		return ErrInvalidInput
+	}
+	tx, err := repository.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin API Key purge: %w", err)
+	}
+	defer tx.Rollback()
+	var revision int64
+	var status string
+	err = tx.QueryRowContext(ctx,
+		`SELECT revision, status FROM api_keys WHERE id = ?`, apiKeyID).Scan(&revision, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("load API Key for purge: %w", err)
+	}
+	if status != "revoked" {
+		return ErrNotRevoked
+	}
+	var billingRefs, requestRefs int
+	if err := tx.QueryRowContext(ctx, `
+SELECT
+    (SELECT COUNT(*) FROM billing_ledger WHERE api_key_id = ?) +
+    (SELECT COUNT(*) FROM invoices WHERE api_key_id = ?),
+    (SELECT COUNT(*) FROM logical_requests WHERE api_key_id = ?)`,
+		apiKeyID, apiKeyID, apiKeyID).Scan(&billingRefs, &requestRefs); err != nil {
+		return fmt.Errorf("check API Key purge references: %w", err)
+	}
+	if billingRefs > 0 {
+		return ErrKeyHasBilling
+	}
+	if requestRefs > 0 {
+		return ErrKeyHasRequests
+	}
+	statements := []string{
+		// 活跃 hold 随清除即刻释放；FK 指向 logical_requests，与 Key 无关。
+		`DELETE FROM money_holds WHERE api_key_id = ?`,
+		`DELETE FROM money_budgets WHERE api_key_id = ?`,
+		`DELETE FROM money_month_usage WHERE api_key_id = ?`,
+		`DELETE FROM usage_rollups WHERE api_key_id = ?`,
+		// 无 ledger 引用已由上方判定保证，此处删除不产生对账缺口。
+		`DELETE FROM usage_records WHERE api_key_id = ?`,
+		`DELETE FROM price_assignments WHERE api_key_id = ?`,
+		`DELETE FROM api_key_group_members WHERE api_key_id = ?`,
+		`DELETE FROM api_key_scopes WHERE api_key_id = ?`,
+		`DELETE FROM api_key_model_grants WHERE api_key_id = ?`,
+	}
+	for index, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement, apiKeyID); err != nil {
+			return fmt.Errorf("purge API Key data (step %d): %w", index, err)
+		}
+	}
+	now := repository.now().UTC().UnixMilli()
+	// api_keys_update_guard 允许 revoked Key 递增 revision（身份与撤销态
+	// 不变），作为「已执行清除」的可审计标记。
+	result, err := tx.ExecContext(ctx,
+		`UPDATE api_keys SET revision = revision + 1, updated_at = ? WHERE id = ? AND status = 'revoked'`,
+		now, apiKeyID)
+	if err != nil {
+		return fmt.Errorf("mark API Key purged: %w", err)
+	}
+	if err := requireOneRow(result); err != nil {
+		return err
+	}
+	if err := appendAudit(ctx, tx, apiKeyID, "", "purge", revision+1, []string{"limits", "status"}, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit API Key purge: %w", err)
+	}
+	return nil
 }

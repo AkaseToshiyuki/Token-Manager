@@ -8,20 +8,34 @@ const states: Record<string, string> = {
   unavailable: '不可用',
   disabled: '停用',
 };
-const metrics: { key: PerformanceMetric; label: string }[] = [
+// output_tps_total 是所有在途流瞬时速率之和（总体口径），后端为 0.2.7 新增
+// 字段；旧后端缺失时按 null 处理。output_tps 是调度器单流速率的 EWMA 均值，
+// 两者口径不同，展示位不得混用。
+type CardMetric = PerformanceMetric | 'output_tps_total';
+const metrics: { key: CardMetric; label: string }[] = [
   { key: 'inflight', label: '在途' },
   { key: 'rpm', label: '请求/分' },
   { key: 'input_tokens', label: '输入 Token/分' },
   { key: 'output_tokens', label: '输出 Token/分' },
-  { key: 'ttft_ms', label: '首 Token' },
-  { key: 'output_tps', label: '输出速度' },
+  { key: 'ttft_ms', label: '首 Token 均值' },
+  { key: 'output_tps_total', label: '总输出速度·10 秒均值' },
+  { key: 'output_tps', label: '单流均值' },
 ];
 const integer = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 });
-function metricValue(key: PerformanceMetric, value: number | null) {
+function metricValue(key: CardMetric, value: number | null) {
   if (value === null) return '—';
   if (key === 'ttft_ms') return integer.format(value) + ' ms';
-  if (key === 'output_tps') return value.toFixed(1) + ' tok/s';
+  if (key === 'output_tps' || key === 'output_tps_total') return value.toFixed(1) + ' tok/s';
   return integer.format(value);
+}
+
+function metricHistory(
+  resource: { history: Record<PerformanceMetric, MetricHistory> },
+  key: CardMetric,
+): MetricHistory {
+  if (key !== 'output_tps_total') return resource.history[key];
+  const total = (resource.history as Record<string, MetricHistory | undefined>)['output_tps_total'];
+  return total ?? [];
 }
 
 function Trend({
@@ -35,7 +49,7 @@ function Trend({
   value: string;
   times: number[];
   values: MetricHistory;
-  kind?: PerformanceMetric;
+  kind?: CardMetric;
 }) {
   const end = times[times.length - 1];
   const samples = values.filter((v): v is number => v !== null);
@@ -120,9 +134,14 @@ export default function PerformanceCard({ snapshot }: { snapshot: PerformanceSna
                         key={m.key}
                         kind={m.key}
                         label={m.label}
-                        value={metricValue(m.key, v[m.key])}
+                        value={metricValue(
+                          m.key,
+                          m.key === 'output_tps_total'
+                            ? ((v as { output_tps_total?: number | null }).output_tps_total ?? null)
+                            : v[m.key],
+                        )}
                         times={snapshot.times}
-                        values={v.history[m.key]}
+                        values={metricHistory(v, m.key)}
                       />
                     ))}
                   </div>

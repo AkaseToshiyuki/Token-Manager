@@ -48,6 +48,7 @@ type Service struct {
 	metricsBackendIDs []string
 	catalog           Catalog
 	broker            *scheduler.Broker
+	inflight          *InflightTracker
 	additional        []netip.Prefix
 	resolver          upstreamhttp.Resolver
 	dial              upstreamhttp.DialContextFunc
@@ -59,12 +60,23 @@ type Service struct {
 	requestTimeout    time.Duration
 }
 
+// Inflight returns the live in-flight request tracker for the management
+// dashboard. The tracker follows the same delivery-time口径 as the final
+// TTFT/TPS observations and never exposes prompts or credentials.
+func (service *Service) Inflight() *InflightTracker {
+	if service == nil {
+		return nil
+	}
+	return service.inflight
+}
+
 type upstreamBodyBuilder func(catalog.DispatchTarget) ([]byte, error)
 type upstreamResponseForwarder func(
 	http.ResponseWriter,
 	upstreamhttp.StreamingResponse,
 	string,
 	func() time.Time,
+	*InflightRecord,
 ) (responseObservation, error)
 type protocolErrorWriter func(http.ResponseWriter, *http.Request, int, string, string)
 
@@ -85,7 +97,7 @@ func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options)
 	}
 	return &Service{
 		metricsBackendIDs: append([]string(nil), options.MetricsBackendIDs...),
-		catalog:           modelCatalog, broker: broker, additional: additional,
+		catalog:           modelCatalog, broker: broker, inflight: NewInflightTracker(), additional: additional,
 		resolver: options.Resolver, dial: options.DialContext, now: time.Now,
 		meter: options.Meter, quota: limiter, onMeteringError: options.OnMeteringError, onHealthError: options.OnHealthError,
 		requestTimeout: maximumInferenceDuration,
@@ -118,9 +130,9 @@ func (service *Service) ServeChat(
 		func(target catalog.DispatchTarget) ([]byte, error) {
 			return rewriteThinkingChat(parsed, target, request.UserAgent())
 		},
-		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time) (responseObservation, error) {
+		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time, track *InflightRecord) (responseObservation, error) {
 			exposeUsage := parsed.StreamOptions != nil && parsed.StreamOptions.IncludeUsage
-			return forwardChatResponse(response, upstream, parsed.Stream, exposeUsage, logicalModel, now)
+			return forwardChatResponse(response, upstream, parsed.Stream, exposeUsage, logicalModel, now, track)
 		},
 		func(response http.ResponseWriter, _ *http.Request, status int, code, message string) {
 			writeChatError(response, status, code, message)
@@ -192,6 +204,7 @@ func (service *Service) proxyInference(
 	}
 	var forwarded responseObservation
 	var dispatched bool
+	var track *InflightRecord
 	defer func() {
 		actualTokens := int64(0)
 		if dispatched {
@@ -266,6 +279,13 @@ func (service *Service) proxyInference(
 			candidates = schedulerCandidates(dispatch)
 		}
 		defer lease.Release()
+		if track == nil {
+			// 注册在途进度：从拿到租约起该请求就占用一个并发槽。defer 在
+			// 函数返回时注销，重试换后端复用同一条记录。
+			track = service.inflight.Start(principal.APIKeyID, dispatch.ID, principal.Priority, estimatedTokens, service.now())
+			defer service.inflight.Finish(track.ID())
+		}
+		track.ObserveTarget(target.BackendID)
 		upstreamBody, err := buildBody(target)
 		if err != nil {
 			lease.Release()
@@ -309,7 +329,7 @@ func (service *Service) proxyInference(
 					if meterSession != nil {
 						meterSession.upstreamStatus = &status
 					}
-					forwarded, forwardErr = forward(clientResponseWriter{response}, upstream, dispatch.Name, service.now)
+					forwarded, forwardErr = forward(clientResponseWriter{response}, upstream, dispatch.Name, service.now, track)
 					return forwardErr
 				})
 				if forwardErr != nil {

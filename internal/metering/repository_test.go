@@ -20,7 +20,7 @@ type meteringFixture struct {
 	clock      *time.Time
 }
 
-func newMeteringFixture(t *testing.T) meteringFixture {
+func newMeteringFixture(t testing.TB) meteringFixture {
 	t.Helper()
 	ctx := context.Background()
 	database, err := store.Open(ctx, filepath.Join(t.TempDir(), "metering.db"))
@@ -48,7 +48,7 @@ func newMeteringFixture(t *testing.T) meteringFixture {
 	return meteringFixture{repository: repository, database: database, clock: &now}
 }
 
-func seedMeteringParents(t *testing.T, database *sql.DB) {
+func seedMeteringParents(t testing.TB, database *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
 	statements := []string{
