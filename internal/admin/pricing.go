@@ -423,6 +423,8 @@ func (handler *handler) writePricingError(response http.ResponseWriter, err erro
 		writeError(response, http.StatusConflict, "plan_in_use", "该方案存在历史版本与账单引用，请改用归档")
 	case errors.Is(err, billing.ErrImmutableField):
 		writeError(response, http.StatusBadRequest, "currency_immutable", "币种不可变更：价格方案币种创建后永久固定，调整价格请创建新版本")
+	case errors.Is(err, billing.ErrVersionSuperseded):
+		writeError(response, http.StatusConflict, "version_superseded", "该版本已由自动迁移取代：创建新版本时活跃指派会自动前移，旧版本不再接受新指派")
 	default:
 		writeError(response, http.StatusInternalServerError, "internal_error", "计费管理服务处理请求失败")
 	}

@@ -531,7 +531,7 @@ describe('billing management page', () => {
     confirm.mockRestore();
   });
 
-  it('offers only the latest version per active plan and marks stale assignments', async () => {
+  it('offers only the latest version per active plan with no stale-version placeholders', async () => {
     const plans = [
       {
         id: 'plan-1',
@@ -568,17 +568,17 @@ describe('billing management page', () => {
         archived_at: null,
       },
     ];
-    // 既有指派仍绑定 v1：按 v1 快照计费，不自动迁移。
+    // 0.2.10 起创建 v2 即自动迁移全部活跃指派，活跃指派只会指向 v2。
     const assignments = [
       {
         id: 'assignment-1',
         api_key_id: 'key-1',
         api_key_name: 'Agent Team',
         api_key_prefix: 'tm_live_AbCd12…',
-        pricing_version_id: 'version-1',
+        pricing_version_id: 'version-2',
         plan_id: 'plan-1',
         plan_name: 'Standard CNY',
-        plan_version: 1,
+        plan_version: 2,
         currency: 'CNY',
         valid_from: now,
       },
@@ -601,19 +601,14 @@ describe('billing management page', () => {
     render(<BillingPage />);
 
     const select = (await screen.findByLabelText('Agent Team 价格版本')) as HTMLSelectElement;
-    // 下拉只含每方案最新版本：v1 不再可选，仅 v2 可新指派。
+    // 下拉只含每方案最新版本，v1 不再可选。
     const options = [...select.options].map((option) => ({
       text: option.textContent,
       disabled: option.disabled,
     }));
-    expect(options.map(({ text }) => text)).toEqual([
-      '不计价',
-      'Standard CNY · v2 · CNY',
-      'Standard CNY · v1 · 有新版本 v2 可用（保持计费）',
-    ]);
-    expect(options[2]?.disabled).toBe(true);
-    expect(String(select.value)).toBe('version-1');
-    // 指向旧版本的既有指派给出醒目提示，但不自动变更。
-    expect(screen.getByText('有新版本 v2 可用')).toBeTruthy();
+    expect(options.map(({ text }) => text)).toEqual(['不计价', 'Standard CNY · v2 · CNY']);
+    // 指派指向最新版本，无旧版占位、无过时提示。
+    expect(String(select.value)).toBe('version-2');
+    expect(screen.queryByText(/有新版本/)).toBeNull();
   });
 });

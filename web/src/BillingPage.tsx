@@ -792,25 +792,6 @@ export default function BillingPage() {
                   </td>
                   <td>{key.priority}</td>
                   <td>
-                    {(() => {
-                      // 指派指向 active 方案的旧版本时给出醒目提示：
-                      // 快照计费不变，是否升级由管理员决定。
-                      const current = assignmentByKey.get(key.id);
-                      if (!current) return null;
-                      const owningPlan = activePlans.find((plan) =>
-                        plan.versions.some((version) => version.id === current.pricing_version_id),
-                      );
-                      if (!owningPlan) return null;
-                      const latest = owningPlan.versions.reduce((latest, version) =>
-                        version.version > latest.version ? version : latest,
-                      );
-                      if (latest.id === current.pricing_version_id) return null;
-                      return (
-                        <small className="price-version-stale" role="note">
-                          有新版本 v{latest.version} 可用
-                        </small>
-                      );
-                    })()}
                     <select
                       aria-label={`${key.name} 价格版本`}
                       value={assignmentByKey.get(key.id)?.pricing_version_id ?? ''}
@@ -824,27 +805,15 @@ export default function BillingPage() {
                         </option>
                       ))}
                       {(() => {
-                        // 当前指派不在可选范围时保留一项禁用选项，避免误显示
-                        // 为“不计价”：active 方案的旧版本提示有新版本，归档
-                        // 方案明确保持计费。
+                        // 当前指派指向归档方案时保留一项禁用选项，避免误显示
+                        // 为“不计价”。active 方案的旧版本活跃指派自 0.2.10
+                        // 起由创建新版本时的自动迁移消除，无需占位。
                         const current = assignmentByKey.get(key.id);
                         if (!current) return null;
-                        const owningPlan = activePlans.find((plan) =>
-                          plan.versions.some(
-                            (version) => version.id === current.pricing_version_id,
-                          ),
+                        const stillActive = versions.some(
+                          ({ version }) => version.id === current.pricing_version_id,
                         );
-                        if (owningPlan) {
-                          const latest = owningPlan.versions.reduce((latest, version) =>
-                            version.version > latest.version ? version : latest,
-                          );
-                          return (
-                            <option value={current.pricing_version_id} disabled>
-                              {current.plan_name} · v{current.plan_version} · 有新版本 v
-                              {latest.version} 可用（保持计费）
-                            </option>
-                          );
-                        }
+                        if (stillActive) return null;
                         return (
                           <option value={current.pricing_version_id} disabled>
                             {current.plan_name} · v{current.plan_version} · 已归档（保持计费）

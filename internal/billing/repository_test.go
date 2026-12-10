@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,34 +136,52 @@ func TestRepositoryAssignmentCASHistoryAndSafeProjection(t *testing.T) {
 	if _, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", first.ID, plan.Versions[0].ID); !errors.Is(err, ErrNoChanges) {
 		t.Fatalf("same assignment error=%v", err)
 	}
+	// 0.2.10：创建 v2 即自动把 key-1 的活跃指派前移到 v2（不选择、不保留
+	// 旧版本计费），无需人工改绑。
 	*fixture.now = fixture.now.Add(time.Second)
 	updated, err := fixture.repository.CreateVersion(fixture.ctx, plan.ID, 1, VersionInput{DefaultInputRate: 300, DefaultOutputRate: 400})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", first.ID, updated.Versions[0].ID)
-	if err != nil || second == nil || second.ID == first.ID || second.ValidFrom <= first.ValidFrom {
-		t.Fatalf("second assignment=%+v err=%v", second, err)
+	migrated, err := fixture.repository.ListAssignments(context.Background())
+	if err != nil || len(migrated) != 1 {
+		t.Fatalf("assignments after auto-migration=%+v err=%v", migrated, err)
 	}
-	assignments, err := fixture.repository.ListAssignments(context.Background())
-	if err != nil || len(assignments) != 1 || assignments[0].ID != second.ID {
-		t.Fatalf("current assignments=%+v err=%v", assignments, err)
+	if migrated[0].ID == first.ID || migrated[0].PricingVersionID != updated.Versions[0].ID {
+		t.Fatalf("migrated assignment=%+v, want new id bound to v2", migrated[0])
 	}
 	var firstUntil sql.NullInt64
-	if err := fixture.database.DB().QueryRow(`SELECT valid_until FROM price_assignments WHERE id = ?`, first.ID).Scan(&firstUntil); err != nil || !firstUntil.Valid || firstUntil.Int64 != second.ValidFrom {
-		t.Fatalf("first assignment end=%+v err=%v", firstUntil, err)
+	if err := fixture.database.DB().QueryRow(`SELECT valid_until FROM price_assignments WHERE id = ?`, first.ID).Scan(&firstUntil); err != nil || !firstUntil.Valid || firstUntil.Int64 != migrated[0].ValidFrom {
+		t.Fatalf("first assignment end=%+v err=%v（应闭合于迁移生效时刻）", firstUntil, err)
 	}
-	removed, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", second.ID, "")
+	var migrateAudits int
+	if err := fixture.database.DB().QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE event_type = 'pricing_assignment.migrate' AND resource_id = 'key-1'`).Scan(&migrateAudits); err != nil || migrateAudits != 1 {
+		t.Fatalf("migrate audit count=%d err=%v", migrateAudits, err)
+	}
+	var versionAuditDetails string
+	if err := fixture.database.DB().QueryRow(`SELECT details_json FROM audit_logs WHERE event_type = 'pricing_plan.version' ORDER BY id DESC LIMIT 1`).Scan(&versionAuditDetails); err != nil || !strings.Contains(versionAuditDetails, `"migrated_assignments":1`) {
+		t.Fatalf("plan.version audit=%s err=%v", versionAuditDetails, err)
+	}
+	// 旧版本不再接受新指派：明确返回 version_superseded。
+	if _, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", migrated[0].ID, plan.Versions[0].ID); !errors.Is(err, ErrVersionSuperseded) {
+		t.Fatalf("superseded version assignment error=%v, want ErrVersionSuperseded", err)
+	}
+	// 与迁移结果一致的 CAS 继续工作：同版本重复指派为 no changes。
+	if _, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", migrated[0].ID, updated.Versions[0].ID); !errors.Is(err, ErrNoChanges) {
+		t.Fatalf("same assignment after migration error=%v, want ErrNoChanges", err)
+	}
+	// 解绑仍可用。
+	removed, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", migrated[0].ID, "")
 	if err != nil || removed != nil {
 		t.Fatalf("remove assignment=%+v err=%v", removed, err)
 	}
-	assignments, err = fixture.repository.ListAssignments(context.Background())
+	assignments, err := fixture.repository.ListAssignments(context.Background())
 	if err != nil || len(assignments) != 0 {
 		t.Fatalf("assignments after remove=%+v err=%v", assignments, err)
 	}
-	var audits int
-	if err := fixture.database.DB().QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE event_type = 'pricing_assignment.set'`).Scan(&audits); err != nil || audits != 3 {
-		t.Fatalf("assignment audit count=%d err=%v", audits, err)
+	var setAudits int
+	if err := fixture.database.DB().QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE event_type = 'pricing_assignment.set'`).Scan(&setAudits); err != nil || setAudits != 2 {
+		t.Fatalf("assignment audit count=%d err=%v（初始 set + 解绑 set）", setAudits, err)
 	}
 }
 
@@ -359,5 +378,111 @@ func seedInvoiceLedger(t *testing.T, database *sql.DB, versionID, assignmentID s
 		if _, err := database.Exec(statement.query, statement.args...); err != nil {
 			t.Fatalf("seed invoice ledger: %v", err)
 		}
+	}
+}
+
+// 0.2.10：创建新版本即自动前移该方案全部活跃指派；多 key 批量迁移
+// 同事务原子完成，无指派方案创建版本不受影响。
+func TestCreateVersionMigratesAllActiveAssignments(t *testing.T) {
+	fixture := newBillingFixture(t)
+	for index, keyID := range []string{"key-2", "key-3"} {
+		if _, err := fixture.database.DB().Exec(
+			`INSERT INTO api_keys(id, name, public_id, priority, status, revision, created_at, updated_at)
+             VALUES (?, ?, ?, 3, 'active', 1, 1, 1)`, keyID, keyID, fmt.Sprintf("AbCdEfGhIjKlMnO%d", index)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := fixture.repository.CreatePlan(fixture.ctx, CreatePlanInput{
+		Name: "Standard", Currency: "USD",
+		Version: VersionInput{DefaultInputRate: 100, DefaultOutputRate: 200},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1 := plan.Versions[0].ID
+	for _, keyID := range []string{"key-1", "key-2", "key-3"} {
+		if _, err := fixture.repository.SetAssignment(fixture.ctx, keyID, "", v1); err != nil {
+			t.Fatalf("assign %s: %v", keyID, err)
+		}
+	}
+	*fixture.now = fixture.now.Add(time.Second)
+	updated, err := fixture.repository.CreateVersion(fixture.ctx, plan.ID, 1, VersionInput{DefaultInputRate: 300, DefaultOutputRate: 400})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2 := updated.Versions[0].ID
+	// 三个活跃指派全部前移到 v2，无旧版活跃指派残留。
+	assignments, err := fixture.repository.ListAssignments(context.Background())
+	if err != nil || len(assignments) != 3 {
+		t.Fatalf("assignments after migration=%+v err=%v", assignments, err)
+	}
+	for _, item := range assignments {
+		if item.PricingVersionID != v2 {
+			t.Fatalf("assignment %+v still on old version", item)
+		}
+	}
+	// 旧 assignment 全部闭合；账本/发票未被触碰（本用例无计费行）。
+	var stale int
+	if err := fixture.database.DB().QueryRow(
+		`SELECT COUNT(*) FROM price_assignments WHERE pricing_version_id = ? AND valid_until IS NULL`, v1).Scan(&stale); err != nil || stale != 0 {
+		t.Fatalf("stale active assignments=%d err=%v", stale, err)
+	}
+	var closed int
+	if err := fixture.database.DB().QueryRow(
+		`SELECT COUNT(*) FROM price_assignments WHERE pricing_version_id = ? AND valid_until IS NOT NULL`, v1).Scan(&closed); err != nil || closed != 3 {
+		t.Fatalf("closed old assignments=%d err=%v", closed, err)
+	}
+	// 逐 key 迁移审计 + plan.version 审计中的受影响 key 数。
+	var migrateAudits int
+	if err := fixture.database.DB().QueryRow(
+		`SELECT COUNT(*) FROM audit_logs WHERE event_type = 'pricing_assignment.migrate'`).Scan(&migrateAudits); err != nil || migrateAudits != 3 {
+		t.Fatalf("migrate audit count=%d err=%v", migrateAudits, err)
+	}
+	var details string
+	if err := fixture.database.DB().QueryRow(
+		`SELECT details_json FROM audit_logs WHERE event_type = 'pricing_plan.version' ORDER BY id DESC LIMIT 1`).Scan(&details); err != nil || !strings.Contains(details, `"migrated_assignments":3`) {
+		t.Fatalf("plan.version audit=%s err=%v", details, err)
+	}
+	// 无指派方案创建新版本不报错（迁移空集）。
+	empty, err := fixture.repository.CreatePlan(fixture.ctx, CreatePlanInput{
+		Name: "Empty Plan", Currency: "USD",
+		Version: VersionInput{DefaultInputRate: 10, DefaultOutputRate: 20},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.repository.CreateVersion(fixture.ctx, empty.ID, 1, VersionInput{DefaultInputRate: 20, DefaultOutputRate: 40}); err != nil {
+		t.Fatalf("create version without assignments: %v", err)
+	}
+}
+
+// 新计费按迁移后版本价：迁移生效时刻之后的请求按 v2 费率入账。
+func TestMigratedAssignmentPricesFutureRequestsAtNewVersion(t *testing.T) {
+	fixture := newBillingFixture(t)
+	plan, err := fixture.repository.CreatePlan(fixture.ctx, CreatePlanInput{
+		Name: "Standard", Currency: "USD",
+		Version: VersionInput{DefaultInputRate: 100, DefaultOutputRate: 200},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", "", plan.Versions[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	*fixture.now = fixture.now.Add(time.Second)
+	updated, err := fixture.repository.CreateVersion(fixture.ctx, plan.ID, 1, VersionInput{DefaultInputRate: 300, DefaultOutputRate: 400})
+	if err != nil {
+		t.Fatal(err)
+	}
+	effective := fixture.repository.now().UTC().UnixMilli()
+	var versionID string
+	if err := fixture.database.DB().QueryRow(
+		`SELECT pricing_version_id FROM price_assignments
+         WHERE api_key_id = 'key-1' AND valid_from <= ? AND (valid_until IS NULL OR valid_until > ?)`,
+		effective, effective).Scan(&versionID); err != nil {
+		t.Fatal(err)
+	}
+	if versionID != updated.Versions[0].ID {
+		t.Fatalf("effective version after migration=%q, want v2 %q", versionID, updated.Versions[0].ID)
 	}
 }

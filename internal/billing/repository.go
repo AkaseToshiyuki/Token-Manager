@@ -247,7 +247,16 @@ func (repository *Repository) CreateVersion(ctx context.Context, planID string, 
 	if changed, _ := result.RowsAffected(); changed != 1 {
 		return Plan{}, ErrRevisionConflict
 	}
-	if err := appendAudit(ctx, tx, metadata, "pricing_plan.version", "pricing_plan", planID, now, map[string]any{"revision": revision + 1, "pricing_version_id": versionID, "version": version.Version}); err != nil {
+	// 计费标准修订自动前移（0.2.10）：新版本创建即把该方案全部活跃指派
+	// 原子迁移到新版本（同事务，任一失败整体回滚）。旧 assignment 置
+	// valid_until=now，新 assignment valid_from=now 指向新版本；不选择、
+	// 不保留旧版本计费。历史账本/发票/已结算快照一行不动——不可变历史
+	// 只约束已发生的事实，迁移只影响未来计价。
+	migrated, err := migrateActiveAssignments(ctx, tx, repository, planID, versionID, now)
+	if err != nil {
+		return Plan{}, err
+	}
+	if err := appendAudit(ctx, tx, metadata, "pricing_plan.version", "pricing_plan", planID, now, map[string]any{"revision": revision + 1, "pricing_version_id": versionID, "version": version.Version, "migrated_assignments": migrated}); err != nil {
 		return Plan{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -439,6 +448,81 @@ ORDER BY ak.name COLLATE BINARY, ak.id`)
 	return result, nil
 }
 
+// migrateActiveAssignments 把方案下全部活跃指派原子前移到新版本：
+// 旧 assignment 关闭于 effective，新 assignment 从 effective 起指向新
+// 版本，逐 key 落 pricing_assignment.migrate 审计，返回迁移数量。
+// 锁内保持最小工作集：一次扫描收集目标，逐行关闭+插入。
+func migrateActiveAssignments(
+	ctx context.Context, tx *sql.Tx, repository *Repository,
+	planID, versionID string, now int64,
+) (int, error) {
+	type activeAssignment struct {
+		apiKeyID     string
+		assignmentID string
+		validFrom    int64
+	}
+	rows, err := tx.QueryContext(ctx, `
+SELECT pa.api_key_id, pa.id, pa.valid_from
+FROM price_assignments pa
+JOIN pricing_versions pv ON pv.id = pa.pricing_version_id
+WHERE pv.plan_id = ? AND pa.valid_until IS NULL`, planID)
+	if err != nil {
+		return 0, fmt.Errorf("scan active price assignments for migration: %w", err)
+	}
+	targets := make([]activeAssignment, 0)
+	for rows.Next() {
+		var item activeAssignment
+		if err := rows.Scan(&item.apiKeyID, &item.assignmentID, &item.validFrom); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("list active price assignment for migration: %w", err)
+		}
+		targets = append(targets, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("iterate active price assignments for migration: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("close active price assignment scan: %w", err)
+	}
+	for _, target := range targets {
+		// valid_until CHECK (> valid_from)：同毫秒创建的指派顺延 1ms，
+		// 与 SetAssignment 的有效时刻规则一致。
+		effective := now
+		if effective <= target.validFrom {
+			effective = target.validFrom + 1
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE price_assignments SET valid_until = ? WHERE id = ? AND valid_until IS NULL`,
+			effective, target.assignmentID); err != nil {
+			return 0, fmt.Errorf("close price assignment for migration: %w", err)
+		}
+		assignmentID, err := repository.newID("price-assignment")
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO price_assignments(id, api_key_id, pricing_version_id, valid_from, created_at)
+VALUES (?, ?, ?, ?, ?)`, assignmentID, target.apiKeyID, versionID, effective, now); err != nil {
+			return 0, fmt.Errorf("insert migrated price assignment: %w", err)
+		}
+		metadata, err := requiredAuditMetadata(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if err := appendAudit(ctx, tx, metadata, "pricing_assignment.migrate", "api_key", target.apiKeyID, now, map[string]any{
+			"previous_assignment_id": target.assignmentID, "assignment_id": assignmentID,
+			"pricing_version_id": versionID, "effective_at": effective, "reason": "plan_version_created",
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return len(targets), nil
+}
+
+// SetAssignment 把一个 API Key 绑定/解绑到指定价格版本：expected 为
+// CAS 比较（空表示当前未绑定），new version 为空表示解绑。0.2.10 起
+// 指派只允许方案的最新版本——旧版本已由创建新版本时的自动迁移取代。
 func (repository *Repository) SetAssignment(
 	ctx context.Context,
 	apiKeyID string,
@@ -490,6 +574,18 @@ WHERE pv.id = ? AND pp.status = 'active'`, pricingVersionID).Scan(&versionExists
 		}
 		if versionExists != 1 {
 			return nil, ErrNotFound
+		}
+		// 只允许最新版本（0.2.10）：旧版本不接受新指派——创建新版本时
+		// 活跃指派已自动前移，旧版本仅作为账本历史引用存在。
+		if err := tx.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM pricing_versions pv
+WHERE pv.id = ?
+  AND pv.version = (SELECT MAX(v.version) FROM pricing_versions v WHERE v.plan_id = pv.plan_id)`,
+			pricingVersionID).Scan(&versionExists); err != nil {
+			return nil, fmt.Errorf("check pricing version is latest: %w", err)
+		}
+		if versionExists != 1 {
+			return nil, ErrVersionSuperseded
 		}
 	}
 	effective := now

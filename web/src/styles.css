@@ -3025,15 +3025,6 @@ select:focus-visible {
   opacity: 0.62;
 }
 
-/* 指派仍指向 active 方案旧版本时的醒目提示（快照计费不变）。 */
-.price-version-stale {
-  display: block;
-  margin: 0 0 3px;
-  color: #a3541a;
-  font-size: 11px;
-  font-weight: 600;
-}
-
 .plan-actions {
   display: flex;
   flex-wrap: wrap;

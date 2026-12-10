@@ -175,4 +175,7 @@ var (
 	ErrPlanInUse = errors.New("pricing plan is referenced by billing history")
 	// ErrImmutableField 表示请求试图修改创建后永久不可变的字段（币种）。
 	ErrImmutableField = errors.New("billing immutable field cannot be changed")
+	// ErrVersionSuperseded 表示手动指派指向了某方案的非最新版本：0.2.10
+	// 起新版本创建即自动前移全部活跃指派，旧版本不再接受新指派。
+	ErrVersionSuperseded = errors.New("pricing version is superseded by a newer version")
 )

@@ -45,6 +45,7 @@ total_amount  = input_amount + output_amount
 
 - 同一 Key 任一时刻最多一个 assignment。
 - 绑定变更只允许关闭当前时段并创建新时段，不能改写历史起点或版本。
+- **版本修订自动前移（0.2.10 反转 0.2.9 的“不自动迁移”）**：对某方案创建新版本时，该方案全部**活跃** assignment 在同一事务内原子迁移到新版本——旧 assignment 置 `valid_until=now`，新 assignment `valid_from=now` 指向新版本；逐 Key 落 `pricing_assignment.migrate` 审计，`pricing_plan.version` 审计携带受影响 Key 数。不选择、不保留旧版本计费；历史账本/发票/已结算快照一行不动（不可变历史只约束已发生的事实，迁移只影响未来计价）。旧版本仅作为账本历史引用存在，不再接受新指派（`SetAssignment` 指向非最新版本返回 409 `version_superseded`）。
 - 请求使用 `logical_request.accepted_at` 时刻生效的 assignment 和模型费率；请求执行期间调价不影响它。
 - 没有 assignment 的 usage 保持“未定价”，不自动按后续创建的价格追溯收费。
 
@@ -111,7 +112,7 @@ GET    /api/admin/v1/invoices/{id}/csv
 - `GET /pricing-plans` 与 `GET /pricing-plans/{id}` 返回全部方案（含 archived），JSON 携带 `status` 与 `archived_at`；前端负责过滤展示。归档方案不能创建新版本，也不能被新指派；已有指派继续按原版本计费直到被改绑。
 - Key 定价变更请求包含 `expected_assignment_id` 与 `pricing_version_id`。两者都可为 `null`：expected 表示调用方观察到“当前未绑定”，new version 为 null 表示解绑。服务端比较当前 assignment id，冲突返回 409，避免并发管理员静默覆盖。
 - 绑定/解绑采用服务端当前 UTC 时间；若同一毫秒内连续变更，下一边界单调推进至少 1 ms。
-- GET 只要求 Owner session；POST/PATCH/DELETE 同时要求 same-origin、Cookie-CSRF 和显式 Owner。所有成功写入与 `pricing_plan.create`、`pricing_plan.version`、`pricing_plan.update`、`pricing_plan.delete`、`pricing_assignment.set` audit 位于同一事务。
+- GET 只要求 Owner session；POST/PATCH/DELETE 同时要求 same-origin、Cookie-CSRF 和显式 Owner。所有成功写入与 `pricing_plan.create`、`pricing_plan.version`、`pricing_plan.update`、`pricing_plan.delete`、`pricing_assignment.set`、`pricing_assignment.migrate` audit 位于同一事务。
 - 普通响应设置 `Cache-Control: no-store`，只返回内部资源 id、管理员名称、Key 安全 prefix、币种、整数费率/金额和时间，不返回任何完整凭据。
 - 生成账单请求包含 `api_key_id`、`currency`、`period_start` 和 `period_end`（UTC Unix 毫秒）。列表返回汇总，详情和 CSV 按 LogicalModel、价格版本、费率与 usage 精确度聚合行项目；CSV 金额从 microunits 格式化为固定 6 位十进制定点字符串，不使用浮点数。
 
