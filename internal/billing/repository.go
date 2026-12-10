@@ -589,12 +589,18 @@ WHERE pv.id = ?
 		}
 	}
 	effective := now
-	if currentID != "" && effective <= currentFrom {
-		effective = currentFrom + 1
-	}
 	if currentID != "" {
+		effective = max(now, currentFrom+1)
 		if _, err := tx.ExecContext(ctx, `UPDATE price_assignments SET valid_until = ? WHERE id = ? AND valid_until IS NULL`, effective, currentID); err != nil {
 			return nil, fmt.Errorf("close price assignment: %w", err)
+		}
+	} else {
+		var lastEnd sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(valid_until) FROM price_assignments WHERE api_key_id = ?`, apiKeyID).Scan(&lastEnd); err != nil {
+			return nil, fmt.Errorf("read previous unbind time: %w", err)
+		}
+		if lastEnd.Valid {
+			effective = max(now, lastEnd.Int64+1)
 		}
 	}
 	var assignmentID string
