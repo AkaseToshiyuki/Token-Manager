@@ -6,4 +6,4 @@
 package version
 
 // Version 是当前 TokenManager 发布版本（语义化版本号，不含 v 前缀）。
-const Version = "0.2.9"
+const Version = "0.2.10"
