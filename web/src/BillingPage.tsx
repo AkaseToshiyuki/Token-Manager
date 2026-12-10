@@ -815,7 +815,7 @@ export default function BillingPage() {
                           ({ version }) => version.id === current.pricing_version_id,
                         );
                         if (stillActive) return null;
-                        const planArchived = plans.some(
+                        const planArchived = (plans ?? []).some(
                           ({ id, status }) => id === current.plan_id && status === 'archived',
                         );
                         const suffix = planArchived ? '已归档（保持计费）' : '旧版本（保持计费）';
