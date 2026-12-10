@@ -169,7 +169,7 @@ func TestTotalOutputTPSUsesTenSecondSlidingWindow(t *testing.T) {
 		}
 		expectMean(routeMean(frame), tc.want, fmt.Sprintf("+%ds", tc.offset))
 	}
-	// 旧样本滚出窗口：+1s 样本在 +12s 起离开 10 秒半开窗口，
+	// 旧样本滚出窗口：+1s 样本在 +11s 起离开 10 秒半开窗口，
 	// 全零窗口均值归零（展示位为 nil）。
 	for offset := int64(5); offset <= 12; offset++ {
 		frame, err := monitor.collect(context.Background(), base.Add(time.Duration(offset)*time.Second))
@@ -177,11 +177,14 @@ func TestTotalOutputTPSUsesTenSecondSlidingWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		mean := routeMean(frame)
-		if offset < 12 && mean == nil {
+		if offset == 10 {
+			expectMean(mean, 4, "+10s")
+		}
+		if offset < 11 && mean == nil {
 			t.Fatalf("+%ds mean unexpectedly nil", offset)
 		}
-		if offset == 12 && mean != nil {
-			t.Fatalf("+12s mean = %+v, want nil（旧样本已滚出窗口）", *mean)
+		if offset >= 11 && mean != nil {
+			t.Fatalf("+%ds mean = %v, want nil", offset, *mean)
 		}
 	}
 }
@@ -213,8 +216,7 @@ func TestTotalOutputTPSSingleSampleMatchesInstantaneous(t *testing.T) {
 	}
 }
 
-// Run 采样与 HTTP 读取并发安全（-race 下运行）：窗口状态仅属采样
-// goroutine，HTTP 只读不可变 frame，不出现数据竞争。
+// 同时触发定时采样与多个读端的冷启动补采；同一秒只能写入一个样本。
 func TestPerformanceMonitorRunConcurrentWithReaders(t *testing.T) {
 	f := newUsageHTTPFixture(t)
 	defer f.database.Close()
@@ -229,10 +231,34 @@ func TestPerformanceMonitorRunConcurrentWithReaders(t *testing.T) {
 		defer close(done)
 		monitor.Run(ctx)
 	}()
-	deadline := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		_ = monitor.recent(time.Now())
+	const readers = 12
+	results := make(chan *performanceFrame, readers)
+	for i := 0; i < readers; i++ {
+		go func() {
+			frame, err := monitor.sample(ctx)
+			if err != nil {
+				t.Errorf("cold refresh: %v", err)
+			}
+			results <- frame
+		}()
+	}
+	bySecond := make(map[int64]*performanceFrame)
+	for i := 0; i < readers; i++ {
+		frame := <-results
+		if frame == nil {
+			continue
+		}
+		second := frame.At / 1000
+		if previous := bySecond[second]; previous != nil && frame != previous {
+			t.Errorf("duplicate frame for second %d", second)
+		}
+		bySecond[second] = frame
 	}
 	cancel()
 	<-done
+	for _, frame := range monitor.recent(time.Now()) {
+		if seen := bySecond[frame.At/1000]; seen != nil && seen != frame {
+			t.Fatal("reader and background sampler published different frames")
+		}
+	}
 }

@@ -59,13 +59,11 @@ type PerformanceMonitor struct {
 	catalog  *catalog.Repository
 	broker   *scheduler.Broker
 	inflight *inference.InflightTracker
+	sampleMu sync.Mutex // 串行化定时采样和管理端补采。
 	mu       sync.RWMutex
 	frames   [60]*performanceFrame
 	// tpsWindows 维护每个资源「总输出速度」的最近 10 秒滑动窗口样本，
-	// 展示值取窗口均值，平滑轮询间隙与单点闪跳（0.2.10）。仅由 Run 的
-	// 采样 goroutine（collect）读写，HTTP 侧只消费发布后的不可变 frame，
-	// 无需额外锁。每 identity 上限 tpsWindowCapacity 个样本，总内存上限
-	// = 资源数 × tpsWindowCapacity × 16B，固定。
+	// sampleMu 保护写入，HTTP 历史读取只访问已发布的不可变帧。
 	tpsWindows map[identity][]tpsSample
 }
 
@@ -84,7 +82,7 @@ type tpsSample struct {
 func pruneTPSWindow(window []tpsSample, nowMillis int64) []tpsSample {
 	cutoff := nowMillis - tpsWindowDuration.Milliseconds()
 	start := 0
-	for start < len(window) && window[start].at < cutoff {
+	for start < len(window) && window[start].at <= cutoff {
 		start++
 	}
 	window = window[start:]
@@ -118,15 +116,9 @@ func (m *PerformanceMonitor) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
-		now := time.Now()
 		sampleCtx, cancel := context.WithTimeout(ctx, time.Second)
-		f, err := m.collect(sampleCtx, now)
+		_, _ = m.sample(sampleCtx)
 		cancel()
-		if err == nil {
-			m.mu.Lock()
-			m.frames[(f.At/1000)%60] = &f
-			m.mu.Unlock()
-		}
 		select {
 		case <-ctx.Done():
 			return
@@ -134,6 +126,33 @@ func (m *PerformanceMonitor) Run(ctx context.Context) {
 		}
 	}
 }
+
+// sample publishes at most one frame per second, including when readers
+// request a fresh frame during startup or after a missed tick.
+func (m *PerformanceMonitor) sample(ctx context.Context) (*performanceFrame, error) {
+	m.sampleMu.Lock()
+	defer m.sampleMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	slot := now.Unix() % int64(len(m.frames))
+	m.mu.RLock()
+	current := m.frames[slot]
+	m.mu.RUnlock()
+	if current != nil && current.At/1000 == now.Unix() {
+		return current, nil
+	}
+	frame, err := m.collect(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	m.frames[slot] = &frame
+	m.mu.Unlock()
+	return &frame, nil
+}
+
 func (m *PerformanceMonitor) collect(ctx context.Context, now time.Time) (performanceFrame, error) {
 	resources, err := m.catalog.PerformanceResources(ctx, now)
 	if err != nil {
@@ -162,35 +181,19 @@ func (m *PerformanceMonitor) collect(ctx context.Context, now time.Time) (perfor
 			values[k] = v
 		}
 	}
-	if m.tpsWindows == nil {
-		m.tpsWindows = make(map[identity][]tpsSample)
-	}
+	nextWindows := make(map[identity][]tpsSample, len(resources))
 	result := make([]resourcePerformance, 0, len(resources))
 	for _, res := range resources {
 		id := identity{res.Kind, res.ID}
 		v := values[id]
 		// 每秒为目录内每个资源记录一个样本（含 0），窗口均值随流量
 		// 退潮自然衰减；10 秒前的样本滚出窗口。
-		m.tpsWindows[id] = pruneTPSWindow(append(m.tpsWindows[id], tpsSample{now.UnixMilli(), v.tpsTotal}), now.UnixMilli())
-		tpsTotal := tpsWindowMean(m.tpsWindows[id])
+		nextWindows[id] = pruneTPSWindow(append(m.tpsWindows[id], tpsSample{now.UnixMilli(), v.tpsTotal}), now.UnixMilli())
+		tpsTotal := tpsWindowMean(nextWindows[id])
 		result = append(result, resourcePerformance{res, v.inflight, measuredAverage(v.ttftSum, v.ttftWeight), measuredAverage(v.tpsSum, v.tpsWeight), tpsTotal})
 	}
-	// 清理目录中已消失资源的窗口，保证内存上限与目录规模挂钩。
-	for id := range m.tpsWindows {
-		if !identityInResources(id, resources) {
-			delete(m.tpsWindows, id)
-		}
-	}
+	m.tpsWindows = nextWindows
 	return performanceFrame{now.UnixMilli(), m.broker.QueueSnapshot().Waiting, inflight, result}, nil
-}
-
-func identityInResources(id identity, resources []catalog.PerformanceResource) bool {
-	for _, res := range resources {
-		if res.Kind == id.kind && res.ID == id.id {
-			return true
-		}
-	}
-	return false
 }
 
 type performanceTrend struct {
@@ -271,12 +274,15 @@ func (h *handler) performance(w http.ResponseWriter, r *http.Request) {
 	}
 	frames := monitor.recent(now)
 	if len(frames) == 0 || now.UnixMilli()-frames[len(frames)-1].At > 2500 {
-		f, err := monitor.collect(r.Context(), now)
+		f, err := monitor.sample(r.Context())
 		if err != nil {
 			writeError(w, 500, "internal_error", "无法读取性能监测")
 			return
 		}
-		frames = append(frames, &f)
+		frames = monitor.recent(time.UnixMilli(f.At))
+		if len(frames) == 0 {
+			frames = []*performanceFrame{f}
+		}
 	}
 	writeJSON(w, http.StatusOK, performanceSeries(frames))
 }
