@@ -14,7 +14,10 @@ const server = await preview({
 });
 let browser;
 try {
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.TOKENMANAGER_CHROMIUM,
+  });
   const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
   const page = await browser.newPage({
     viewport: { width: 390, height: 844 },
@@ -36,7 +39,6 @@ try {
         authenticated: true,
         user: { id: 'fixture', username: 'fixture', display_name: 'UI fixture', role: 'owner' },
       });
-    if (path.endsWith('/runtime/pressure')) return reply({}, 503);
     if (!path.endsWith('/usage')) return reply({ items: [] });
     if (mode === 'error') return reply({}, 503);
     const query = url.searchParams;
@@ -81,7 +83,7 @@ try {
   await page.getByLabel('API Key 筛选').selectOption('key-1');
   const summary = page.getByLabel('用量关键指标');
   await summary.getByText('6K', { exact: true }).waitFor();
-  await page.getByText(/实时路由压力不可用/).waitFor();
+  assert.ok(!seen.some((url) => url.includes('/runtime/pressure')));
   const details = page.getByText('查看时间桶数据');
   await details.focus();
   await page.keyboard.press('Enter');
@@ -132,7 +134,7 @@ try {
   console.log(
     'PASS Chromium ' +
       browser.version() +
-      ': mobile 390px, keyboard table, filtered CSV native download, exact counts, formula guard, no extra API, partial failure, retry and empty state.',
+      ': mobile 390px, keyboard table, filtered CSV native download, exact counts, formula guard, no extra API, failure, retry and empty state.',
   );
 } finally {
   await browser?.close();

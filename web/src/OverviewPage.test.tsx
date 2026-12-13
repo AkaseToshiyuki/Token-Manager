@@ -150,6 +150,89 @@ describe('live overview', () => {
     expect(screen.getByRole('link', { name: '用量分析' }).getAttribute('href')).toBe('#/usage');
   });
 
+  it('keeps the last valid total speed on malformed values or misaligned series', async () => {
+    let speed: unknown = 42.5;
+    let history: unknown = [null, 42.5];
+    const source = pressure.resources[0];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/overview')) return response(overview);
+        if (url.endsWith('/runtime/inflight')) return response(runtime);
+        return response({
+          ...pressure,
+          resources: [
+            {
+              ...source,
+              output_tps_total: speed,
+              history: { ...source.history, output_tps_total: history },
+            },
+          ],
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<OverviewPage />);
+    await screen.findByText('42.5 tok/s');
+    for (const [value, series] of [
+      ['bad', [null, 42]],
+      [3, [3]],
+      [3, [null, -1]],
+    ]) {
+      speed = value;
+      history = series;
+      await user.click(screen.getByRole('button', { name: '刷新总览' }));
+      expect((await screen.findByRole('alert')).textContent).toContain('显示上次数据');
+      expect(screen.getByText('42.5 tok/s')).toBeTruthy();
+    }
+  });
+
+  it('does not undo a queue reorder when an earlier refresh finishes late', async () => {
+    const queued = (name: string, first: boolean) => ({
+      request_id: name,
+      api_key_id: name,
+      api_key_name: name,
+      logical_model_id: 'r',
+      route_name: 'route',
+      priority: 3,
+      waited_ms: 5000,
+      can_move_up: !first,
+      can_move_down: first,
+    });
+    const initial = {
+      ...runtime,
+      queue: { items: [queued('Alpha', true), queued('Beta', false)] },
+    };
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    let delay = false;
+    vi.spyOn(document, 'cookie', 'get').mockReturnValue('tm_admin_csrf=fixture');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/runtime/queue/reorder'))
+          return response({
+            ...runtime,
+            queue: { items: [queued('Beta', true), queued('Alpha', false)] },
+          });
+        if (url.endsWith('/runtime/inflight')) return delay ? pending : response(initial);
+        return response(url.endsWith('/overview') ? overview : pressure);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<OverviewPage />);
+    await screen.findByLabelText('上移 Beta');
+    delay = true;
+    await user.click(screen.getByRole('button', { name: '刷新总览' }));
+    await user.click(screen.getByLabelText('上移 Beta'));
+    const first = () => (screen.getByLabelText('上移 Beta') as HTMLButtonElement).disabled;
+    expect(first()).toBe(true);
+    await act(async () => finish(response(initial)));
+    expect(first()).toBe(true);
+  });
+
   it('retains old values and labels a failed refresh as stale', async () => {
     let fail = false;
     vi.stubGlobal(

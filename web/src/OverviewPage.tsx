@@ -9,7 +9,7 @@ import {
   KeyRound,
   RefreshCw,
 } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { usePagePolling } from './pagePolling';
 import {
   adminErrorMessage,
@@ -26,6 +26,7 @@ import {
 import { pageHref } from './navigation';
 
 const format = new Intl.NumberFormat('zh-CN');
+const compact = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 2 });
 const number = (value: number | undefined) => (value === undefined ? '—' : format.format(value));
 
 export default function OverviewPage() {
@@ -36,7 +37,9 @@ export default function OverviewPage() {
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
 
+  const queueRevision = useRef(0);
   usePagePolling(async (signal, background) => {
+    const revision = queueRevision.current;
     if (!background) setPending(true);
     const results = await Promise.allSettled([
       getOverview(signal),
@@ -46,7 +49,8 @@ export default function OverviewPage() {
     if (signal.aborted) return;
     if (results[0].status === 'fulfilled') setReport(results[0].value);
     if (results[1].status === 'fulfilled') setPressure(results[1].value);
-    if (results[2].status === 'fulfilled') setRuntime(results[2].value);
+    if (results[2].status === 'fulfilled' && revision === queueRevision.current)
+      setRuntime(results[2].value);
     const failure = results.find((r) => r.status === 'rejected');
     setError(failure?.status === 'rejected' ? adminErrorMessage(failure.reason) : '');
     setPending(false);
@@ -54,6 +58,7 @@ export default function OverviewPage() {
 
   const handleReorder = useCallback(async (requestId: string, direction: QueueReorderDirection) => {
     const items = await reorderQueueItem(requestId, direction);
+    queueRevision.current++;
     setRuntime((current) => (current ? { ...current, queue: { items } } : current));
   }, []);
 
@@ -84,6 +89,8 @@ export default function OverviewPage() {
     {
       label: '24 小时 Token',
       value: number(usage?.total_tokens),
+      short:
+        usage && usage.total_tokens >= 1_000_000 ? compact.format(usage.total_tokens) : undefined,
       detail: usage ? `${number(usage.requests)} 次请求` : '尚未获取',
     },
   ];
@@ -113,11 +120,20 @@ export default function OverviewPage() {
         </div>
       )}
       <section className="metric-grid overview-metrics" aria-label="关键指标" aria-busy={pending}>
-        {metrics.map(({ label, value, detail }) => (
+        {metrics.map(({ label, value, short, detail }) => (
           <article className="metric-card" key={label}>
             <div className="metric-card__copy">
               <span>{label}</span>
-              <strong>{value}</strong>
+              <strong title={short ? value : undefined} aria-label={short ? value : undefined}>
+                {short ? (
+                  <>
+                    <span className="metric-exact">{value}</span>
+                    <span className="metric-compact">{short}</span>
+                  </>
+                ) : (
+                  value
+                )}
+              </strong>
               <small>{detail}</small>
             </div>
           </article>

@@ -2266,7 +2266,8 @@ export interface PerformanceSnapshot {
     inflight: number;
     input_tokens: number;
     output_tokens: number;
-    history: Record<PerformanceMetric, MetricHistory>;
+    history: Record<PerformanceMetric, MetricHistory> & { output_tps_total?: MetricHistory };
+    output_tps_total?: number | null;
     ttft_ms: number | null;
     output_tps: number | null;
   }[];
@@ -2318,7 +2319,8 @@ export async function getPerformance(signal: AbortSignal): Promise<PerformanceSn
         }).every((series) => validSeries(series)) &&
         nonnegativeInteger(v.rpm) &&
         nonnegativeInteger(v.inflight) &&
-        [v.ttft_ms, v.output_tps].every(
+        (v.history.output_tps_total === undefined || validSeries(v.history.output_tps_total)) &&
+        [v.ttft_ms, v.output_tps, v.output_tps_total ?? null].every(
           (n) => n === null || (typeof n === 'number' && Number.isFinite(n) && n >= 0),
         ),
     )
