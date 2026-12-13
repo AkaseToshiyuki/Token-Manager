@@ -63,8 +63,9 @@ type generationKey struct {
 // One counter is shared by every logical route and revision that can reach
 // the same physical model. Its lifetime follows retained target states.
 type physicalCapacity struct {
-	inflight   int
-	references int
+	inflightWork float64
+	inflight     int
+	references   int
 }
 
 type targetState struct {
@@ -80,6 +81,8 @@ type targetState struct {
 
 // Broker owns all live target capacity for one TokenManager process.
 type Broker struct {
+	loads            map[string]backendLoad
+	lastLoadSweep    time.Time
 	sessions         sessionBindings
 	mu               sync.Mutex
 	states           map[generationKey]*targetState
@@ -97,6 +100,7 @@ type Broker struct {
 
 func NewBroker() *Broker {
 	return &Broker{
+		loads:    make(map[string]backendLoad),
 		physical: make(map[string]*physicalCapacity), now: time.Now, rounds: make(map[queueClass]uint64), states: make(map[generationKey]*targetState), maxQueued: defaultMaximumQueued,
 		maxQueueWork: defaultMaximumQueueWork,
 	}
@@ -302,10 +306,17 @@ func (broker *Broker) tryAcquireLocked(
 	excludedBackend, affinity string,
 ) (*Lease, error) {
 	pinned := ""
+	var now time.Time
 	if affinity != "" {
-		preferred := broker.sessions.lookup(affinity, broker.now())
-		for _, c := range candidates {
+		now = broker.now()
+		preferred := broker.sessions.lookup(affinity, now)
+		for i, c := range candidates {
 			if c.TargetID == preferred && c.BackendID != excludedBackend {
+				// A blocked continuation cannot use another slot. Avoid scanning
+				// every other route on each queue recheck.
+				if !broker.hasCapacity(c, broker.states[keys[i]]) {
+					return nil, ErrNoCapacity
+				}
 				pinned = preferred
 				break
 			}
@@ -337,7 +348,7 @@ func (broker *Broker) tryAcquireLocked(
 	broker.cursor++
 	selected := -1
 	selectedScore := math.Inf(1)
-	bestLoad, bestSessions := math.Inf(1), math.Inf(1)
+	var bestLoad sessionLoad
 	for offset := 0; offset < len(candidates); offset++ {
 		index := (start + offset) % len(candidates)
 		candidate := candidates[index]
@@ -356,15 +367,12 @@ func (broker *Broker) tryAcquireLocked(
 			continue
 		}
 		score := predictionScore(state, estimatedWork, predict)
-		// A new session first considers occupied slots, then the weighted count of
-		// existing session bindings. Prediction breaks remaining ties.
-		load, sessions := 0.0, 0.0
+		var load sessionLoad
 		if affinity != "" && pinned == "" {
-			load = float64(state.capacity.inflight) / float64(candidate.MaxConcurrency)
-			sessions = float64(broker.sessions.byTarget[candidate.TargetID]+1) / float64(candidate.Weight)
+			load = broker.sessionLoad(candidate, state.capacity, now)
 		}
-		if load < bestLoad || (load == bestLoad && (sessions < bestSessions || (sessions == bestSessions && score+scoreEpsilon < selectedScore))) {
-			bestLoad, bestSessions = load, sessions
+		if selected < 0 || load.less(bestLoad) || (load == bestLoad && score+scoreEpsilon < selectedScore) {
+			bestLoad = load
 			selected = index
 			selectedScore = score
 		}
@@ -373,11 +381,12 @@ func (broker *Broker) tryAcquireLocked(
 		return nil, ErrNoCapacity
 	}
 	if affinity != "" {
-		broker.sessions.bind(affinity, candidates[selected].TargetID, broker.now())
+		broker.sessions.bind(affinity, candidates[selected].TargetID, now)
 	}
 	state := broker.states[keys[selected]]
 	state.candidate.MaxConcurrency = candidates[selected].MaxConcurrency
 	state.capacity.inflight++
+	state.capacity.inflightWork += estimatedWork
 	state.inflight++
 	state.inflightWork += estimatedWork
 	return &Lease{
@@ -514,6 +523,10 @@ func (broker *Broker) complete(key generationKey, work float64, observation Obse
 	if state.inflight > 0 {
 		state.inflight--
 		state.capacity.inflight--
+		state.capacity.inflightWork = math.Max(0, state.capacity.inflightWork-work)
+		if state.capacity.inflight == 0 {
+			state.capacity.inflightWork = 0
+		}
 	}
 	state.inflightWork = math.Max(0, state.inflightWork-work)
 	if !record {
