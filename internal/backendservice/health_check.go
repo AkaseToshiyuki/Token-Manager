@@ -17,10 +17,11 @@ type HealthCheckInput struct {
 	BaseURL           string
 	EffectiveProvider catalog.Provider
 	BearerToken       []byte
+	captureLoad       func(provider.RequestLoad)
 }
 
-// CheckHealthWithPermit performs exactly the provider health operation. It
-// does not discover models and does not release the caller-owned permit.
+// CheckHealthWithPermit checks health and optionally samples vLLM gauges.
+// The caller owns the permit and publishes samples after revision checks.
 func (prober *Prober) CheckHealthWithPermit(
 	ctx context.Context,
 	permit *ProbePermit,
@@ -67,7 +68,13 @@ func (prober *Prober) CheckHealthWithPermit(
 	if err != nil {
 		return catalog.HealthProbeObservation{}, mapProviderError(err)
 	}
-	return catalogHealthObservation(observation, boundedLatencyMillis(startedAt, prober.now()))
+	health, err := catalogHealthObservation(observation, boundedLatencyMillis(startedAt, prober.now()))
+	if err == nil && health.Signal == catalog.ProbeSuccess && kind == provider.KindVLLM && input.captureLoad != nil {
+		if load, ok := provider.VLLMLoad(probeContext, client); ok {
+			input.captureLoad(load)
+		}
+	}
+	return health, err
 }
 
 func healthObservationFromSetupError(
