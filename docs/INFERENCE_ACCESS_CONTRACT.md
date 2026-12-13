@@ -283,7 +283,7 @@ Chat Completions 与 Messages 在完成鉴权、严格解析请求和 LogicalMod
 
 V1 只支持单 TokenManager 进程；多个网关实例不会共享内存预占，不能以此模式共同服务同一 Key。金额额度、分布式限额、滑动窗口和管理员强制中断既有请求仍为规划。
 
-## 8. `GET /v1/models`
+## 8. `GET /v1/models` 与 `GET /v1/models/{name}`
 
 OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 
@@ -293,6 +293,8 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 - 可选扩展 `data[].context_length` 是每序列输入和生成合计的 Token 窗口，不是输出预算。只在同一快照中**所有当前可路由目标**均有已采集的运行时证据时返回其最小值；历史数据、证据缺失或无效时省略，不猜默认值。已授权模型仍可正常枚举。发现证据与 DSH 导入步骤见 [运行时上下文窗口](DSH_CONTEXT_WINDOW.md)。
 - 无 grant 或目标不可用返回 200 与空 `data`，防止越权模型枚举。
 - 排序按 LogicalModel name 的 byte 升序，响应 `Cache-Control: no-store`。
+
+单模型查询沿用列表的鉴权、可路由快照和公开字段，按逻辑模型名精确匹配。名称中的斜杠可直接传入或编码为 `%2F`。未授权、目标不可用或名称不存在均返回 404 `model_not_found`。
 
 同名无权限与不存在模型在后续生成端点统一返回 404。模型在鉴权后、调度前被禁用时，运行时必须再次读取可路由快照并返回可重试的 503，而不是使用过期目标。
 

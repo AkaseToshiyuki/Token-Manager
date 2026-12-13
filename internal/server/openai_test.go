@@ -336,3 +336,39 @@ func TestModelSpeedAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAIModelDetailUsesOnlyVisibleNames(t *testing.T) {
+	auth := &stubOpenAIAuthenticator{principal: apikey.Principal{Scopes: []apikey.Scope{apikey.ScopeOpenAI}, ModelGrants: []string{"internal-id"}}}
+	models := &stubOpenAIModelCatalog{models: []catalog.RoutableLogicalModel{{ID: "internal-id", Name: "chat/a", CreatedAt: 123456, ContextLength: 8192, SupportsVision: true, SupportsVideo: true}}}
+	handler := NewOpenAIHandler(auth, models)
+	get := func(path string, withKey bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/v1/models/"+path, nil)
+		if withKey {
+			req.Header.Set("Authorization", "Bearer test-fixture")
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+	assertOpenAIError(t, get("chat/a", false), 401, "invalid_api_key")
+	if models.calls != 0 {
+		t.Fatal("unauthenticated catalog read")
+	}
+	for _, name := range []string{"chat/a", "chat%2Fa"} {
+		w := get(name, true)
+		var got openAIModel
+		want := openAIModel{ID: "chat/a", Created: 123, Object: "model", OwnedBy: "tokenmanager", ContextLength: 8192, SupportsVision: true, SupportsVideo: true}
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &got) != nil || got != want || strings.Contains(w.Body.String(), "internal-id") || !reflect.DeepEqual(models.grants, auth.principal.ModelGrants) {
+			t.Errorf("detail %q: %d %s", name, w.Code, w.Body)
+		}
+	}
+	for _, name := range []string{"", "internal-id", "Chat/a", "chat%252Fa", "missing"} {
+		assertOpenAIError(t, get(name, true), 404, "model_not_found")
+	}
+	models.models = nil
+	assertOpenAIError(t, get("chat/a", true), 404, "model_not_found")
+	models.err = errors.New("catalog unavailable")
+	assertOpenAIError(t, get("chat/a", true), 500, "internal_error")
+	auth.principal.Scopes = nil
+	assertOpenAIError(t, get("chat/a", true), 403, "scope_denied")
+}

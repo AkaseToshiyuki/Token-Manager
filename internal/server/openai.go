@@ -45,7 +45,8 @@ func NewOpenAIHandler(
 	}
 	mux := http.NewServeMux()
 	registerMetrics(mux, authenticator, apikey.ScopeOpenAI, chats)
-	mux.Handle("GET /v1/models", requireOpenAIPrincipal(authenticator, http.HandlerFunc(
+	const detail = "GET /v1/models/{name...}"
+	discovery := requireOpenAIPrincipal(authenticator, http.HandlerFunc(
 		func(response http.ResponseWriter, request *http.Request) {
 			principal, ok := request.Context().Value(inferencePrincipalKey{}).(apikey.Principal)
 			if !ok || models == nil {
@@ -57,16 +58,26 @@ func NewOpenAIHandler(
 				writeOpenAIError(response, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 				return
 			}
+			if request.Pattern == detail {
+				name := request.PathValue("name")
+				for _, model := range routable {
+					if model.Name == name {
+						writeJSON(response, http.StatusOK, publicModel(model))
+						return
+					}
+				}
+				writeOpenAIError(response, http.StatusNotFound, "model_not_found", "Model not found.")
+				return
+			}
 			data := make([]openAIModel, len(routable))
 			for index, model := range routable {
-				data[index] = openAIModel{
-					ID: model.Name, Object: "model", Created: model.CreatedAt / 1000, OwnedBy: "tokenmanager",
-					ContextLength: model.ContextLength, SupportsVision: model.SupportsVision, SupportsVideo: model.SupportsVideo,
-				}
+				data[index] = publicModel(model)
 			}
 			writeJSON(response, http.StatusOK, openAIModelList{Object: "list", Data: data})
 		},
-	)))
+	))
+	mux.Handle("GET /v1/models", discovery)
+	mux.Handle(detail, discovery)
 	mux.Handle("POST /v1/chat/completions", requireOpenAIPrincipal(authenticator, http.HandlerFunc(
 		func(response http.ResponseWriter, request *http.Request) {
 			principal, ok := request.Context().Value(inferencePrincipalKey{}).(apikey.Principal)
@@ -137,6 +148,13 @@ func NewOpenAIHandler(
 type openAIModelList struct {
 	Object string        `json:"object"`
 	Data   []openAIModel `json:"data"`
+}
+
+func publicModel(model catalog.RoutableLogicalModel) openAIModel {
+	return openAIModel{
+		ID: model.Name, Object: "model", Created: model.CreatedAt / 1000, OwnedBy: "tokenmanager",
+		ContextLength: model.ContextLength, SupportsVision: model.SupportsVision, SupportsVideo: model.SupportsVideo,
+	}
 }
 
 type openAIModel struct {
