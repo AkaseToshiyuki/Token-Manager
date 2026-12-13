@@ -85,7 +85,7 @@ type Broker struct {
 	lastLoadSweep    time.Time
 	sessions         sessionBindings
 	mu               sync.Mutex
-	states           map[generationKey]*targetState
+	states           map[string]map[generationKey]*targetState
 	physical         map[string]*physicalCapacity
 	cursor           uint64
 	waiters          []*waiter
@@ -101,7 +101,7 @@ type Broker struct {
 func NewBroker() *Broker {
 	return &Broker{
 		loads:    make(map[string]backendLoad),
-		physical: make(map[string]*physicalCapacity), now: time.Now, rounds: make(map[queueClass]uint64), states: make(map[generationKey]*targetState), maxQueued: defaultMaximumQueued,
+		physical: make(map[string]*physicalCapacity), now: time.Now, rounds: make(map[queueClass]uint64), states: make(map[string]map[generationKey]*targetState), maxQueued: defaultMaximumQueued,
 		maxQueueWork: defaultMaximumQueueWork,
 	}
 }
@@ -305,6 +305,12 @@ func (broker *Broker) tryAcquireLocked(
 	estimatedWork float64,
 	excludedBackend, affinity string,
 ) (*Lease, error) {
+	logicalID := candidates[0].LogicalModelID
+	states := broker.states[logicalID]
+	if states == nil {
+		states = make(map[generationKey]*targetState)
+		broker.states[logicalID] = states
+	}
 	pinned := ""
 	var now time.Time
 	if affinity != "" {
@@ -314,7 +320,7 @@ func (broker *Broker) tryAcquireLocked(
 			if c.TargetID == preferred && c.BackendID != excludedBackend {
 				// A blocked continuation cannot use another slot. Avoid scanning
 				// every other route on each queue recheck.
-				if !broker.hasCapacity(c, broker.states[keys[i]]) {
+				if !broker.hasCapacity(c, states[keys[i]]) {
 					return nil, ErrNoCapacity
 				}
 				pinned = preferred
@@ -322,25 +328,29 @@ func (broker *Broker) tryAcquireLocked(
 			}
 		}
 	}
-	active := make(map[generationKey]struct{}, len(keys))
+	// Catalog filters a route by the request's capabilities. Absence from
+	// this subset is not evidence that a target generation has expired.
+	revisions := make(map[string]int64, len(keys))
 	predict := true
 	for i, key := range keys {
-		state := broker.states[key]
+		state := states[key]
 		if candidates[i].BackendID != excludedBackend && broker.hasCapacity(candidates[i], state) && (state == nil || state.ewmaOutputTPS <= 0) {
 			predict = false
 		}
-		active[key] = struct{}{}
+		revisions[key.backendID] = key.backendRevision
 	}
-	logicalModelID := candidates[0].LogicalModelID
-	for key, state := range broker.states {
-		if key.logicalModelID == logicalModelID && state.inflight == 0 {
-			if _, current := active[key]; !current {
-				delete(broker.states, key)
-				state.capacity.references--
-				if state.capacity.references == 0 {
-					delete(broker.physical, key.targetID)
-				}
-			}
+	revision := candidates[0].LogicalModelRevision
+	for key, state := range states {
+		if state.inflight != 0 || key.logicalModelRevision > revision {
+			continue
+		}
+		if key.logicalModelRevision == revision && revisions[key.backendID] <= key.backendRevision {
+			continue
+		}
+		delete(states, key)
+		state.capacity.references--
+		if state.capacity.references == 0 {
+			delete(broker.physical, key.targetID)
 		}
 	}
 
@@ -352,7 +362,7 @@ func (broker *Broker) tryAcquireLocked(
 	for offset := 0; offset < len(candidates); offset++ {
 		index := (start + offset) % len(candidates)
 		candidate := candidates[index]
-		state := broker.states[keys[index]]
+		state := states[keys[index]]
 		if state == nil {
 			capacity := broker.physical[candidate.TargetID]
 			if capacity == nil {
@@ -361,7 +371,7 @@ func (broker *Broker) tryAcquireLocked(
 			}
 			capacity.references++
 			state = &targetState{candidate: candidate, capacity: capacity}
-			broker.states[keys[index]] = state
+			states[keys[index]] = state
 		}
 		if candidate.BackendID == excludedBackend || (pinned != "" && candidate.TargetID != pinned) || !broker.hasCapacity(candidate, state) {
 			continue
@@ -383,7 +393,7 @@ func (broker *Broker) tryAcquireLocked(
 	if affinity != "" {
 		broker.sessions.bind(affinity, candidates[selected].TargetID, now)
 	}
-	state := broker.states[keys[selected]]
+	state := states[keys[selected]]
 	state.candidate.MaxConcurrency = candidates[selected].MaxConcurrency
 	state.capacity.inflight++
 	state.capacity.inflightWork += estimatedWork
@@ -515,7 +525,7 @@ func (lease *Lease) Release() {
 func (broker *Broker) complete(key generationKey, work float64, observation Observation, record bool) {
 	broker.mu.Lock()
 	defer broker.mu.Unlock()
-	state := broker.states[key]
+	state := broker.states[key.logicalModelID][key]
 	if state == nil {
 		return
 	}
@@ -567,15 +577,17 @@ func (broker *Broker) Snapshot() []TargetSnapshot {
 		return []TargetSnapshot{}
 	}
 	broker.mu.Lock()
-	defer broker.mu.Unlock()
 	result := make([]TargetSnapshot, 0, len(broker.states))
-	for _, state := range broker.states {
-		result = append(result, TargetSnapshot{
-			Candidate: state.candidate, Inflight: state.inflight, InflightWork: state.inflightWork,
-			Samples: state.samples, EWMATTFT: durationSeconds(state.ewmaTTFT),
-			EWMAOutputTPS: state.ewmaOutputTPS, ErrorPenalty: durationSeconds(state.errorPenalty),
-		})
+	for _, states := range broker.states {
+		for _, state := range states {
+			result = append(result, TargetSnapshot{
+				Candidate: state.candidate, Inflight: state.inflight, InflightWork: state.inflightWork,
+				Samples: state.samples, EWMATTFT: durationSeconds(state.ewmaTTFT),
+				EWMAOutputTPS: state.ewmaOutputTPS, ErrorPenalty: durationSeconds(state.errorPenalty),
+			})
+		}
 	}
+	broker.mu.Unlock()
 	sort.Slice(result, func(left, right int) bool {
 		first, second := result[left].Candidate, result[right].Candidate
 		if first.LogicalModelID != second.LogicalModelID {
