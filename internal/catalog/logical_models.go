@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/AkaseToshiyuki/TokenManager/internal/store"
+
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -619,4 +621,9 @@ func mapLogicalModelWriteError(operation string, err error) error {
 		return errors.Join(ErrLogicalModelConflict, fmt.Errorf("%s: active LogicalModel name already exists", operation))
 	}
 	return fmt.Errorf("%s: %w", operation, err)
+}
+
+// LogicalModelNames projects only display names needed by a live dashboard snapshot.
+func (repository *Repository) LogicalModelNames(ctx context.Context, ids []string) (map[string]string, error) {
+	return store.LookupNames(ctx, repository.db, `SELECT id,name FROM logical_models WHERE archived_at IS NULL AND id IN (SELECT value FROM json_each(?))`, ids)
 }

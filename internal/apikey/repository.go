@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AkaseToshiyuki/TokenManager/internal/store"
+
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -1219,4 +1221,9 @@ SELECT
 		return fmt.Errorf("commit API Key purge: %w", err)
 	}
 	return nil
+}
+
+// ActiveKeyNames projects only display names needed by a live dashboard snapshot.
+func (repository *Repository) ActiveKeyNames(ctx context.Context, ids []string) (map[string]string, error) {
+	return store.LookupNames(ctx, repository.db, `SELECT id,name FROM api_keys WHERE status = 'active' AND id IN (SELECT value FROM json_each(?))`, ids)
 }
