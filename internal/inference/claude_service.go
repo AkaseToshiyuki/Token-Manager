@@ -23,7 +23,8 @@ func (service *Service) ServeMessage(
 	acceptedAt := service.now()
 	parsed, raw, estimatedWork, err := readClaudeRequest(request)
 	if err != nil {
-		writeClaudeInferenceError(response, request, http.StatusBadRequest, "validation_failed", "The Messages request is invalid or unsupported.")
+		status, code, message := requestFailure(err, "The Messages request is invalid or unsupported.")
+		writeClaudeInferenceError(response, request, status, code, message)
 		return
 	}
 	defer clear(raw)

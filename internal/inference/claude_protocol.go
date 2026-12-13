@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 )
 
@@ -34,17 +33,9 @@ type claudeMetadata struct {
 }
 
 func readClaudeRequest(request *http.Request) (claudeRequest, []byte, float64, error) {
-	if request == nil || request.Body == nil || request.URL.RawQuery != "" || request.Header.Get("Content-Encoding") != "" {
-		return claudeRequest{}, nil, 0, errInvalidChatRequest
-	}
-	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		return claudeRequest{}, nil, 0, errInvalidChatRequest
-	}
-	raw, err := io.ReadAll(io.LimitReader(request.Body, maximumVisionRequestBytes+1))
-	if err != nil || len(raw) == 0 || len(raw) > maximumVisionRequestBytes {
-		clear(raw)
-		return claudeRequest{}, nil, 0, errInvalidChatRequest
+	raw, err := readInferenceBody(request)
+	if err != nil {
+		return claudeRequest{}, nil, 0, err
 	}
 	if err := walkJSON(raw, shapeRequest); err != nil {
 		clear(raw)
@@ -62,7 +53,11 @@ func readClaudeRequest(request *http.Request) (claudeRequest, []byte, float64, e
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
 	parsed.translated, err = translateClaude(parsed)
-	if err != nil || len(raw)-parsed.translated.media.encodedBytes > maximumChatRequestBytes {
+	if err == nil && len(raw)-parsed.translated.media.encodedBytes > maximumChatRequestBytes {
+		clear(raw)
+		return claudeRequest{}, nil, 0, errRequestTooLarge
+	}
+	if err != nil {
 		clear(raw)
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}

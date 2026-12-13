@@ -120,7 +120,8 @@ func (service *Service) ServeChat(
 	acceptedAt := service.now()
 	parsed, raw, estimatedWork, err := readChatRequest(request)
 	if err != nil {
-		writeChatError(response, http.StatusBadRequest, "validation_failed", "The Chat Completions request is invalid or unsupported.")
+		status, code, message := requestFailure(err, "The Chat Completions request is invalid or unsupported.")
+		writeChatError(response, status, code, message)
 		return
 	}
 	defer clear(raw)

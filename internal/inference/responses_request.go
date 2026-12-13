@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
-	"io"
-	"mime"
 	"net/http"
 	"slices"
 	"time"
@@ -269,8 +267,11 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 		flush()
 	}
 	c.Messages = projectToolMedia(c.Messages)
-	if validateChatRequest(&c) != nil || len(raw)-c.media.encodedBytes > maximumChatRequestBytes {
+	if validateChatRequest(&c) != nil {
 		return bad()
+	}
+	if len(raw)-c.media.encodedBytes > maximumChatRequestBytes {
+		return chatRequest{}, false, errRequestTooLarge
 	}
 	return c, stream, nil
 }
@@ -281,24 +282,20 @@ func (s *Service) ServeResponses(w http.ResponseWriter, r *http.Request, p apike
 		writeChatError(w, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 		return
 	}
-	media, _, e := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	bad := func() {
-		writeChatError(w, 400, "validation_failed", "Unsupported Responses request: use stateless input, full history and client function tools.")
-	}
-	if e != nil || media != "application/json" || r.URL.RawQuery != "" || r.Header.Get("Content-Encoding") != "" || r.Body == nil {
-		bad()
-		return
+	bad := func(err error) {
+		status, code, message := requestFailure(err, "Unsupported Responses request: use stateless input, full history and client function tools.")
+		writeChatError(w, status, code, message)
 	}
 	at := s.now()
-	raw, e := io.ReadAll(io.LimitReader(r.Body, maximumVisionRequestBytes+1))
-	defer clear(raw)
-	if e != nil || len(raw) == 0 || len(raw) > maximumVisionRequestBytes {
-		bad()
+	raw, e := readInferenceBody(r)
+	if e != nil {
+		bad(e)
 		return
 	}
+	defer clear(raw)
 	c, stream, e := translateResponses(raw)
 	if e != nil {
-		bad()
+		bad(e)
 		return
 	}
 	s.proxyInference(w, r, p, c.Model, estimatedChatWork(c, len(raw)), estimatedChatTokens(c, len(raw)), at, metering.ProtocolOpenAI, metering.EndpointResponses, stream, c.usesTools(), c.media, sessionAffinity(r, p.APIKeyID, c),

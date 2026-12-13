@@ -298,6 +298,10 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 
 同名无权限与不存在模型在后续生成端点统一返回 404。模型在鉴权后、调度前被禁用时，运行时必须再次读取可路由快照并返回可重试的 503，而不是使用过期目标。
 
+### 推理请求体限制
+
+Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。声明长度或实读超过 16 MiB，或有效请求扣除媒体编码后超过 1 MiB，返回 HTTP 413 与 `request_too_large`。声明超限时不读取正文，未声明长度也按相同上限截断。格式不合法仍返回 400。错误不回显正文，检查在入队和计费前完成。
+
 ## 8.1 `POST /v1/chat/completions` 首版兼容范围（工具扩展见 §8.3）
 
 首个生成切片支持 llama.cpp、vLLM 和通用 OpenAI-compatible 上游共同具备的文本 Chat Completions 子集：

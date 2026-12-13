@@ -92,18 +92,44 @@ type streamOptions struct {
 	IncludeUsage bool `json:"include_usage,omitempty"`
 }
 
-func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error) {
+var errRequestTooLarge = errors.New("request exceeds gateway size limit")
+
+// All three inference protocols share the same wire limit. Content-Length
+// allows an early rejection but never replaces bounding the actual read.
+func readInferenceBody(request *http.Request) ([]byte, error) {
 	if request == nil || request.Body == nil || request.URL.RawQuery != "" || request.Header.Get("Content-Encoding") != "" {
-		return chatRequest{}, nil, 0, errInvalidChatRequest
+		return nil, errInvalidChatRequest
 	}
 	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
-		return chatRequest{}, nil, 0, errInvalidChatRequest
+		return nil, errInvalidChatRequest
+	}
+	if request.ContentLength > maximumVisionRequestBytes {
+		return nil, errRequestTooLarge
 	}
 	raw, err := io.ReadAll(io.LimitReader(request.Body, maximumVisionRequestBytes+1))
-	if err != nil || len(raw) == 0 || len(raw) > maximumVisionRequestBytes {
+	if len(raw) > maximumVisionRequestBytes {
 		clear(raw)
-		return chatRequest{}, nil, 0, errInvalidChatRequest
+		return nil, errRequestTooLarge
+	}
+	if err != nil || len(raw) == 0 {
+		clear(raw)
+		return nil, errInvalidChatRequest
+	}
+	return raw, nil
+}
+
+func requestFailure(err error, fallback string) (int, string, string) {
+	if errors.Is(err, errRequestTooLarge) {
+		return http.StatusRequestEntityTooLarge, "request_too_large", "The request exceeds 16 MiB in total or 1 MiB excluding encoded media."
+	}
+	return http.StatusBadRequest, "validation_failed", fallback
+}
+
+func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error) {
+	raw, err := readInferenceBody(request)
+	if err != nil {
+		return chatRequest{}, nil, 0, err
 	}
 	if err := walkJSON(raw, shapeRequest); err != nil {
 		clear(raw)
@@ -126,7 +152,7 @@ func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error
 	}
 	if len(raw)-parsed.media.encodedBytes > maximumChatRequestBytes {
 		clear(raw)
-		return chatRequest{}, nil, 0, errInvalidChatRequest
+		return chatRequest{}, nil, 0, errRequestTooLarge
 	}
 	return parsed, raw, estimatedChatWork(parsed, len(raw)), nil
 }
