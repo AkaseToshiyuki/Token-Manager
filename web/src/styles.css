@@ -4575,7 +4575,9 @@ select:focus-visible {
   margin: 16px 0;
 }
 .inference-addresses {
+  container-type: inline-size;
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
   gap: 0.6rem;
   padding: 1rem;
   border: 1px solid var(--line-soft);
@@ -4591,6 +4593,7 @@ select:focus-visible {
   background: var(--paper);
 }
 .inference-addresses h3 {
+  grid-column: 1 / -1;
   font-size: 14px;
 }
 .inference-address {
@@ -4621,6 +4624,44 @@ select:focus-visible {
 .inference-address dd {
   min-width: 0;
   margin: 0;
+}
+.inference-address dl {
+  align-items: center;
+}
+.inference-address code {
+  user-select: all;
+}
+.inference-base {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.inference-base button {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  color: var(--green);
+  border-radius: 6px;
+  width: 30px;
+  height: 30px;
+  cursor: pointer;
+}
+.inference-base button:hover {
+  background: var(--green-soft);
+}
+.inference-base small:empty {
+  display: none;
+}
+@container (max-width: 360px) {
+  .inference-address dl {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 1px;
+  }
+  .inference-address dt:not(:first-child) {
+    margin-top: 7px;
+  }
 }
 .usage-chart__column small {
   justify-self: center;
@@ -4693,6 +4734,9 @@ select:focus-visible {
   gap: 1rem;
 }
 
+.settings-page .panel__heading {
+  margin-bottom: 14px;
+}
 .settings-ports,
 .settings-form {
   display: grid;

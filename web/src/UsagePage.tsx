@@ -502,7 +502,7 @@ export default function UsagePage() {
         </div>
       ) : report && !hasRecords ? (
         <section className="panel usage-controls" role="status">
-          当前窗口和筛选没有匹配的用量记录。可扩大时间窗口或调整筛选条件。
+          没有匹配的用量记录
         </section>
       ) : report ? (
         <>
