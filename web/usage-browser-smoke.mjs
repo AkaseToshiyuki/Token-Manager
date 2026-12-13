@@ -23,6 +23,8 @@ try {
     viewport: { width: 390, height: 844 },
     acceptDownloads: true,
   });
+  // Keep the periodic refresh outside the download assertion window.
+  await page.addInitScript(() => localStorage.setItem('tokenmanager.refreshSeconds', '60'));
   const seen = [];
   let mode = 'data';
   await page.route('**/*', async (route) => {
@@ -102,7 +104,7 @@ try {
   assert.ok(csv.includes(',"key-1","\' \t＝2+2",4,3'));
   assert.ok(csv.includes(',backend,attempt,,"backend-1","fixture",7,'));
   assert.ok(!csv.includes('12501') && !csv.includes('never-export-this-field'));
-  assert.equal(seen.length, before, 'export must not request new data');
+  assert.deepEqual(seen.slice(before), [], 'export must not request new data');
   assert.ok(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     'mobile page must not overflow',
