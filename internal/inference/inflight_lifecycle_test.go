@@ -303,7 +303,7 @@ func TestInflightLifecyclePanicRemovesRecord(t *testing.T) {
 		}()
 		service.proxyInference(
 			httptest.NewRecorder(), request, principal, "logical/chat", 1, tokenEstimate{input: 1, output: 9}, service.now(),
-			metering.ProtocolOpenAI, metering.EndpointChatCompletions, false, false, chatMedia{}, "",
+			metering.ProtocolOpenAI, metering.EndpointChatCompletions, false, false, &chatRequest{}, "",
 			func(catalog.DispatchTarget) ([]byte, error) { panic("boom") },
 			func(http.ResponseWriter, upstreamhttp.StreamingResponse, string, func() time.Time, *InflightRecord) (responseObservation, error) {
 				return responseObservation{}, nil

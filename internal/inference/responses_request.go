@@ -298,7 +298,7 @@ func (s *Service) ServeResponses(w http.ResponseWriter, r *http.Request, p apike
 		bad(e)
 		return
 	}
-	s.proxyInference(w, r, p, c.Model, estimatedChatWork(c, len(raw)), estimatedChatTokens(c, len(raw)), at, metering.ProtocolOpenAI, metering.EndpointResponses, stream, c.usesTools(), c.media, sessionAffinity(r, p.APIKeyID, c),
+	s.proxyInference(w, r, p, c.Model, estimatedChatWork(c, len(raw)), estimatedChatTokens(c, len(raw)), at, metering.ProtocolOpenAI, metering.EndpointResponses, stream, c.usesTools(), &c, sessionAffinity(r, p.APIKeyID, c),
 		func(t catalog.DispatchTarget) ([]byte, error) {
 			return rewriteThinkingChat(c, t, r.UserAgent())
 		},

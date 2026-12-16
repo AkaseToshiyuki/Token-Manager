@@ -127,7 +127,7 @@ func (service *Service) ServeChat(
 	defer clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedChatTokens(parsed, len(raw)), acceptedAt,
-		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(), parsed.media, sessionAffinity(request, principal.APIKeyID, parsed),
+		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(), &parsed, sessionAffinity(request, principal.APIKeyID, parsed),
 		func(target catalog.DispatchTarget) ([]byte, error) {
 			return rewriteThinkingChat(parsed, target, request.UserAgent())
 		},
@@ -151,7 +151,7 @@ func (service *Service) proxyInference(
 	acceptedAt time.Time,
 	protocol metering.Protocol,
 	endpoint metering.Endpoint,
-	stream, tools bool, media chatMedia, affinity string,
+	stream, tools bool, chat *chatRequest, affinity string,
 	buildBody upstreamBodyBuilder,
 	forward upstreamResponseForwarder,
 	writeError protocolErrorWriter,
@@ -176,24 +176,35 @@ func (service *Service) proxyInference(
 	if stream {
 		caps = append(caps, "streaming")
 	}
-	if media.videos > 0 {
-		caps = append(caps, "video")
-	}
-	if media.imageCount > 0 {
-		caps = append(caps, "vision")
-	}
 	if tools {
 		caps = append(caps, "tool_calling")
 	}
-	resolve := func() (catalog.DispatchModel, error) {
+	projected := false
+	resolve := func(initial bool) (catalog.DispatchModel, error) {
 		model, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
 		if err != nil {
 			return model, err
 		}
-		model, _, err = model.ResolveRules(catalog.RouteRequest{ImageCount: media.imageCount, VideoCount: media.videos, KeyGroup: principal.GroupID, Capabilities: caps, KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimate.total()})
-		return model, err
+		// A queue refresh must not send projected history to a different family.
+		if projected && !deepSeekHistoryPool(model) {
+			return model, catalog.ErrVisionUnavailable
+		}
+		input := catalog.RouteRequest{ImageCount: chat.media.imageCount, VideoCount: chat.media.videos, KeyGroup: principal.GroupID, Capabilities: caps, KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimate.total()}
+		filtered, _, err := model.ResolveRules(input)
+		if initial && errors.Is(err, catalog.ErrVisionUnavailable) && endpoint == metering.EndpointChatCompletions &&
+			deepSeekHistoryPool(model) && isDSH(request.UserAgent()) {
+			if next, ok := projectDeepSeekHistory(chat); ok {
+				projected = true
+				estimate = next
+				estimatedWork = estimate.work()
+				input.ImageCount = 0
+				input.EstimatedTokens = estimate.total()
+				filtered, _, err = model.ResolveRules(input)
+			}
+		}
+		return filtered, err
 	}
-	dispatch, err := resolve()
+	dispatch, err := resolve(true)
 	if err != nil {
 		service.writeCatalogError(response, request, err, writeError)
 		return
@@ -260,7 +271,7 @@ func (service *Service) proxyInference(
 				service.writeDispatchError(response, request, err, writeError)
 				return
 			}
-			refreshed, refreshErr := resolve()
+			refreshed, refreshErr := resolve(false)
 			if refreshErr != nil {
 				lease.Release()
 				service.writeCatalogError(response, request, refreshErr, writeError)
