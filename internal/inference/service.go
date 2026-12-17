@@ -342,6 +342,11 @@ func (service *Service) proxyInference(
 						meterSession.upstreamStatus = &status
 					}
 					forwarded, forwardErr = forward(clientResponseWriter{response}, upstream, dispatch.Name, service.now, track)
+					// A cumulative vLLM sample on an interrupted stream is not a
+					// final usage receipt. Keep the existing unknown-usage fallback.
+					if stream && target.Provider == catalog.ProviderVLLM && forwardErr != nil && !forwarded.usageSummary {
+						forwarded.UsageObserved = false
+					}
 					return forwardErr
 				})
 				if forwardErr != nil {

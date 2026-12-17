@@ -12,14 +12,17 @@ import (
 // 响应正文或凭据。所有方法都可以在 nil 接收者上调用：测试里直接以
 // 结构体字面量构造 Service 时，在途观测自动退化为空操作。
 type InflightTracker struct {
-	mu      sync.Mutex
-	next    uint64
-	records map[string]*InflightRecord
+	mu       sync.Mutex
+	next     uint64
+	records  map[string]*InflightRecord
+	outputMu sync.Mutex
+	output   [100]outputBucket
 }
 
 // InflightRecord 是单个在途请求的可变进度快照。计数字段由各协议的流式
 // 转发路径在收到内容时推进，读取方通过 Snapshot 拿到一致的拷贝。
 type InflightRecord struct {
+	tracker   *InflightTracker
 	id        string
 	keyID     string
 	routeID   string
@@ -52,7 +55,7 @@ func (tracker *InflightTracker) Start(keyID, routeID string, priority int, input
 	defer tracker.mu.Unlock()
 	tracker.next++
 	record := &InflightRecord{
-		id:          "r" + strconv.FormatUint(tracker.next, 16),
+		tracker: tracker, id: "r" + strconv.FormatUint(tracker.next, 16),
 		keyID:       keyID,
 		routeID:     routeID,
 		priority:    priority,
@@ -107,6 +110,15 @@ func (record *InflightRecord) ObserveTarget(backendID string) {
 // first-token timestamp with the same delivery-time口径 the final TTFT
 // observation uses.
 func (record *InflightRecord) Observe(outputTokens, inputTokens int64, inputObserved bool, at time.Time) {
+	record.observe(outputTokens, inputTokens, inputObserved, at, true)
+}
+
+// Usage-only frames can precede the first token or follow the last content.
+func (record *InflightRecord) observeUsage(output, input int64, at time.Time) {
+	record.observe(output, input, true, at, false)
+}
+
+func (record *InflightRecord) observe(outputTokens, inputTokens int64, inputObserved bool, at time.Time, content bool) {
 	if record == nil || at.IsZero() {
 		return
 	}
@@ -114,11 +126,15 @@ func (record *InflightRecord) Observe(outputTokens, inputTokens int64, inputObse
 	record.mu.Lock()
 	defer record.mu.Unlock()
 	if outputTokens > record.outputTokens {
+		record.tracker.addOutput(OutputResource{record.routeID, record.backendID}, outputTokens-record.outputTokens, at)
 		record.outputTokens = outputTokens
 	}
 	if inputObserved {
 		record.inputTokens = inputTokens
 		record.inputObserved = true
+	}
+	if !content {
+		return
 	}
 	if record.firstTokenAt == 0 {
 		record.firstTokenAt = stamp
@@ -143,6 +159,10 @@ type InflightSnapshot struct {
 
 // Snapshot returns every tracked request sorted by start time.
 func (tracker *InflightTracker) Snapshot() []InflightSnapshot {
+	return tracker.SnapshotAt(time.Now())
+}
+
+func (tracker *InflightTracker) SnapshotAt(now time.Time) []InflightSnapshot {
 	if tracker == nil {
 		return []InflightSnapshot{}
 	}
@@ -165,7 +185,7 @@ func (tracker *InflightTracker) Snapshot() []InflightSnapshot {
 			snapshot.FirstTokenAt = time.Unix(0, record.firstTokenAt)
 		}
 		if record.outputTokens > 0 && record.firstTokenAt != 0 && record.lastTokenAt > record.firstTokenAt {
-			window := time.Duration(record.lastTokenAt - record.firstTokenAt)
+			window := time.Duration(max(now.UnixNano(), record.lastTokenAt) - record.firstTokenAt)
 			snapshot.OutputTPS = float64(record.outputTokens) / window.Seconds()
 		}
 		record.mu.Unlock()
@@ -178,4 +198,51 @@ func (tracker *InflightTracker) Snapshot() []InflightSnapshot {
 		return out[left].ID < out[right].ID
 	})
 	return out
+}
+
+// Retain deltas independently of active requests. A complete short stream may
+// start and finish between two monitor ticks. No request or key identifiers.
+type OutputResource struct{ RouteID, BackendID string }
+type outputBucket struct {
+	tick   int64
+	tokens map[OutputResource]int64
+}
+
+const outputResolution = 100 * time.Millisecond
+
+func (tracker *InflightTracker) addOutput(resource OutputResource, delta int64, at time.Time) {
+	if tracker == nil || delta <= 0 {
+		return
+	}
+	tick := at.UnixNano() / int64(outputResolution)
+	tracker.outputMu.Lock()
+	defer tracker.outputMu.Unlock()
+	bucket := &tracker.output[uint64(tick)%uint64(len(tracker.output))]
+	if bucket.tokens == nil || bucket.tick < tick {
+		*bucket = outputBucket{tick, make(map[OutputResource]int64)}
+	}
+	if bucket.tick == tick {
+		bucket.tokens[resource] += delta
+	}
+}
+
+// OutputRates returns observed output tokens/s over the trailing ten seconds.
+func (tracker *InflightTracker) OutputRates(now time.Time) map[OutputResource]float64 {
+	if tracker == nil {
+		return nil
+	}
+	tick := now.UnixNano() / int64(outputResolution)
+	rates := make(map[OutputResource]float64)
+	seconds := (time.Duration(len(tracker.output)) * outputResolution).Seconds()
+	tracker.outputMu.Lock()
+	defer tracker.outputMu.Unlock()
+	for _, bucket := range tracker.output {
+		if bucket.tick <= tick-int64(len(tracker.output)) || bucket.tick > tick {
+			continue
+		}
+		for key, tokens := range bucket.tokens {
+			rates[key] += float64(tokens) / seconds
+		}
+	}
+	return rates
 }

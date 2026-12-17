@@ -277,11 +277,15 @@ func (s *responseRelay) consume(raw []byte) error {
 		return e
 	}
 	s.prompt.observe(meta)
+	s.obs.CachedInputTokens = s.prompt.cachedRead()
 	if meta.complete() {
 		s.obs.InputTokens = in
 		s.obs.OutputTokens = out
 		s.obs.UsageObserved = true
-		s.observeProgress()
+		s.obs.usageSummary = len(choices) == 0
+		if s.track != nil {
+			s.track.observeUsage(out, in, s.now())
+		}
 	}
 	if len(choices) == 0 {
 		return nil
@@ -300,6 +304,10 @@ func (s *responseRelay) consume(raw []byte) error {
 	}
 	// Local backends stream private reasoning before their answer or tool call.
 	for _, k := range []string{"reasoning_content", "reasoning", "reasoning_text"} {
+		if a := d[k]; s.stream && len(a) > 2 && a[0] == '"' {
+			s.obs.delivered(s.now())
+			s.observeProgress()
+		}
 		if a := d[k]; a != nil && a[0] != '"' && string(a) != "null" {
 			return errInvalidUpstreamResponse
 		}

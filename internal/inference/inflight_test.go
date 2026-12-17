@@ -41,7 +41,7 @@ func TestInflightTrackerObservesProgressAndFinish(t *testing.T) {
 	// 输出累计读数不回退；观测窗口推进后速率为 累计/窗口 = 80/1s。
 	record.Observe(30, 0, false, start.Add(2*time.Second))
 	record.Observe(80, 0, false, start.Add(2*time.Second))
-	state = tracker.Snapshot()[0]
+	state = tracker.SnapshotAt(start.Add(2 * time.Second))[0]
 	if state.OutputTokens != 80 {
 		t.Fatalf("output tokens = %d", state.OutputTokens)
 	}

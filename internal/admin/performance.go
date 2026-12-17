@@ -16,10 +16,7 @@ type resourcePerformance struct {
 	Inflight  int      `json:"inflight"`
 	TTFT      *float64 `json:"ttft_ms"`
 	OutputTPS *float64 `json:"output_tps"`
-	// OutputTPSTotal 是「总输出速度」：所有在途流瞬时速率之和（按交付
-	// 时刻口径逐请求推进后求和）的最近 10 秒滑动窗口均值（0.2.10，
-	// 平滑轮询间隙与单点闪跳）。OutputTPS 则是调度器对单流速率的
-	// EWMA 均值——两者口径不同，展示位置不得混用。
+	// OutputTPSTotal tracks measured token deltas, independent of scheduler EWMA.
 	OutputTPSTotal *float64 `json:"output_tps_total"`
 }
 type observedLoad struct {
@@ -62,55 +59,10 @@ type PerformanceMonitor struct {
 	sampleMu sync.Mutex // 串行化定时采样和管理端补采。
 	mu       sync.RWMutex
 	frames   [60]*performanceFrame
-	// tpsWindows 维护每个资源「总输出速度」的最近 10 秒滑动窗口样本，
-	// sampleMu 保护写入，HTTP 历史读取只访问已发布的不可变帧。
-	tpsWindows map[identity][]tpsSample
-}
-
-const (
-	// 采样频率 1Hz：16 个样本 ≥ 10 秒窗口 + 时钟抖动余量。
-	tpsWindowCapacity = 16
-	tpsWindowDuration = 10 * time.Second
-)
-
-type tpsSample struct {
-	at    int64
-	value float64
-}
-
-// pruneTPSWindow 丢弃滚出窗口的旧样本，并在超容量时丢弃最旧样本。
-func pruneTPSWindow(window []tpsSample, nowMillis int64) []tpsSample {
-	cutoff := nowMillis - tpsWindowDuration.Milliseconds()
-	start := 0
-	for start < len(window) && window[start].at <= cutoff {
-		start++
-	}
-	window = window[start:]
-	if len(window) > tpsWindowCapacity {
-		window = window[len(window)-tpsWindowCapacity:]
-	}
-	return window
-}
-
-// tpsWindowMean 返回窗口内样本均值；窗口为空或均值 ≤0 返回 nil
-// （语义与旧瞬时口径一致：真无流量时展示为空/零）。
-func tpsWindowMean(window []tpsSample) *float64 {
-	if len(window) == 0 {
-		return nil
-	}
-	var sum float64
-	for _, sample := range window {
-		sum += sample.value
-	}
-	mean := sum / float64(len(window))
-	if mean <= 0 {
-		return nil
-	}
-	return &mean
 }
 
 func NewPerformanceMonitor(c *catalog.Repository, b *scheduler.Broker, inflight *inference.InflightTracker) *PerformanceMonitor {
-	return &PerformanceMonitor{catalog: c, broker: b, inflight: inflight, tpsWindows: make(map[identity][]tpsSample)}
+	return &PerformanceMonitor{catalog: c, broker: b, inflight: inflight}
 }
 func (m *PerformanceMonitor) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
@@ -169,30 +121,25 @@ func (m *PerformanceMonitor) collect(ctx context.Context, now time.Time) (perfor
 			values[k] = v
 		}
 	}
-	// 总输出速度 = 所有在途流瞬时速率之和。调度器内部的 EWMA 只描述
-	// 单流均值并参与打分，这里只读聚合、不改写内部状态。
-	for _, s := range m.inflight.Snapshot() {
-		if s.OutputTPS <= 0 {
-			continue
-		}
+	for s, rate := range m.inflight.OutputRates(now) {
 		for _, k := range []identity{{"route", s.RouteID}, {"backend", s.BackendID}} {
 			v := values[k]
-			v.tpsTotal += s.OutputTPS
+			v.tpsTotal += rate
 			values[k] = v
 		}
 	}
-	nextWindows := make(map[identity][]tpsSample, len(resources))
 	result := make([]resourcePerformance, 0, len(resources))
 	for _, res := range resources {
 		id := identity{res.Kind, res.ID}
 		v := values[id]
-		// 每秒为目录内每个资源记录一个样本（含 0），窗口均值随流量
-		// 退潮自然衰减；10 秒前的样本滚出窗口。
-		nextWindows[id] = pruneTPSWindow(append(m.tpsWindows[id], tpsSample{now.UnixMilli(), v.tpsTotal}), now.UnixMilli())
-		tpsTotal := tpsWindowMean(nextWindows[id])
+		var tpsTotal *float64
+		if v.tpsTotal > 0 {
+			total := v.tpsTotal
+			tpsTotal = &total
+		}
 		result = append(result, resourcePerformance{res, v.inflight, measuredAverage(v.ttftSum, v.ttftWeight), measuredAverage(v.tpsSum, v.tpsWeight), tpsTotal})
 	}
-	m.tpsWindows = nextWindows
+
 	return performanceFrame{now.UnixMilli(), m.broker.QueueSnapshot().Waiting, inflight, result}, nil
 }
 

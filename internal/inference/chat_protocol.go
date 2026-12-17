@@ -37,6 +37,7 @@ type chatRequest struct {
 	ClientThinking      *clientThinking  `json:"thinking,omitempty"`
 	ClientReasoning     *clientReasoning `json:"reasoning,omitempty"`
 	media               chatMedia
+	continuousUsage     bool
 	PromptCacheKey      string            `json:"prompt_cache_key,omitempty"`
 	ThinkingTokenBudget *int              `json:"thinking_token_budget,omitempty"`
 	ThinkingBudget      *int              `json:"thinking_budget_tokens,omitempty"`
@@ -89,7 +90,8 @@ func (r chatRequest) usesTools() bool {
 }
 
 type streamOptions struct {
-	IncludeUsage bool `json:"include_usage,omitempty"`
+	IncludeUsage    bool `json:"include_usage,omitempty"`
+	ContinuousUsage bool `json:"continuous_usage_stats,omitempty"`
 }
 
 var errRequestTooLarge = errors.New("request exceeds gateway size limit")
@@ -275,7 +277,7 @@ func rewriteChatModel(request chatRequest, upstreamModel string) ([]byte, error)
 
 func rewriteChatUpstreamRequest(request chatRequest, upstreamModel string) ([]byte, error) {
 	if request.Stream {
-		request.StreamOptions = &streamOptions{IncludeUsage: true}
+		request.StreamOptions = &streamOptions{IncludeUsage: true, ContinuousUsage: request.continuousUsage}
 	}
 	return rewriteChatModel(request, upstreamModel)
 }

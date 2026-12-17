@@ -74,6 +74,7 @@ func validThinking(r chatRequest) bool {
 }
 
 func rewriteThinkingChat(r chatRequest, t catalog.DispatchTarget, agent string) ([]byte, error) {
+	r.continuousUsage = t.Provider == catalog.ProviderVLLM
 	// Apply harness-specific defaults only to DSH requests.
 	dsh := isDSH(agent)
 	name := strings.ToLower(path.Base(t.UpstreamModelID))

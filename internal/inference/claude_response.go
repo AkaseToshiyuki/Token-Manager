@@ -20,10 +20,12 @@ type openAIClaudeChoice struct {
 		ToolCalls json.RawMessage `json:"tool_calls"`
 	} `json:"message"`
 	Delta struct {
-		Content      *string         `json:"content"`
-		Role         string          `json:"role"`
-		ToolCalls    json.RawMessage `json:"tool_calls"`
-		FunctionCall json.RawMessage `json:"function_call"`
+		Content          *string         `json:"content"`
+		Reasoning        string          `json:"reasoning"`
+		ReasoningContent string          `json:"reasoning_content"`
+		Role             string          `json:"role"`
+		ToolCalls        json.RawMessage `json:"tool_calls"`
+		FunctionCall     json.RawMessage `json:"function_call"`
 	} `json:"delta"`
 	FinishReason *string `json:"finish_reason"`
 }
@@ -209,6 +211,7 @@ func (state *claudeStreamState) consume(raw []byte) error {
 			state.observation.InputTokens = input
 			state.observation.OutputTokens = output
 			state.observation.UsageObserved = true
+			state.observation.usageSummary = len(chunk.Choices) == 0
 		} else if !state.observation.UsageObserved {
 			state.observation.OutputTokens = state.outputTokens
 		}
@@ -225,10 +228,11 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		}); err != nil {
 			return err
 		}
-		// message_start 即首帧：推理模型可能长时间只有 reasoning delta，
-		// 计时口径与 chat 路径对齐，避免 TTFT 缺测。
-		state.observation.delivered(state.now())
+
 		state.opened = true
+	}
+	if chunk.Usage.complete() {
+		state.track.observeUsage(output, input, state.now())
 	}
 	if len(chunk.Choices) == 0 {
 		return nil
@@ -237,6 +241,10 @@ func (state *claudeStreamState) consume(raw []byte) error {
 	if state.finishReason != nil || unsupportedClaudeField(choice.Delta.FunctionCall) ||
 		choice.Delta.Role != "" && choice.Delta.Role != "assistant" {
 		return errInvalidUpstreamResponse
+	}
+	if choice.Delta.Reasoning != "" || choice.Delta.ReasoningContent != "" {
+		state.observation.delivered(state.now())
+		observeProgress([]*InflightRecord{state.track}, state.observation, state.observation.LastTokenAt)
 	}
 	if choice.Delta.Content != nil && *choice.Delta.Content != "" {
 		if len(state.calls) > 0 {
@@ -341,6 +349,7 @@ func (state *claudeStreamState) write(event string, value any) error {
 	}
 	if event == "content_block_delta" {
 		state.observation.delivered(state.now())
+		observeProgress([]*InflightRecord{state.track}, state.observation, state.observation.LastTokenAt)
 	}
 	return nil
 }

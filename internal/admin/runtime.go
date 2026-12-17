@@ -95,7 +95,7 @@ func (handler *handler) getRuntimeInflight(response http.ResponseWriter, request
 // the catalog/key names into one dashboard payload.
 func (handler *handler) runtimeSnapshot(ctx context.Context, now time.Time) (runtimeInflightResponse, error) {
 	targets := handler.runtimePressure.Snapshot()
-	requests := handler.options.Inflight.Snapshot()
+	requests := handler.options.Inflight.SnapshotAt(now)
 	waiters := handler.runtimePressure.Waiters()
 	var keyNames, routeNames map[string]string
 	var err error

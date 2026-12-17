@@ -131,5 +131,5 @@ func translateClaude(request claudeRequest) (chatRequest, error) {
 }
 
 func rewriteClaudeRequest(request claudeRequest, upstreamModel string) ([]byte, error) {
-	return rewriteChatModel(request.translated, upstreamModel)
+	return rewriteChatUpstreamRequest(request.translated, upstreamModel)
 }
