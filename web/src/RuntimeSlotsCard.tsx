@@ -54,15 +54,9 @@ export default function RuntimeSlotsCard({
             <tr>
               <th>逻辑路由</th>
               <th>来源 API Key</th>
-              <th>
-                输入 Token
-                <small>（未结束时为估算）</small>
-              </th>
+              <th>输入 Token</th>
               <th>输出 Token</th>
-              <th>
-                首 Token 延迟
-                <small>（进行中）</small>
-              </th>
+              <th>首 Token 延迟</th>
               <th>输出速度</th>
             </tr>
           </thead>
@@ -93,7 +87,11 @@ export default function RuntimeSlotsCard({
                       {request.input_observed ? '' : '~'}
                       {integer(request.input_tokens)}
                     </td>
-                    <td>{integer(request.output_tokens)}</td>
+                    <td>
+                      {request.input_observed || request.output_tokens > 0
+                        ? integer(request.output_tokens)
+                        : '—'}
+                    </td>
                     <td>
                       {request.first_token_ms === null
                         ? '—'

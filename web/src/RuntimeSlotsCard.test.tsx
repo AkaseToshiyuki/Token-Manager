@@ -61,6 +61,14 @@ describe('RuntimeSlotsCard', () => {
     expect(screen.getByText('12.5 tok/s')).toBeTruthy();
   });
 
+  it('区分未上报和实测为零的输出', () => {
+    const data = snapshot();
+    for (const row of data.routes[0].requests) row.output_tokens = 0;
+    render(<RuntimeSlotsCard snapshot={data} onReorder={vi.fn()} />);
+    expect(screen.getByText('Key 0').closest('tr')?.cells[3].textContent).toBe('0');
+    expect(screen.getByText('Key 1').closest('tr')?.cells[3].textContent).toBe('—');
+  });
+
   it('无排队时显示无等待队列空态', () => {
     render(<RuntimeSlotsCard snapshot={snapshot()} onReorder={vi.fn()} />);
     expect(screen.getByText('无等待队列')).toBeTruthy();

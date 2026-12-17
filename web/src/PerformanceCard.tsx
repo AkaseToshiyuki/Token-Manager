@@ -8,9 +8,7 @@ const states: Record<string, string> = {
   unavailable: '不可用',
   disabled: '停用',
 };
-// output_tps_total 是所有在途流瞬时速率之和（总体口径），后端为 0.2.7 新增
-// 字段；旧后端缺失时按 null 处理。output_tps 是调度器单流速率的 EWMA 均值，
-// 两者口径不同，展示位不得混用。
+// 总速率按 10 秒输出增量计算，单流为调度器的历史平滑值。
 type CardMetric = PerformanceMetric | 'output_tps_total';
 const metrics: { key: CardMetric; label: string }[] = [
   { key: 'inflight', label: '在途' },
@@ -19,7 +17,7 @@ const metrics: { key: CardMetric; label: string }[] = [
   { key: 'output_tokens', label: '输出 Token/分' },
   { key: 'ttft_ms', label: '首 Token 均值' },
   { key: 'output_tps_total', label: '总速率 · 10 秒均值' },
-  { key: 'output_tps', label: '单流均值' },
+  { key: 'output_tps', label: '单流历史均值' },
 ];
 const integer = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 });
 function metricValue(key: CardMetric, value: number | null) {
@@ -87,7 +85,7 @@ export default function PerformanceCard({ snapshot }: { snapshot: PerformanceSna
     <section className="panel performance-card" aria-label="性能监测">
       <div className="panel__heading">
         <h2>性能监测</h2>
-        <small>最近 1 分钟</small>
+        <small>最近 1 分钟 · Token 按结算统计</small>
       </div>
       {snapshot && (
         <div className="perf-global">
