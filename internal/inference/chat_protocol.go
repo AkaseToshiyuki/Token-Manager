@@ -34,6 +34,8 @@ type clientReasoning struct {
 	Enabled *bool  `json:"enabled,omitempty"`
 }
 type chatRequest struct {
+	patchTool           bool
+	responseNames       map[string]responseToolName
 	ClientThinking      *clientThinking  `json:"thinking,omitempty"`
 	ClientReasoning     *clientReasoning `json:"reasoning,omitempty"`
 	media               chatMedia

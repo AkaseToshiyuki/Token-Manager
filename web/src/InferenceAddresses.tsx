@@ -80,6 +80,14 @@ export default function InferenceAddresses({
                 </dd>
                 {scope === 'openai' && (
                   <>
+                    <dt>Codex</dt>
+                    <dd>
+                      <code>
+                        {base}
+                        <wbr />
+                        /responses
+                      </code>
+                    </dd>
                     <dt>速度统计</dt>
                     <dd>
                       <code>
