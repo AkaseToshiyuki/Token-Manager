@@ -49,7 +49,7 @@ Claude 文本 SSE：上游只在末尾提供输入 usage 时，终态 `message_d
 - 新目标省略 `max_concurrency` 或指定 `auto_concurrency: true` 时使用后端上报容量，缺少有效上报时取 1。显式手动上限范围为 1–1024。读取目标时 `max_concurrency` 为当前生效值，`auto_concurrency` 标识其模式。
 - `labels`：规划；首个 schema 不接受未定义标签。
 
-管理员提交目标集合即明确确认这些物理模型对调用方语义等价。保存时必须验证 PhysicalModel 对应的 Backend 尚未归档；目标可以暂时 unavailable 或 Backend disabled，以保留配置，但 LogicalModel 只有在至少一个目标的 Backend enabled、健康未熔断且 PhysicalModel available 时才可向推理面枚举。
+管理员提交目标集合即明确确认这些物理模型对调用方语义等价。保存时必须验证 PhysicalModel 对应的 Backend 尚未归档；暂时探测失败或禁用后端时保留绑定。确认下线后删除目标，显式指定目标的规则保持原有范围，缺少目标时需重新选择，但 LogicalModel 只有在至少一个目标的 Backend enabled、健康未熔断且 PhysicalModel available 时才可向推理面枚举。
 
 PATCH 对目标使用完整集合替换，并与 LogicalModel revision 在同一事务中 CAS。禁止用多次独立写入形成调用方可观察到的半配置。
 

@@ -180,6 +180,20 @@ export default function RouteRulesEditor({
             target
           />
           <div className="rule-targets">
+            {r.target_ids.some((id) => !targets.some((t) => t.id === id)) && (
+              <button
+                type="button"
+                className="text-button"
+                disabled={disabled}
+                onClick={() =>
+                  update(i, {
+                    target_ids: r.target_ids.filter((id) => targets.some((t) => t.id === id)),
+                  })
+                }
+              >
+                清除失效目标
+              </button>
+            )}
             {targets.map((t) => (
               <label key={t.id}>
                 <input

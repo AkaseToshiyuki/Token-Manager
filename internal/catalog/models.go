@@ -121,6 +121,10 @@ ON CONFLICT(backend_id, upstream_model_id) DO UPDATE SET
 			return fmt.Errorf("reconcile PhysicalModel: %w", err)
 		}
 	}
+	// Only the rows not refreshed by the complete snapshot remain marked.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM physical_models WHERE backend_id = ? AND availability = 'unavailable'`, backendID); err != nil {
+		return fmt.Errorf("remove retired physical models: %w", err)
+	}
 	return nil
 }
 

@@ -411,7 +411,7 @@ llama.cpp 的 503 loading、传输/TLS/timeout、5xx 和无效必需结构为 ha
 
 1. 新 id 插入为 available，并设置 first/last seen。
 2. 已存在 id 更新 last seen 并恢复 available。
-3. 上一个成功快照中存在、本次缺失的 id 标为 unavailable，保留原记录并设置 unavailable time。
+3. 成功完整快照中缺失的模型以及归档后端的实例在事务内删除，同时移除路由目标并更新逻辑模型修订号。计量外键只保留历史所需的内部 ID。
 4. 失败、超时、取消、过大、重复 id 或畸形响应不改变旧模型 availability。
 
 周期发现默认每 60 秒执行并带 ±20% jitter；管理员 probe 立即执行。首切片不从模型名称推断 tools、vision、context length 或其他能力。
@@ -708,8 +708,8 @@ Bearer 输入在每次测试或提交完成后清空。编辑时资源只显示�
 ### 11.6 Discovery 对账测试
 
 - 首次插入、重复快照幂等、last seen 更新。
-- 成功快照缺失模型后标记 unavailable，不删除。
-- unavailable 模型再次出现后恢复。
+- 完整快照缺失的模型从目录删除，保留账单和请求历史。
+- 重新发现同名模型时分配新 ID，需重新绑定路由。
 - timeout、取消、5xx、invalid/partial JSON 不改变旧 availability。
 - 模型 id 大小写不同视为不同模型。
 - 一次事务中的模型更新或 audit 失败全部回滚。

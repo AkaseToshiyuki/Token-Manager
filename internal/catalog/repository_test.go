@@ -297,7 +297,7 @@ INSERT INTO backend_health_events (
 	}
 	for table, want := range map[string]int{
 		"backend_credentials":   1,
-		"physical_models":       1,
+		"physical_models":       0,
 		"backend_health":        1,
 		"backend_health_events": 3,
 		"provider_evidence":     1,

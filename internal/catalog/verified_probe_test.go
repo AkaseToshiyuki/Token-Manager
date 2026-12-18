@@ -303,7 +303,7 @@ func TestVerifiedProbeNewOriginAllowsEqualDurableMillisecond(t *testing.T) {
 		t.Fatal(err)
 	}
 	byID := modelsByUpstreamID(models)
-	if byID["new-origin"].Availability != ModelAvailable || byID["old-origin"].Availability != ModelUnavailable {
+	if byID["new-origin"].Availability != ModelAvailable || len(byID) != 1 {
 		t.Fatalf("new-origin models = %+v", models)
 	}
 }

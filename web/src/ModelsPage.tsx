@@ -113,7 +113,6 @@ function ModelEditor({
   const [rules, setRules] = useState<RouteRule[]>(editing?.rules ?? []);
   const [showRules, setShowRules] = useState(false);
   const [filter, setFilter] = useState('');
-  const [showUnavailable, setShowUnavailable] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -131,11 +130,11 @@ function ModelEditor({
     return options.filter((option) => {
       const { backend, model } = option;
       return (
-        (isAvailableInstance(option) || targets[model.id]?.selected || showUnavailable) &&
+        (isAvailableInstance(option) || targets[model.id]?.selected) &&
         `${backend.name} ${model.upstream_model_id}`.toLocaleLowerCase().includes(query)
       );
     });
-  }, [filter, options, targets, showUnavailable]);
+  }, [filter, options, targets]);
 
   const setTarget = (id: string, patch: Partial<TargetDraft>) => {
     setTargets((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
@@ -295,18 +294,6 @@ function ModelEditor({
           <div className="target-picker__heading">
             <div>
               <h3>选择物理模型</h3>
-              {options.some(
-                (option) => !isAvailableInstance(option) && !targets[option.model.id]?.selected,
-              ) && (
-                <button
-                  type="button"
-                  className="text-button"
-                  aria-pressed={showUnavailable}
-                  onClick={() => setShowUnavailable(!showUnavailable)}
-                >
-                  {showUnavailable ? '收起不可用实例' : '显示不可用实例'}
-                </button>
-              )}
               {Object.values(targets).some((t) => t.selected && t.maxConcurrency !== '') && (
                 <button
                   type="button"
@@ -561,7 +548,9 @@ export default function ModelsPage() {
             missing.push(backend.name);
             return [];
           }
-          return result.value.map((model) => ({ backend, model }));
+          return result.value
+            .filter((model) => model.availability === 'available')
+            .map((model) => ({ backend, model }));
         });
         setPhysical(
           options.sort((l, r) =>
@@ -761,6 +750,7 @@ export default function ModelsPage() {
                   </span>
                 </div>
                 <div className="model-targets">
+                  {resource.targets.length === 0 && <small>暂无路由目标</small>}
                   {resource.targets.map((target) => (
                     <span
                       className={
