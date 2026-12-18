@@ -24,7 +24,7 @@ const (
 	defaultIdleConnTimeout       = 30 * time.Second
 	defaultMaxResponseHeaders    = 64 << 10
 	maximumProbeBodyBytes        = 2 << 20
-	maximumInferenceBodyBytes    = 17 << 20 // 16 MiB Chat input plus room for upstream JSON rewriting
+	MaxInferenceBodyBytes        = 17 << 20 // 16 MiB Chat input plus room for upstream JSON rewriting
 	maximumBearerTokenBytes      = 4096
 	maximumInferenceDuration     = 10 * time.Minute
 	probeUserAgent               = "TokenManager/1"
@@ -152,10 +152,8 @@ func New(ctx context.Context, rawBaseURL string, options Options) (*Client, erro
 		MaxResponseHeaderBytes: options.MaxResponseHeaderBytes,
 	}
 	client.transport = transport
-	// 流式推理专用的共享 transport：响应头超时放宽到推理上限。复用同一
-	// 连接池使 keep-alive/TLS 连接跨请求存活；此前每次请求 Clone 独立
-	// transport 并在请求结束关闭，连接永远无法复用。字段仅在构造期写入，
-	// 并发只读安全。
+	// PostStream shares this transport for the lifetime of this client.
+	// The inference gateway scopes each client to one dispatch attempt.
 	client.stream = transport.Clone()
 	client.stream.ResponseHeaderTimeout = maximumInferenceDuration
 	client.http = &http.Client{
@@ -257,7 +255,7 @@ func (client *Client) PostStream(
 	callback func(StreamingResponse) error,
 ) error {
 	if client == nil || client.transport == nil || client.stream == nil || ctx == nil || callback == nil ||
-		len(input.JSONBody) == 0 || len(input.JSONBody) > maximumInferenceBodyBytes {
+		len(input.JSONBody) == 0 || len(input.JSONBody) > MaxInferenceBodyBytes {
 		return newError(CodeInvalidRequest)
 	}
 	deadline, ok := ctx.Deadline()

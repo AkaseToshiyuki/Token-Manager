@@ -120,7 +120,7 @@ func TestPostStreamRejectsUnboundedOrMutableRequestShapesBeforeNetwork(t *testin
 		{name: "query", ctx: deadlineContext(t, time.Second), request: StreamingRequest{Path: "/v1/chat/completions?secret=x", JSONBody: []byte(`{}`)}},
 		{name: "wrong path", ctx: deadlineContext(t, time.Second), request: StreamingRequest{Path: "/v1/models", JSONBody: []byte(`{}`)}},
 		{name: "empty body", ctx: deadlineContext(t, time.Second), request: StreamingRequest{Path: "/v1/chat/completions"}},
-		{name: "large body", ctx: deadlineContext(t, time.Second), request: StreamingRequest{Path: "/v1/chat/completions", JSONBody: make([]byte, maximumInferenceBodyBytes+1)}},
+		{name: "large body", ctx: deadlineContext(t, time.Second), request: StreamingRequest{Path: "/v1/chat/completions", JSONBody: make([]byte, MaxInferenceBodyBytes+1)}},
 		{name: "unsafe bearer", ctx: deadlineContext(t, time.Second), request: StreamingRequest{Path: "/v1/chat/completions", JSONBody: []byte(`{}`), BearerToken: []byte("line\nbreak")}},
 	}
 	for _, test := range tests {

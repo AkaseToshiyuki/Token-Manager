@@ -37,3 +37,18 @@ DSH 在 Chat 流中请求 include_usage。网关对外公布含完整输入和�
 DSH 自定义 OpenAI 提供方将 Low、Medium、High 作为 reasoning_effort 发送。设置中的 Off 不填 API 值时，DSH 0.2.1-rc.5 会省略该字段。对于携带 deepseek-harness 用户代理、派发到 vLLM / SGLang 的 Qwen3 系列请求，网关把这种省略转成 Qwen 模板的 enable_thinking=false；非 Off 档保留原始 effort 并开启模板思考。显式布尔开关可来自 Qwen 线格式或受限 chat_template_kwargs。原生模型和模板决定各档实际计算量。其他客户端省略思考设置时沿用后端默认值。
 
 Qwen3.8-Flash-Next 的当前模板只接受 low、medium、xhigh，DSH 的 High 对应该模板的 xhigh。固定 Thinking、Instruct-2507 和 Coder 变体保留各自模板行为。vLLM 上 DeepSeek-V3.1 系列使用模板的 thinking 布尔开关。llama.cpp 单模型读取 /props 的 chat_template_caps.reasoning_effort_levels；支持的档位发送 reasoning_effort。对于可切换的 Qwen3 模板，缺少原生强度档时沿用 llama.cpp 网页的 thinking_budget_tokens：Low 512、Medium 2048、High 8192。Off 发送 enable_thinking=false。[llama.cpp 网页请求实现](https://github.com/ggml-org/llama.cpp/blob/b12734/ui/apps/chat/src/lib/services/chat.service.ts)
+
+## vLLM DeepSeek V4.1 Flash
+
+TokenManager 0.2.12 按物理模型名匹配 DeepSeek-V4.1-Flash 和带版本后缀的变体。DSH 自定义 Chat Completions 提供方使用逻辑模型名。上下文取已授权模型的 `context_length`，最大输出由客户端设置，两个值合计受实际上下文窗口约束。仅该窗口和输出预算可由 DSH 发现插件解析，输入类型与档位还需在客户端设置。
+
+| DSH 发送值 | 发往 vLLM |
+|---|---|
+| 显式 `none`、`off` 或关闭开关 | `reasoning_effort=none` 且模板 `thinking=false` |
+| `minimal`、`low` | `low` |
+| `medium`、DSH 未指定档位 | 模板 `thinking=true` 和数值 `reasoning_effort=50`，网关选用 1–100 的中间值 |
+| `high`、`xhigh`、`max` | 保留对应原生档位 |
+
+DSH 0.2.1-rc.5 自定义提供方将空白 Off 映射省略，和未指定档位在请求上无法区分。需要强制关闭时将 Off 的 API 值设为 `none`。仅在 DSH 客户端未传任何开关时应用默认中档，其他客户端保留上游默认值。
+
+仅当 DSH Chat 的全部可用目标都是此系列、没有自定义路由规则，且缺少视觉能力时，允许纯文字续问沿用有图片的历史。历史图片在原位置改为缺图标记，保留文字、工具调用和 ID，重新计算输入与配额。当前用户消息仍含图、含视频、其他客户端或其他模型时维持能力筛选。支持图片的目标仍接收原图。使用纯文字部署时，DSH 的输入类型只选文本。

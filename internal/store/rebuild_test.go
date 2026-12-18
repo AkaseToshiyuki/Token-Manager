@@ -203,3 +203,53 @@ UPDATE logical_models SET archived_at=2,enabled=0,revision=2,updated_at=2 WHERE 
 		}
 	}
 }
+
+func TestRetiredPhysicalModelUpgrade(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("PRAGMA foreign_keys=ON"); err != nil {
+		t.Fatal(err)
+	}
+	if err = Migrate(ctx, db, testMigrationsThrough(t, 35)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+ INSERT INTO backends(id,name,base_url,configured_provider,enabled,revision,created_at,updated_at) VALUES('b','fixture','http://localhost:8000','vllm',0,1,1,1);
+ INSERT INTO physical_models(id,backend_id,upstream_model_id,availability,first_seen_at,last_seen_at) VALUES('old','b','old','unavailable',1,1),('live','b','live','available',1,1);
+ INSERT INTO logical_models(id,name,enabled,revision,created_at,updated_at) VALUES('l','fixture',1,1,1,1);
+ INSERT INTO route_targets(logical_model_id,physical_model_id,enabled,weight,max_concurrency,created_at,updated_at) VALUES('l','old',1,100,2,1,1),('l','live',1,100,2,1,1);
+ INSERT INTO api_keys(id,name,public_id,priority,status,revision,created_at,updated_at) VALUES('k','fixture','AbCdEfGhIjKlMnOp',3,'active',1,1,1);
+ INSERT INTO logical_requests(id,api_key_id,api_key_revision,protocol,endpoint,logical_model_id,priority,status,accepted_at,queued_at) VALUES('r','k',1,'openai','chat_completions','l',1,'queued',1,1);
+ INSERT INTO backend_attempts(id,request_id,attempt_index,backend_id,backend_revision,physical_model_id,status,started_at,completed_at) VALUES('a','r',1,'b',1,'old','succeeded',1,2);
+ INSERT INTO usage_records VALUES('r','k','l','b','old',23,2,25,'upstream','exact',2,11);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = Migrate(ctx, db, testMigrationMap(t)); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]int{
+		"SELECT count(*) FROM physical_models WHERE id='old'":                         0,
+		"SELECT count(*) FROM route_targets WHERE physical_model_id='old'":            0,
+		"SELECT count(*) FROM route_targets WHERE physical_model_id='live'":           1,
+		"SELECT revision FROM logical_models WHERE id='l'":                            2,
+		"SELECT count(*) FROM backend_attempts WHERE physical_model_id='old'":         1,
+		"SELECT cached_input_tokens FROM usage_records WHERE physical_model_id='old'": 11,
+		"SELECT count(*) FROM pragma_foreign_key_check":                               0,
+	} {
+		var got int
+		if err = db.QueryRow(query).Scan(&got); err != nil || got != want {
+			t.Fatalf("%s got %d want %d: %v", query, got, want, err)
+		}
+	}
+	for _, stmt := range []string{"DELETE FROM backend_attempts", "DELETE FROM usage_records", "UPDATE usage_records SET cached_input_tokens=0"} {
+		if _, err = db.Exec(stmt); err == nil {
+			t.Fatalf("missing guard %s", stmt)
+		}
+	}
+}

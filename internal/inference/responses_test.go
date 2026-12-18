@@ -220,3 +220,54 @@ func TestResponsesTruncatedToolIsIncomplete(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsesCodexTools(t *testing.T) {
+	const fn = `{"type":"function","name":"read","parameters":{"type":"object"}}`
+	const ns = `{"type":"namespace","name":"repo","tools":[` + fn + `]}`
+	const patch = `{"type":"custom","name":"apply_patch","format":{"type":"grammar","syntax":"lark","definition":"fixture"}}`
+	const tools = `"tools":[` + fn + `,` + ns + `,` + patch + `]`
+	const choice = `"tool_choice":{"type":"function","namespace":"repo","name":"read"}`
+	const body = `{"model":"m","input":"x",` + tools + `,` + choice + `}`
+	c, _, err := translateResponses([]byte(body))
+	if err != nil || len(c.Tools) != 3 || c.Tools[0].Function.Name != "read" || c.Tools[1].Function.Name != "ns4_repo_read" || !strings.Contains(string(c.ToolChoice), "ns4_repo_read") {
+		t.Fatalf("tool mapping: %v", err)
+	}
+	for _, bad := range []string{strings.Replace(body, fn, `{"type":"function","name":"ns4_repo_read","parameters":{"type":"object"}}`, 1), strings.Replace(body, "repo", "other", 1), strings.Replace(body, "apply_patch", "other", 1)} {
+		if _, _, err := translateResponses([]byte(bad)); err == nil {
+			t.Fatal("accepted invalid or ambiguous tool")
+		}
+	}
+	c.ToolChoice = nil
+	tests := []struct{ name, args, want string }{
+		{"ns4_repo_read", "{}", `"namespace":"repo"`},
+		{"apply_patch", `{"input":"*** Begin Patch\n*** Add File: a\n+x\n*** End Patch"}`, `"type":"custom_tool_call"`},
+		{"apply_patch", `{"input":"broken"}`, ""},
+	}
+	for _, tt := range tests {
+		arg, _ := json.Marshal(tt.args)
+		data := wire(fmt.Sprintf(`{"id":"t","choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":%q,"arguments":%s}}]},"finish_reason":"tool_calls"}]}`, tt.name, arg), "[DONE]")
+		w := httptest.NewRecorder()
+		_, err := forwardResponses(w, upstreamhttp.StreamingResponse{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: strings.NewReader(data)}, "m", true, c, time.Now)
+		out := w.Body.String()
+		if tt.want == "" {
+			if err == nil || strings.Contains(out, "response.custom_tool_call_input.") {
+				t.Fatal("malformed patch emitted")
+			}
+			continue
+		}
+		if err != nil || !strings.Contains(out, tt.want) || !strings.Contains(out, `"call_id":"c"`) || strings.Contains(out, "ns4_repo_read") {
+			t.Fatalf("invalid tool event: %v", err)
+		}
+		if tt.name == "apply_patch" && (!strings.Contains(out, "response.custom_tool_call_input.delta") || !strings.Contains(out, "response.custom_tool_call_input.done") || strings.Contains(out, "response.function_call_arguments.")) {
+			t.Fatal("wrong patch events")
+		}
+	}
+	const replay = `{"model":"m",` + tools + `,"input":[{"role":"user","content":"x"},{"type":"function_call","namespace":"repo","name":"read","call_id":"x","arguments":"{}"},{"type":"function_call_output","call_id":"x","output":"a"},{"type":"custom_tool_call","name":"apply_patch","call_id":"y","input":"*** Begin Patch\n*** End Patch"},{"type":"custom_tool_call_output","call_id":"y","output":"ok"}]}`
+	r, _, err := translateResponses([]byte(replay))
+	if err != nil || len(r.Messages) != 5 || r.Messages[1].ToolCalls[0].Function.Name != "ns4_repo_read" || r.Messages[4].ToolCallID != "y" {
+		t.Fatalf("tool replay: %v", err)
+	}
+	if _, _, err := translateResponses([]byte(strings.Replace(replay, "custom_tool_call_output", "function_call_output", 1))); err == nil {
+		t.Fatal("accepted mismatched output")
+	}
+}

@@ -22,3 +22,18 @@ test('only the granted logical model and verified capacity reach client configur
   for(const unsafe of ['http://example.invalid/v1','http://name:pass@127.0.0.1/v1',base+'?key=bad',base+'/chat/completions']) await assert.rejects(discoverWindow(unsafe,'selected','fixture'));
   assert.equal(seen,before+1);
 });
+
+import {codexProfile} from './codex_profile.mjs';
+test('standalone Codex profile binds Responses to granted metadata and keeps credentials external',()=>{
+  const base='https://example.org/v1';
+  for (const vision of [false,true]){
+    const {config,catalog}=codexProfile(base,{id:'logical',context_length:8192,supports_vision:vision},'/local/models.json');
+    const [m]=JSON.parse(catalog).models;
+    assert.equal(m.context_window,8192);
+    assert.deepEqual(m.input_modalities, vision?['text','image']:['text']);
+    assert.match(config,/model_auto_compact_token_limit = 6553/);
+    assert.match(config,/wire_api = "responses"/);
+    assert.match(config,/env_key = "TOKENMANAGER_API_KEY"/);
+  }
+  assert.throws(()=>codexProfile('https://user@example.org/v1',{id:'m',context_length:1},'x'));
+});

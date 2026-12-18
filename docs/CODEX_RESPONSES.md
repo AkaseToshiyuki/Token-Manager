@@ -4,7 +4,17 @@
 
 支持范围限于无状态本地编码：显式全历史、用户文本及图片输入、文本输出、客户端函数声明、并行工具参数与按 call_id 回传的结果、同步或 SSE 文本响应。网关不执行工具。需要服务端状态、远端工具、原生加密思考回放、专有推理配置或 hosted compaction 的操作明确拒绝；不把这些语义伪装成 Chat。协议参照 [Responses 流式事件](https://developers.openai.com/api/docs/guides/streaming-responses/) 和 [无状态会话](https://developers.openai.com/api/docs/guides/conversation-state/)。
 
-## 使用 Codex CLI（已验收 0.170.0）
+## 0.2.14 独立提供商
+
+使用 Codex 本地客户端的 `model_providers` 和 `wire_api = "responses"`。授权 Key 需要 OpenAI 范围和目标模型的访问权。模型目录从网关获取窗口与图片能力。仅用户授权的客户端函数会转发，支持单层 namespace。网关为其生成确定性的 Chat 函数名，回传时恢复原命名空间、函数名和调用 ID，名称冲突或超限时拒绝。工具仍由客户端执行。思考档位按后端适配，不向客户端伪造加密思考记录。
+
+### 生成独立配置
+
+设定下文三个环境变量后，用 `node scripts/codex_profile.mjs /absolute/path/to/new-directory` 创建专用目录。设置 `CODEX_HOME` 指向该目录后启动 Codex 或 app-server。目录包含 config.toml 和 models.json，使用环境变量读取凭据。不要覆盖日常账户配置。图片能力取自 `supports_vision`，默认推理强度为 medium，可选择 none、low、medium、high、xhigh。切换目标模型后重新生成目录。
+
+Codex 的自由格式 apply_patch 使用单字段函数封装。网关只在完整接收并校验 JSON 和补丁边界后发送自定义工具输入，客户端负责进一步解析、审批和执行。历史结果按原 call_id 续轮。
+
+## 使用 Codex CLI
 
 在信任的终端配置 `TOKENMANAGER_BASE_URL`（OpenAI 推理入口，含 `/v1`）、`TOKENMANAGER_MODEL`（已授权的逻辑模型名）和 `TOKENMANAGER_API_KEY`。不要将密钥作为命令行参数或放入仓库。下面的 bash 示例不会回显密钥：
 
@@ -19,11 +29,11 @@ node scripts/codex_local.mjs
 
 脚本用同一个 Key 查询 `/v1/models`，只采用选中逻辑模型的、全部已知后端配置所支持的 `context_length`；缺失、重复、越界或无授权时拒绝启动，不猜默认值。只接受 HTTPS（必须正常验证证书）或字面回环 IP 的 HTTP，不跟随重定向。远程 HTTP 服务应先用 SSH 转发到回环。脚本仅给当前进程设置 `model_context_window` 和约 80% 的客户端自动压缩阈值，不修改真实配置文件；脚本默认只读沙箱、按需确认，不给工具自动执行权限。`--window` 仅打印窗口，`--exec` 从标准输入读单次任务。
 
-在 Codex 0.170.0，脚本选择 `wire_api="responses"`、禁用 web search、多代理命名空间、goals 和原生推理摘要。基本函数式本地工具（含 shell 接口）仍可声明；权限和执行归客户端管理。手工设置时可参考[官方配置字段](https://developers.openai.com/codex/config-reference/)。在其他版本、模型或后端上，额外的 namespace、custom/apply_patch、托管工具、非文本输入、原生 reasoning 或 Responses 状态 ID 可能被拒绝；本次不提供 WebSocket、`/responses/compact`、保存/检索响应或远程执行工具。Codex 首包携带的 `include:["reasoning.encrypted_content"]` 只表示“如有则返回”；本转换不产生或伪造它，遇到非空上游思考内容明确失败。需要关闭本地后端的显式思考输出或使用非思考模型。是否会自动摘要还取决于客户端的路由/策略及模型能力，不应由目录读取成功推断。
+配置参考[官方自定义模型提供商](https://developers.openai.com/codex/config-advanced/)。连接采用 HTTP SSE，不要求 WebSocket。无状态模式由客户端维护历史和本地压缩。网关不提供 OpenAI 托管搜索、远程执行、服务端会话或加密推理回放。
 
 ## 传输与验证
 
-每个被接纳请求只对 Chat 端点发一次流式调用，含 `stream_options.include_usage`；因此物理后端须支持 OpenAI Chat SSE 和实际所用的工具。同步调用从相同有界分片组装 JSON，流式调用逐事件刷新；窗口、声明、长度终止、工具调用及 usage 分开处理。生成的协议 ID 不使用物理模型名；保留客户端工具原始 call_id、参数字符串与结果关联。文本部分 1 MiB，含图片请求共 16 MiB；每次回复重组文本和工具参数各最多 1 MiB；既有 SSE 单事件及整条流上限仍适用。中途畸形流不会返回成功，断开客户端会取消上游，不做自动重发。
+每个被接纳请求只对 Chat 端点发一次流式调用，含 `stream_options.include_usage`；因此物理后端须支持 OpenAI Chat SSE 和实际所用的工具。同步调用从相同有界分片组装 JSON，流式调用逐事件刷新；窗口、声明、长度终止、工具调用及 usage 分开处理。生成的协议 ID 不使用物理模型名；保留客户端工具原始 call_id、参数字符串与结果关联。文本与图片请求体合计最多 16 MiB；每次回复重组文本和工具参数各最多 1 MiB；既有 SSE 单事件及整条流上限仍适用。中途畸形流不会返回成功，断开客户端会取消上游，不做自动重发。
 
 自动化验收仅访问回环合成上游，不使用真实密钥、生产模型或用户 profile：
 

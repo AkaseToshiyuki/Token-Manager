@@ -5,7 +5,7 @@ import APIKeysPage, { SecretDialog } from './APIKeysPage';
 import InferenceAddresses from './InferenceAddresses';
 
 const initialRaw = `tm_live_AbCdEfGhIjKlMnOp.${'A'.repeat(43)}`;
-const rotatedRaw = `tm_live_AbCdEfGhIjKlMnOp.${'B'.repeat(43)}`;
+const rotatedRaw = `xulabtokenplan_${'A'.repeat(20)}_${'B'.repeat(52)}`;
 
 function resource(overrides: Record<string, unknown> = {}) {
   return {
@@ -69,6 +69,27 @@ function requestURL(input: RequestInfo | URL): string {
 }
 
 describe('API Key management page', () => {
+  it('copies the listener-specific base without credentials and selects it when clipboard access fails', async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+    render(
+      <InferenceAddresses
+        listeners={{
+          openai: { host: '127.0.0.1', port: 9091 },
+          claude: { host: '::1', port: 9092 },
+        }}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: '复制 OpenAI Base URL' }));
+    expect(write).toHaveBeenLastCalledWith('http://127.0.0.1:9091/v1');
+    expect(screen.getByText('已复制')).toBeTruthy();
+    write.mockRejectedValueOnce(new Error('denied'));
+    await user.click(screen.getByRole('button', { name: '复制 Claude Base URL' }));
+    expect(write).toHaveBeenLastCalledWith('http://[::1]:9092');
+    expect(window.getSelection()?.toString()).toBe('http://[::1]:9092');
+    expect(screen.getByText('请手动复制')).toBeTruthy();
+  });
+
   it('shows the gateway loopback address literally without contacting inference', () => {
     const fetcher = vi.fn();
     vi.stubGlobal('fetch', fetcher);

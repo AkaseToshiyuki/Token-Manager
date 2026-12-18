@@ -26,7 +26,7 @@ const MaximumMeteredTokens = int64(1_000_000_000)
 var allowedErrorCodes = map[string]struct{}{
 	"client_canceled": {}, "credential_unavailable": {}, "internal_error": {},
 	"logical_model_not_found": {}, "model_unavailable": {}, "process_interrupted": {},
-	"queue_full": {}, "queue_timeout": {}, "request_timeout": {}, "response_write_failed": {},
+	"concurrency_limit_exceeded": {}, "queue_access_changed": {}, "queue_full": {}, "queue_timeout": {}, "request_timeout": {}, "response_write_failed": {},
 	"upstream_canceled": {}, "upstream_error": {}, "upstream_overloaded": {},
 	"request_too_large": {}, "unsupported_media_type": {}, "context_length_exceeded": {},
 	"image_limit_exceeded": {}, "video_limit_exceeded": {}, "invalid_output_token_limit": {},

@@ -50,3 +50,26 @@ func TestSafeModelMetadataUsesConservativeProviderEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestDeepSeekVisionEvidenceIsBuildSpecific(t *testing.T) {
+	no := false
+	const id = "DeepSeek-V4.1-Flash-1214"
+	for _, c := range []struct {
+		kind     provider.Kind
+		model    string
+		declared *bool
+		want     string
+	}{
+		{provider.KindVLLM, "org/" + id, nil, "supported"},
+		{provider.KindVLLM, id, &no, "unsupported"},
+		{provider.KindVLLM, "DeepSeek-V4.1-Flash-1017", nil, "unknown"},
+		{provider.KindVLLM, id + "-other", nil, "unknown"},
+		{provider.KindGenericOpenAI, id, nil, "unknown"},
+	} {
+		var meta discoveredModelMetadata
+		raw := safeModelMetadata(c.kind, provider.Model{ID: c.model, VisionInput: c.declared})
+		if json.Unmarshal([]byte(raw), &meta) != nil || meta.Capabilities["vision"].State != c.want {
+			t.Fatalf("%s %s: %s", c.kind, c.model, raw)
+		}
+	}
+}

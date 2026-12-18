@@ -430,6 +430,9 @@ WHERE id = ? AND revision = ? AND archived_at IS NULL`, newRevision, now, now, b
 	if err := requireOneRow(result); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM physical_models WHERE backend_id = ?`, backendID); err != nil {
+		return fmt.Errorf("remove archived backend models: %w", err)
+	}
 	if err := resetHealth(ctx, tx, backendID, false, newRevision, now, ReasonBackendArchived); err != nil {
 		return err
 	}

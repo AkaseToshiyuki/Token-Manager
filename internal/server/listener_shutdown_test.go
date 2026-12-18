@@ -68,3 +68,34 @@ func TestShutdownDoesNotWaitForRequestlessConnections(t *testing.T) {
 	default:
 	}
 }
+
+func TestStopReleasesBoundSocketBeforeServeRegisters(t *testing.T) {
+	for _, mode := range []string{"rollback", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			l, err := New(Options{Name: mode, Address: "127.0.0.1:0", Handler: http.NewServeMux()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			bound, err := net.Listen("tcp", l.address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer bound.Close()
+			// Start has bound the socket, but its Serve goroutine has not run yet.
+			l.listener, l.started = bound, true
+			if mode == "rollback" {
+				err = l.Close()
+			} else {
+				err = l.Shutdown(context.Background())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			rebound, err := net.Listen("tcp", bound.Addr().String())
+			if err != nil {
+				t.Fatalf("port not released: %v", err)
+			}
+			rebound.Close()
+		})
+	}
+}

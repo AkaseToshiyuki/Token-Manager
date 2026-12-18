@@ -10,6 +10,7 @@ import (
 )
 
 type thinkingTemplate struct {
+	Effort   *int  `json:"reasoning_effort,omitempty"`
 	Clear    *bool `json:"clear_thinking,omitempty"`
 	Thinking *bool `json:"thinking,omitempty"`
 	Enable   *bool `json:"enable_thinking,omitempty"`
@@ -47,6 +48,10 @@ func normalizeClientThinking(r *chatRequest) bool {
 }
 
 func validThinking(r chatRequest) bool {
+	// Numeric template effort is generated only after the physical model is known.
+	if r.Template != nil && r.Template.Effort != nil {
+		return false
+	}
 	if r.ThinkingTokenBudget != nil && (*r.ThinkingTokenBudget < 0 || *r.ThinkingTokenBudget > 1048576) {
 		return false
 	}
@@ -69,10 +74,14 @@ func validThinking(r chatRequest) bool {
 }
 
 func rewriteThinkingChat(r chatRequest, t catalog.DispatchTarget, agent string) ([]byte, error) {
+	r.continuousUsage = t.Provider == catalog.ProviderVLLM
 	// Apply harness-specific defaults only to DSH requests.
-	dsh := strings.HasPrefix(strings.ToLower(agent), "deepseek-harness/")
+	dsh := isDSH(agent)
 	name := strings.ToLower(path.Base(t.UpstreamModelID))
 	explicit := r.ReasoningEffort != "" || r.EnableThinking != nil || (r.Template != nil && r.Template.Enable != nil)
+	if isDeepSeek41Flash(t) && (dsh || explicit || (r.Template != nil && r.Template.Thinking != nil)) {
+		return rewriteDeepSeek41(r, t.UpstreamModelID)
+	}
 	if (dsh || explicit) && t.Provider == catalog.ProviderVLLM && isGLM53Flash(name) {
 		return rewriteGLM53Chat(r, t.UpstreamModelID)
 	}

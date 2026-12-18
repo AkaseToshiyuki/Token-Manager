@@ -47,7 +47,7 @@ type claudeResult struct {
 	Cache   *cacheHint      `json:"cache_control,omitempty"`
 }
 
-func jsonString(s string) json.RawMessage { raw, _ := json.Marshal(s); return raw }
+func jsonString(s string) json.RawMessage { raw, _ := marshalUpstreamJSON(s); return raw }
 
 // emptyJSONValue 判定 content 是否为 null 或空数组。tool_result.content 是
 // 可选字段，null 与 [] 均为合法的空结果，字段省略亦被接受，三种写法必须等价。
@@ -102,7 +102,7 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 			var choice namedToolChoice
 			choice.Type = "function"
 			choice.Function.Name = c.Name
-			out.ToolChoice, _ = json.Marshal(choice)
+			out.ToolChoice, _ = marshalUpstreamJSON(choice)
 		default:
 			return errInvalidChatRequest
 		}
@@ -180,7 +180,7 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 							msg := "Tool error"
 							resultParts = append([]userPart{{Type: "text", Text: &msg}}, resultParts...)
 						}
-						raw, _ := json.Marshal(resultParts)
+						raw, _ := marshalUpstreamJSON(resultParts)
 						out.Messages = append(out.Messages, chatMessage{Role: "tool", Content: raw, ToolCallID: b.ID})
 						continue
 					}
@@ -194,7 +194,7 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 			}
 		}
 		if hasImage {
-			sm.Content, _ = json.Marshal(parts)
+			sm.Content, _ = marshalUpstreamJSON(parts)
 		} else if hasText {
 			sm.Content = jsonString(texts.String())
 		}

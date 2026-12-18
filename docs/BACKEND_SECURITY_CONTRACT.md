@@ -143,7 +143,7 @@ DNS 解析和连接必须同时执行策略，不能只在保存时检查：
 推理代理复用 3.1–3.4 节的 canonical origin、逐连接 DNS/IP 校验、禁用环境代理、系统 CA、禁止重定向和凭据边界，但与短时 ProbeClient 使用独立 Transport/连接池：
 
 - 首个实现只允许代码内固定的 `POST /v1/chat/completions`，不接受 query、fragment 或调用方提供的任意 header/path。
-- JSON 请求体必须为 1–1 MiB；协议层先完成 strict JSON 校验和 model 重写，再把 byte slice 借给传输层。
+- 客户端 JSON 请求体为 1 字节至 16 MiB，上游重写后最多 17 MiB；协议层先完成 strict JSON 校验和 model 重写，再把 byte slice 借给传输层。
 - 调用方 context 必须带未来 deadline，且剩余时间不超过 10 分钟；取消或 deadline 必须关闭上游请求与响应体。
 - DNS、connect、TLS 上限继续分别为 2/2/3 秒；推理专用 response header 上限为 10 分钟，实际仍受调用方更早 deadline 限制。
 - 响应体不在传输层缓存，只在回调生命周期内借用 `io.Reader`；协议层负责 JSON/SSE 单事件边界、总响应上限和脱敏 model 重写。
@@ -411,7 +411,7 @@ llama.cpp 的 503 loading、传输/TLS/timeout、5xx 和无效必需结构为 ha
 
 1. 新 id 插入为 available，并设置 first/last seen。
 2. 已存在 id 更新 last seen 并恢复 available。
-3. 上一个成功快照中存在、本次缺失的 id 标为 unavailable，保留原记录并设置 unavailable time。
+3. 成功完整快照中缺失的模型以及归档后端的实例在事务内删除，同时移除路由目标并更新逻辑模型修订号。计量外键只保留历史所需的内部 ID。
 4. 失败、超时、取消、过大、重复 id 或畸形响应不改变旧模型 availability。
 
 周期发现默认每 60 秒执行并带 ±20% jitter；管理员 probe 立即执行。首切片不从模型名称推断 tools、vision、context length 或其他能力。
@@ -708,8 +708,8 @@ Bearer 输入在每次测试或提交完成后清空。编辑时资源只显示�
 ### 11.6 Discovery 对账测试
 
 - 首次插入、重复快照幂等、last seen 更新。
-- 成功快照缺失模型后标记 unavailable，不删除。
-- unavailable 模型再次出现后恢复。
+- 完整快照缺失的模型从目录删除，保留账单和请求历史。
+- 重新发现同名模型时分配新 ID，需重新绑定路由。
 - timeout、取消、5xx、invalid/partial JSON 不改变旧 availability。
 - 模型 id 大小写不同视为不同模型。
 - 一次事务中的模型更新或 audit 失败全部回滚。
@@ -749,3 +749,7 @@ Bearer 输入在每次测试或提交完成后清空。编辑时资源只显示�
 - 重启后 Backend、模型、当前健康和历史保持一致。
 - DB、日志、audit、API 和测试输出秘密扫描无明文 credential。
 - `go test ./...`、`go test -race ./...`、`go vet ./...` 和完整工程检查通过。
+
+### 会话负载采样
+
+启用的 vLLM 后端通过主动健康检查后，可在同一探测许可和凭据借用范围内追加一次固定路径 GET /metrics。此操作使用独立的 750 毫秒上限和既有 2 MiB 响应体上限。健康延迟只计健康检查，采样错误不计入熔断。健康结果通过修订校验后，仅向调度器发布运行数、等待数及对应的后端标识和修订。运行数和等待数按引擎配对累加，缺项、重复或歧义样本丢弃。采样正文和标签不持久化。对外指标读取仍受独立的共享配置和推理鉴权约束。

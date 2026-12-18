@@ -274,15 +274,16 @@ type ModelDiscoveryResult struct {
 }
 
 type PhysicalModel struct {
-	ID               string
-	BackendID        string
-	UpstreamModelID  string
-	OwnedBy          string
-	Availability     ModelAvailability
-	FirstSeenAt      int64
-	LastSeenAt       int64
-	UnavailableSince *int64
-	MetadataJSON     string
+	ID                  string
+	BackendID           string
+	UpstreamModelID     string
+	OwnedBy             string
+	Availability        ModelAvailability
+	FirstSeenAt         int64
+	LastSeenAt          int64
+	DetectedConcurrency int
+	UnavailableSince    *int64
+	MetadataJSON        string
 }
 
 type ModelCursor struct {

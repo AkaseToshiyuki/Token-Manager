@@ -57,17 +57,16 @@ func TestReconcileModelsAppliesOnlyCompleteSuccessfulSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	byID := modelsByUpstreamID(second)
-	if len(byID) != 4 {
-		t.Fatalf("second snapshot retained model count = %d, want 4", len(byID))
+	if len(byID) != 2 {
+		t.Fatalf("second snapshot model count = %d, want 2", len(byID))
 	}
 	refreshed := byID["Model-A"]
 	if refreshed.Availability != ModelAvailable || refreshed.FirstSeenAt != firstObserved.UnixMilli() || refreshed.LastSeenAt != secondObserved.UnixMilli() || refreshed.OwnedBy != "team-new" {
 		t.Fatalf("refreshed model = %+v", refreshed)
 	}
 	for _, missingID := range []string{"model-a", "model-b"} {
-		missing := byID[missingID]
-		if missing.Availability != ModelUnavailable || missing.UnavailableSince == nil || *missing.UnavailableSince != secondObserved.UnixMilli() {
-			t.Fatalf("missing model %s = %+v", missingID, missing)
+		if _, exists := byID[missingID]; exists {
+			t.Fatalf("missing model %s persisted", missingID)
 		}
 	}
 

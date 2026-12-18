@@ -1,4 +1,38 @@
+import { useRef, useState } from 'react';
+import { Copy } from 'lucide-react';
 import type { APIKeyScope, InferenceListeners } from './adminApi';
+
+function BaseAddress({ name, base }: { name: string; base: string }) {
+  const text = useRef<HTMLElement>(null);
+  const [status, setStatus] = useState('');
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(base);
+      setStatus('已复制');
+    } catch {
+      if (text.current) window.getSelection()?.selectAllChildren(text.current);
+      setStatus('请手动复制');
+    }
+  }
+  return (
+    <>
+      <dt>Base URL</dt>
+      <dd className="inference-base">
+        <code ref={text}>{base}</code>
+        <button
+          type="button"
+          aria-label={'复制 ' + name + ' Base URL'}
+          title="复制 Base URL"
+          onClick={copy}
+          onBlur={() => setStatus('')}
+        >
+          <Copy size={14} />
+        </button>
+        <small role="status">{status}</small>
+      </dd>
+    </>
+  );
+}
 
 export default function InferenceAddresses({
   listeners,
@@ -35,20 +69,31 @@ export default function InferenceAddresses({
                 {loopback && <small>本机地址</small>}
               </header>
               <dl>
-                <dt>Base URL</dt>
-                <dd>
-                  <code>{base}</code>
-                </dd>
+                <BaseAddress key={base} name={name} base={base} />
                 <dt>POST</dt>
                 <dd>
-                  <code>{origin + path}</code>
+                  <code>
+                    {origin}
+                    <wbr />
+                    {path}
+                  </code>
                 </dd>
                 {scope === 'openai' && (
                   <>
+                    <dt>Codex</dt>
+                    <dd>
+                      <code>
+                        {base}
+                        <wbr />
+                        /responses
+                      </code>
+                    </dd>
                     <dt>速度统计</dt>
                     <dd>
                       <code>
-                        {base}/stats?model={'{模型 ID}'}
+                        {base}
+                        <wbr />
+                        /stats?model={'{模型 ID}'}
                       </code>
                     </dd>
                   </>

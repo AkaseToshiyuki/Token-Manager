@@ -103,7 +103,7 @@ func TestAPIKeyManagementAPIAllowsExplicitOwnerReveal(t *testing.T) {
 	}
 	if created.Resource.ID == "" || created.Resource.Revision != 1 || created.Resource.Priority != 3 ||
 		created.Resource.Limits.MaxConcurrency != float64(4) ||
-		!strings.HasPrefix(created.APIKey, "tm_live_") {
+		!strings.HasPrefix(created.APIKey, "xulabtokenplan_") {
 		t.Fatalf("created API Key resource = %+v", created.Resource)
 	}
 	rawCreated := []byte(created.APIKey)
@@ -424,5 +424,47 @@ WHERE resource_id = ? AND details_json LIKE '%"kind":"purge"%'`, freeID).Scan(&p
 	}
 	if purgeAudits != 2 {
 		t.Fatalf("purge audit rows = %d, want 2", purgeAudits)
+	}
+}
+
+func TestPrefixSettingsAndRotation(t *testing.T) {
+	f := newAPIKeyHTTPFixture(t)
+	defer f.store.Close()
+	const base = "/api/admin/v1/"
+	headers := map[string]string{"Content-Type": "application/json", CSRFHeaderName: f.csrf.Value, "Origin": "http://tokenmanager.test", "Sec-Fetch-Site": "same-origin"}
+	put := func(prefix string, rev int, expected int) {
+		w := serve(t, f.handler, "PUT", base+"settings/api-key-prefix", `{"prefix":"`+prefix+`","revision":`+strconv.Itoa(rev)+`}`, headers, f.session, f.csrf)
+		if w.Code != expected {
+			t.Fatalf("settings status %d expected %d", w.Code, expected)
+		}
+	}
+	if w := serve(t, f.handler, "GET", base+"settings/api-key-prefix", "", nil); w.Code != 401 {
+		t.Fatal(w.Code)
+	}
+	if w := serve(t, f.handler, "PUT", base+"settings/api-key-prefix", "{}", nil, f.session); w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	for _, bad := range []string{"", "-", "x.y", " a", "中", strings.Repeat("z", 33)} {
+		put(bad, 1, 400)
+	}
+	put("Ab_c_9", 1, 200)
+	put("stale", 1, 409)
+	post := func(path, body string) issuedAPIKeyResponse {
+		w := serve(t, f.handler, "POST", base+"api-keys"+path, body, headers, f.session, f.csrf)
+		var v issuedAPIKeyResponse
+		if w.Code > 201 || json.Unmarshal(w.Body.Bytes(), &v) != nil {
+			t.Fatalf("%s status %d", path, w.Code)
+		}
+		return v
+	}
+	first := post("", `{"name":"unit","priority":3,"scopes":["openai"],"model_grants":["model-a"],"limits":{}}`)
+	path := "/" + first.Resource.ID
+	put("New_1", 2, 200)
+	if !strings.HasPrefix(first.APIKey, "Ab_c_9_") || post(path+"/reveal", "{}").APIKey != first.APIKey {
+		t.Fatal("previous key changed")
+	}
+	next := post(path+"/rotate", `{"revision":1,"overlap_seconds":0}`)
+	if !strings.HasPrefix(next.APIKey, "New_1_") || !strings.HasPrefix(next.Resource.Prefix, "New_1_") || post(path+"/reveal", "{}").APIKey != next.APIKey {
+		t.Fatal("rotation did not follow prefix")
 	}
 }

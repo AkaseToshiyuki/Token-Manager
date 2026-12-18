@@ -133,7 +133,7 @@ describe('logical model management page', () => {
     document.cookie = 'tm_admin_csrf=; Max-Age=0; Path=/';
   });
 
-  it('counts two serving instances of one model and retains hidden discovery history', async () => {
+  it('counts two serving instances and excludes retired models', async () => {
     const current = physical();
     const ids = ['backend-1', 'backend-2', 'backend-disabled'];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
@@ -150,11 +150,12 @@ describe('logical model management page', () => {
           {
             ...current,
             id: id + '-current',
-            last_seen_at: Date.now(),
+            last_seen_at: Date.now() - 600000,
+            detected_concurrency: 23,
             metadata: {
               ...current.metadata,
               reported_concurrency: {
-                value: 12,
+                value: 23,
                 source: 'vllm_kv_cache_max_concurrency',
                 confidence: 'high',
               },
@@ -175,9 +176,18 @@ describe('logical model management page', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: '创建逻辑模型' }));
     expect(screen.queryByText('previous-model')).toBeNull();
-    expect(screen.getAllByPlaceholderText('12')).toHaveLength(2);
-    await user.click(screen.getByRole('button', { name: '显示不可用实例' }));
-    expect(screen.getAllByText('previous-model')).toHaveLength(3);
+    expect(screen.getAllByPlaceholderText('23')).toHaveLength(2);
+    expect(screen.getAllByText(/KV 估算 23/)).toHaveLength(2);
+    await user.click(screen.getAllByRole('checkbox', { name: /KV 估算 23/ })[0]);
+    const field = screen.getAllByPlaceholderText('23')[0] as HTMLInputElement;
+    await user.type(field, '22');
+    expect(field.value).toBe('22');
+    expect(screen.getByText('手动并发')).toBeTruthy();
+    expect(screen.getAllByText(/KV 估算 23/)).toHaveLength(2);
+    await user.clear(field);
+    expect(field.placeholder).toBe('23');
+    expect(screen.queryByText('手动并发')).toBeNull();
+    expect(screen.queryByRole('button', { name: '显示不可用实例' })).toBeNull();
   });
 
   it('loads paginated physical targets and renders only the safe routing projection', async () => {

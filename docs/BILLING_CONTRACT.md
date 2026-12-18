@@ -111,7 +111,7 @@ GET    /api/admin/v1/invoices/{id}/csv
 - `DELETE /api/admin/v1/pricing-plans/{id}`：物理删除。删除条件按计费历史判定——方案的任何 version 被 `billing_ledger`、`invoice_items` 或 `price_assignments` 引用时返回 409 `plan_in_use`（"该方案存在历史版本与账单引用，请改用归档"）；完全未被计费历史引用的方案（含其版本与模型费率）在单事务中级联删除并落 `pricing_plan.delete` 审计。被引用的版本与费率在数据库触发器层仍不可删除（迁移 0033 条件化重建 delete guard，保护不降级）。
 - `GET /pricing-plans` 与 `GET /pricing-plans/{id}` 返回全部方案（含 archived），JSON 携带 `status` 与 `archived_at`；前端负责过滤展示。归档方案不能创建新版本，也不能被新指派；已有指派继续按原版本计费直到被改绑。
 - Key 定价变更请求包含 `expected_assignment_id` 与 `pricing_version_id`。两者都可为 `null`：expected 表示调用方观察到“当前未绑定”，new version 为 null 表示解绑。服务端比较当前 assignment id，冲突返回 409，避免并发管理员静默覆盖。
-- 绑定/解绑采用服务端当前 UTC 时间；若同一毫秒内连续变更，下一边界单调推进至少 1 ms。
+- 绑定/解绑采用服务端当前 UTC 时间；若同一毫秒内连续变更，下一边界单调推进至少 1 ms。解绑后重新绑定以此前最后一次解绑为下界，保留至少 1 ms 的未绑定区间；时钟回拨也遵循此规则。
 - GET 只要求 Owner session；POST/PATCH/DELETE 同时要求 same-origin、Cookie-CSRF 和显式 Owner。所有成功写入与 `pricing_plan.create`、`pricing_plan.version`、`pricing_plan.update`、`pricing_plan.delete`、`pricing_assignment.set`、`pricing_assignment.migrate` audit 位于同一事务。
 - 普通响应设置 `Cache-Control: no-store`，只返回内部资源 id、管理员名称、Key 安全 prefix、币种、整数费率/金额和时间，不返回任何完整凭据。
 - 生成账单请求包含 `api_key_id`、`currency`、`period_start` 和 `period_end`（UTC Unix 毫秒）。列表返回汇总，详情和 CSV 按 LogicalModel、价格版本、费率与 usage 精确度聚合行项目；CSV 金额从 microunits 格式化为固定 6 位十进制定点字符串，不使用浮点数。

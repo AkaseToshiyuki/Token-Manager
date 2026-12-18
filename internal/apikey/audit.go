@@ -97,7 +97,7 @@ func validAuditKind(kind string) bool {
 
 func validAuditField(field string) bool {
 	switch field {
-	case "name", "priority", "scopes", "model_grants", "expires_at", "limits", "credential", "status", "paused":
+	case "prefix", "name", "priority", "scopes", "model_grants", "expires_at", "limits", "credential", "status", "paused":
 		return true
 	default:
 		return false

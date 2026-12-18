@@ -29,7 +29,7 @@ func TestRepositoryLifecycleRevealRotationAndImmediateRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer Clear(issued.Raw)
-	if len(issued.Raw) != rawKeyLength || issued.Resource.Revision != 1 ||
+	if len(issued.Raw) != len(defaultPrefix)+wireSuffix || issued.Resource.Revision != 1 ||
 		issued.Resource.Prefix == "" || bytes.Contains([]byte(issued.Resource.Prefix), issued.Raw) {
 		t.Fatalf("created API Key projection = %+v", issued.Resource)
 	}

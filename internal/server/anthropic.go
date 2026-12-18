@@ -30,6 +30,7 @@ func NewAnthropicHandler(
 	}
 	mux := http.NewServeMux()
 	registerMetrics(mux, authenticator, apikey.ScopeClaude, messages)
+	mux.Handle("GET /v1/queue", requireAnthropicPrincipal(authenticator, queueHandler(messages, "claude", anthropicPrincipalKey{})))
 	mux.Handle("POST /v1/messages", requireAnthropicPrincipal(authenticator, http.HandlerFunc(
 		func(response http.ResponseWriter, request *http.Request) {
 			principal, ok := request.Context().Value(anthropicPrincipalKey{}).(apikey.Principal)
@@ -86,6 +87,7 @@ func requireAnthropicPrincipal(authenticator InferenceAuthenticator, next http.H
 			return
 		}
 		ctx := context.WithValue(request.Context(), anthropicPrincipalKey{}, principal)
+		ctx = context.WithValue(ctx, queueAuthKey{}, authenticator)
 		if request.URL.RawQuery != "" || len(request.Header.Values("anthropic-beta")) != 0 {
 			// SDK negotiation markers are not permission to forward beta
 			// payloads; inference still validates the ordinary Messages subset.

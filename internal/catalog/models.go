@@ -121,6 +121,10 @@ ON CONFLICT(backend_id, upstream_model_id) DO UPDATE SET
 			return fmt.Errorf("reconcile PhysicalModel: %w", err)
 		}
 	}
+	// Only the rows not refreshed by the complete snapshot remain marked.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM physical_models WHERE backend_id = ? AND availability = 'unavailable'`, backendID); err != nil {
+		return fmt.Errorf("remove retired physical models: %w", err)
+	}
 	return nil
 }
 
@@ -134,7 +138,7 @@ func (repository *Repository) ListModels(ctx context.Context, backendID string) 
 	rows, err := repository.db.QueryContext(ctx, `
 SELECT
     p.id, p.backend_id, p.upstream_model_id, p.owned_by, p.availability,
-    p.first_seen_at, p.last_seen_at, p.unavailable_since, p.metadata_json
+    p.first_seen_at, p.last_seen_at, p.unavailable_since, p.metadata_json, `+detectedConcurrencySQL+`
 FROM physical_models AS p
 JOIN backends AS b ON b.id = p.backend_id
 WHERE p.backend_id = ? AND b.archived_at IS NULL
@@ -176,7 +180,7 @@ func (repository *Repository) ListModelsPage(
 	query := `
 SELECT
     p.id, p.backend_id, p.upstream_model_id, p.owned_by, p.availability,
-    p.first_seen_at, p.last_seen_at, p.unavailable_since, p.metadata_json
+    p.first_seen_at, p.last_seen_at, p.unavailable_since, p.metadata_json, ` + detectedConcurrencySQL + `
 FROM physical_models AS p
 JOIN backends AS b ON b.id = p.backend_id
 WHERE p.backend_id = ? AND b.archived_at IS NULL`
@@ -277,7 +281,7 @@ func scanPhysicalModel(scanner modelRowScanner) (PhysicalModel, error) {
 	if err := scanner.Scan(
 		&model.ID, &model.BackendID, &model.UpstreamModelID, &model.OwnedBy,
 		&model.Availability, &model.FirstSeenAt, &model.LastSeenAt,
-		&unavailableSince, &model.MetadataJSON,
+		&unavailableSince, &model.MetadataJSON, &model.DetectedConcurrency,
 	); err != nil {
 		return PhysicalModel{}, err
 	}

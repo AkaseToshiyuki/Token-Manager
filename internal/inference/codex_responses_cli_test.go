@@ -65,20 +65,43 @@ func TestInstalledCodexResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw := httptest.NewServer(server.NewOpenAIHandler(fixtureAuth{}, codexFixtureDirectory{}, s))
+	// Release the saturated route only after the installed client has
+	// received the first real SSE heartbeat.
+	policy := scheduler.DefaultQueuePolicy()
+	policy.HeartbeatSeconds = 1
+	s.broker.ApplyQueueLimits(1, 16, 1048576, policy)
+	held, err := s.broker.TryAcquire(schedulerCandidates(inferenceCatalogForURL(up.URL).dispatch), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	var heartbeat atomic.Bool
+	base := server.NewOpenAIHandler(fixtureAuth{}, codexFixtureDirectory{}, s)
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base.ServeHTTP(&heartbeatObserver{w, func() { heartbeat.Store(true); held.Release() }}, r)
+	}))
 	defer gw.Close()
-	profile, work := t.TempDir(), t.TempDir()
-	args := []string{"--no-daemon", "-a", "never", "exec", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-s", "read-only", "-C", work, "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "goals", "-c", `model_reasoning_summary="none"`, "-c", `model_provider="tm"`, "-c", `model_providers.tm.name="tm"`, "-c", "model_providers.tm.base_url=" + fmt.Sprintf("%q", gw.URL+"/v1"), "-c", `model_providers.tm.wire_api="responses"`, "-c", `model_providers.tm.env_key="TM_FIXTURE_KEY"`, "-c", `web_search="disabled"`, "-c", "analytics.enabled=false", "-c", "feedback.enabled=false", "-c", "model_context_window=8192", "-m", "logical/chat", "--json"}
+	profile, work := filepath.Join(t.TempDir(), "profile"), t.TempDir()
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + work, "CODEX_HOME=" + profile, "TOKENMANAGER_API_KEY=fixture", "HTTP_PROXY=http://127.0.0.1:1", "HTTPS_PROXY=http://127.0.0.1:1", "ALL_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost"}
+	generate := exec.Command("node", "../../scripts/codex_profile.mjs", profile)
+	generate.Env = append(env, "TOKENMANAGER_BASE_URL="+gw.URL+"/v1", "TOKENMANAGER_MODEL=logical/chat")
+	if out, err := generate.CombinedOutput(); err != nil {
+		t.Fatalf("profile: %v %s", err, out)
+	}
+	args := []string{"--no-daemon", "-a", "never", "exec", "--skip-git-repo-check", "-s", "read-only", "-C", work, "--json"}
 	for i, extra := range [][]string{{"Respond without tools."}, {"resume", "--last", "Continue without tools."}} {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		cmd := exec.CommandContext(ctx, exe, append(append([]string(nil), args...), extra...)...)
 		cmd.Dir = work
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + work, "CODEX_HOME=" + profile, "TM_FIXTURE_KEY=fixture", "HTTP_PROXY=http://127.0.0.1:1", "HTTPS_PROXY=http://127.0.0.1:1", "ALL_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost"}
+		cmd.Env = env
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil || !bytes.Contains(out, []byte(fmt.Sprintf("synthetic-result-%d", i+1))) {
 			t.Fatalf("%s synthetic turn %d: %v; %s", filepath.Base(exe), i+1, err, out)
 		}
+	}
+	if !heartbeat.Load() {
+		t.Fatal("no heartbeat")
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("upstream attempts=%d, want 2", calls.Load())
@@ -171,4 +194,18 @@ func TestInstalledCodexResponsesToolReplay(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("actual CLI interruption did not reach upstream")
 	}
+}
+
+type heartbeatObserver struct {
+	http.ResponseWriter
+	notify func()
+}
+
+func (w *heartbeatObserver) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *heartbeatObserver) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if err == nil && bytes.HasPrefix(p, []byte(": keep-alive")) {
+		w.notify()
+	}
+	return n, err
 }

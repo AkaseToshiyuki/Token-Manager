@@ -30,7 +30,7 @@ func sessionAffinity(request *http.Request, keyID string, chat chatRequest) stri
 		source = "cache"
 		seed = []byte(chat.PromptCacheKey)
 	}
-	if len(seed) == 0 && strings.HasPrefix(strings.ToLower(request.UserAgent()), "deepseek-harness/") {
+	if len(seed) == 0 && isDSH(request.UserAgent()) {
 		source = "prefix"
 		for _, m := range chat.Messages {
 			if m.Role != "user" {

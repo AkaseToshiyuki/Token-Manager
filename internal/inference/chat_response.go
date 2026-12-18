@@ -71,6 +71,7 @@ type responseObservation struct {
 	// CachedInputTokens 是最新观测到的缓存命中输入读数（已钳制到输入内）。
 	CachedInputTokens int64
 	UsageObserved     bool
+	usageSummary      bool // standalone usage frame, independent of stream completion
 }
 
 func (o *responseObservation) delivered(at time.Time) {
@@ -160,6 +161,7 @@ func forwardChatSSE(
 ) (responseObservation, error) {
 	observation := responseObservation{}
 	done := false
+	var usageState chatStreamUsage
 	encodedModel, _ := json.Marshal(logicalModel)
 	err := readDataEvents(body, func(data []byte) error {
 		if bytes.Equal(data, []byte("[DONE]")) {
@@ -167,14 +169,24 @@ func forwardChatSSE(
 				return errInvalidUpstreamResponse
 			}
 			done = true
+			// Some servers put the final totals on a content frame only.
+			if usageState.pending != nil {
+				summary, err := json.Marshal(usageState.pending)
+				if err != nil {
+					return errInvalidUpstreamResponse
+				}
+				if err = writeSSEData(response, summary, &observation); err != nil {
+					return err
+				}
+			}
 			return writeSSEData(response, []byte("[DONE]"), &observation)
 		}
 		if done {
 			return errInvalidUpstreamResponse
 		}
 		var hasContent bool
-		rewritten, inputTokens, outputTokens, cachedRead, usageObserved, skip, err := rewriteResponseDocument(
-			data, encodedModel, false, exposeUsage, &hasContent,
+		rewritten, inputTokens, outputTokens, cachedRead, usageObserved, skip, err := rewriteChatDocument(
+			data, encodedModel, false, exposeUsage, &hasContent, &usageState,
 		)
 		if err != nil {
 			return err
@@ -187,7 +199,11 @@ func forwardChatSSE(
 			observation.InputTokens = inputTokens
 			observation.OutputTokens = outputTokens
 			observation.CachedInputTokens = cachedRead
+			observation.usageSummary = usageState.summary
 			observation.UsageObserved = true
+		}
+		if usageObserved && !hasContent && len(track) > 0 {
+			track[0].observeUsage(outputTokens, inputTokens, now())
 		}
 		if skip {
 			return nil
@@ -232,12 +248,23 @@ func writeSSEData(
 	return nil
 }
 
-func rewriteResponseDocument(
+type chatStreamUsage struct {
+	summary bool
+	pending map[string]json.RawMessage
+	prompt  streamPromptUsage
+}
+
+func rewriteResponseDocument(raw []byte, encodedModel json.RawMessage, requireChoices, exposeUsage bool, hasContent *bool) ([]byte, int64, int64, int64, bool, bool, error) {
+	return rewriteChatDocument(raw, encodedModel, requireChoices, exposeUsage, hasContent, nil)
+}
+
+func rewriteChatDocument(
 	raw []byte,
 	encodedModel json.RawMessage,
 	requireChoices bool,
 	exposeUsage bool,
 	hasContent *bool,
+	state *chatStreamUsage,
 ) ([]byte, int64, int64, int64, bool, bool, error) {
 	var offsets deltaOffsets
 	var inspect *deltaOffsets
@@ -297,18 +324,49 @@ func rewriteResponseDocument(
 	if err != nil {
 		return nil, 0, 0, 0, false, false, err
 	}
+	var cached int64
+	if state != nil {
+		state.prompt.observe(meta)
+		if observed {
+			state.summary = choicesEmpty
+		}
+		cached = state.prompt.cachedRead()
+		if observed && state.prompt.read != nil && len(meta.DeepSeekRead) == 0 && len(meta.TopLevelRead) == 0 {
+			meta.TopLevelRead, _ = json.Marshal(cached)
+		}
+	} else {
+		cached = meta.cachedReadTokens(inputTokens)
+	}
 	hideUsage := !exposeUsage || (!requireChoices && usageExists && !observed && !bytes.Equal(usage, []byte("null")))
 	if hideUsage {
 		delete(document, "usage")
 	} else if observed {
-		document["usage"] = meta.canonicalChatUsage(usage, inputTokens)
+		// vLLM continuous_usage_stats is cumulative. Only expose one
+		// summary to clients that may add usage across all chunks.
+		if state != nil && !choicesEmpty {
+			if state.pending == nil {
+				state.pending = map[string]json.RawMessage{"model": encodedModel, "choices": json.RawMessage("[]")}
+			}
+			for _, key := range []string{"id", "object", "created"} {
+				if value, ok := document[key]; ok {
+					state.pending[key] = value
+				}
+			}
+			state.pending["usage"] = meta.canonicalChatUsage(usage, inputTokens)
+			delete(document, "usage")
+		} else {
+			if state != nil {
+				state.pending = nil
+			}
+			document["usage"] = meta.canonicalChatUsage(usage, inputTokens)
+		}
 	}
 	rewritten, err := json.Marshal(document)
 	if err != nil {
 		return nil, 0, 0, 0, false, false, fmt.Errorf("%w: encode response", errInvalidUpstreamResponse)
 	}
 	skip := hideUsage && usageExists && choicesExist && choicesEmpty
-	return rewritten, inputTokens, outputTokens, meta.cachedReadTokens(inputTokens), observed, skip, nil
+	return rewritten, inputTokens, outputTokens, cached, observed, skip, nil
 }
 
 // A role, finish reason or empty argument fragment can precede the first model output.

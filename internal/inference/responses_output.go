@@ -15,8 +15,12 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
+const maximumResponseTextBytes = 1 << 20
+
 type responseMap = map[string]any
 type responseRelay struct {
+	patchTool                     bool
+	names                         map[string]responseToolName
 	w                             http.ResponseWriter
 	model, id, upstreamID, finish string
 	stream                        bool
@@ -53,7 +57,7 @@ func forwardResponses(w http.ResponseWriter, u upstreamhttp.StreamingResponse, m
 	if len(track) > 0 {
 		progress = track[0]
 	}
-	s := &responseRelay{w: w, model: model, id: "resp_" + rand.Text(), stream: stream, now: now, track: progress, allowed: map[string]bool{}, required: wireString(choice), parallel: request.ParallelToolCalls == nil || *request.ParallelToolCalls}
+	s := &responseRelay{patchTool: request.patchTool, names: request.responseNames, w: w, model: model, id: "resp_" + rand.Text(), stream: stream, now: now, track: progress, allowed: map[string]bool{}, required: wireString(choice), parallel: request.ParallelToolCalls == nil || *request.ParallelToolCalls}
 	for _, t := range request.Tools {
 		s.allowed[t.Function.Name] = true
 	}
@@ -161,10 +165,20 @@ func (s *responseRelay) messageItem(status string, content []any) responseMap {
 }
 func (s *responseRelay) toolItem(i int, status, args string) responseMap {
 	t := s.calls[i]
-	return responseMap{"type": "function_call", "id": "fc_" + s.id[5:] + "_" + strconv.Itoa(i), "call_id": t.id, "name": t.name, "arguments": args, "status": status}
+	item := responseMap{"type": "function_call", "id": "fc_" + s.id[5:] + "_" + strconv.Itoa(i), "call_id": t.id, "name": t.name, "arguments": args, "status": status}
+	if s.patchTool && t.name == "apply_patch" {
+		item["type"] = "custom_tool_call"
+		item["input"] = args
+		delete(item, "arguments")
+	}
+	if original, ok := s.names[t.name]; ok {
+		item["namespace"] = original.namespace
+		item["name"] = original.name
+	}
+	return item
 }
 func (s *responseRelay) textDelta(text string) error {
-	if len(s.calls) > 0 || len(text) > maximumChatRequestBytes-s.text.Len() {
+	if len(s.calls) > 0 || len(text) > maximumResponseTextBytes-s.text.Len() {
 		return errInvalidUpstreamResponse
 	}
 	if !s.message {
@@ -230,7 +244,7 @@ func (s *responseRelay) toolDeltas(raw []byte) error {
 		}
 		s.argBytes += len(arg)
 		t.arguments.WriteString(arg)
-		if arg != "" {
+		if arg != "" && !(s.patchTool && t.name == "apply_patch") {
 			if e := s.event("response.function_call_arguments.delta", responseMap{"output_index": oi, "item_id": s.toolItem(i, "", "")["id"], "delta": arg}); e != nil {
 				return e
 			}
@@ -277,11 +291,15 @@ func (s *responseRelay) consume(raw []byte) error {
 		return e
 	}
 	s.prompt.observe(meta)
+	s.obs.CachedInputTokens = s.prompt.cachedRead()
 	if meta.complete() {
 		s.obs.InputTokens = in
 		s.obs.OutputTokens = out
 		s.obs.UsageObserved = true
-		s.observeProgress()
+		s.obs.usageSummary = len(choices) == 0
+		if s.track != nil {
+			s.track.observeUsage(out, in, s.now())
+		}
 	}
 	if len(choices) == 0 {
 		return nil
@@ -300,6 +318,10 @@ func (s *responseRelay) consume(raw []byte) error {
 	}
 	// Local backends stream private reasoning before their answer or tool call.
 	for _, k := range []string{"reasoning_content", "reasoning", "reasoning_text"} {
+		if a := d[k]; s.stream && len(a) > 2 && a[0] == '"' {
+			s.obs.delivered(s.now())
+			s.observeProgress()
+		}
 		if a := d[k]; a != nil && a[0] != '"' && string(a) != "null" {
 			return errInvalidUpstreamResponse
 		}
@@ -377,8 +399,23 @@ func (s *responseRelay) close() error {
 	}
 	for i, t := range s.calls {
 		args := t.arguments.String()
+		patch := s.patchTool && t.name == "apply_patch"
+		if patch {
+			var ok bool
+			args, ok = patchInput(args)
+			if !ok {
+				return errInvalidUpstreamResponse
+			}
+		}
 		item := s.toolItem(i, status, args)
-		if status == "completed" {
+		if patch && status == "completed" {
+			if e := s.event("response.custom_tool_call_input.delta", responseMap{"output_index": len(output), "item_id": item["id"], "delta": args}); e != nil {
+				return e
+			}
+			if e := s.event("response.custom_tool_call_input.done", responseMap{"output_index": len(output), "item_id": item["id"], "input": args}); e != nil {
+				return e
+			}
+		} else if status == "completed" {
 			if e := s.event("response.function_call_arguments.done", responseMap{"output_index": len(output), "item_id": item["id"], "arguments": args}); e != nil {
 				return e
 			}

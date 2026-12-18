@@ -153,9 +153,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("read scheduler settings: %w", err), database.Close())
 	}
-	schedulerBroker.ApplyQueueLimits(settings.Revision, settings.MaxQueued, settings.MaxQueueWork)
+	schedulerBroker.ApplyQueueLimits(settings.Revision, settings.MaxQueued, settings.MaxQueueWork, *settings.Policy)
 	quotaLimiter := quota.NewLimiter(meteringRepository)
 	chatService, err := inference.NewService(catalogRepository, schedulerBroker, inference.Options{
+		Logger:                 logger.With("component", "inference"),
 		MetricsBackendIDs:      cfg.Upstream.MetricsBackendIDs,
 		AdditionalAllowedCIDRs: allowedPrefixes,
 		Meter:                  meteringRepository,
@@ -177,7 +178,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		return nil, errors.Join(fmt.Errorf("initialize Backend prober: %w", err), database.Close())
 	}
 	healthService, err := backendservice.NewActiveHealthService(
-		catalogRepository, prober, backendservice.ActiveHealthOptions{},
+		catalogRepository, prober, backendservice.ActiveHealthOptions{OnLoad: schedulerBroker.ObserveLoad},
 	)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize Backend health service: %w", err), database.Close())

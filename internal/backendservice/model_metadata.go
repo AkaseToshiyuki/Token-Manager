@@ -2,6 +2,8 @@ package backendservice
 
 import (
 	"encoding/json"
+	"path"
+	"strings"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/provider"
 )
@@ -41,6 +43,11 @@ func safeModelMetadata(kind provider.Kind, model provider.Model) string {
 		"tool_calling":     {State: "unknown", Source: "not_observed", Confidence: "low"},
 		"vision":           {State: "unknown", Source: "not_observed", Confidence: "low"},
 	}}
+	// This vLLM build accepts images but omits modalities in /v1/models.
+	// Never infer vision for the earlier text-only 1017 build or override a denial.
+	if kind == provider.KindVLLM && model.VisionInput == nil && strings.EqualFold(path.Base(model.ID), "DeepSeek-V4.1-Flash-1214") {
+		metadata.Capabilities["vision"] = capabilityEvidence{State: "supported", Source: "provider_contract", Confidence: "medium"}
+	}
 	for modality, supported := range map[string]*bool{"vision": model.VisionInput, "video": model.VideoInput} {
 		if supported == nil {
 			continue

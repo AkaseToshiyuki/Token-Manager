@@ -89,6 +89,10 @@ func TestRepositoryPersistsRequestAttemptTimingAndExactUsageAtomically(t *testin
 	if err != nil || attempt.ID != "ba-test-1" || attempt.AttemptIndex != 1 {
 		t.Fatalf("attempt=%+v err=%v", attempt, err)
 	}
+	// A complete catalog refresh may retire the model while generation is active.
+	if _, err := fixture.database.DB().Exec("DELETE FROM physical_models WHERE id='physical-1'"); err != nil {
+		t.Fatal(err)
+	}
 	first := fixture.clock.Add(10 * time.Millisecond)
 	if err := fixture.repository.MarkFirstToken(ctx, request.ID, attempt.ID, first); err != nil {
 		t.Fatal(err)

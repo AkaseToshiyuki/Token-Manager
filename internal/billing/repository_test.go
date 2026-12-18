@@ -185,6 +185,39 @@ func TestRepositoryAssignmentCASHistoryAndSafeProjection(t *testing.T) {
 	}
 }
 
+func TestRebindingPreservesUnboundInterval(t *testing.T) {
+	fixture := newBillingFixture(t)
+	plan, err := fixture.repository.CreatePlan(fixture.ctx, CreatePlanInput{Name: "Standard", Currency: "USD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := plan.Versions[0].ID
+	for _, delay := range []time.Duration{0, -time.Second, time.Hour} {
+		first, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", "", version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", first.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		var end int64
+		if err := fixture.database.DB().QueryRow("SELECT valid_until FROM price_assignments WHERE id = ?", first.ID).Scan(&end); err != nil {
+			t.Fatal(err)
+		}
+		*fixture.now = fixture.now.Add(delay)
+		second, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", "", version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := max(fixture.now.UnixMilli(), end+1); second.ValidFrom != want {
+			t.Fatalf("rebind starts at %d, want %d (previous end %d)", second.ValidFrom, want, end)
+		}
+		if _, err := fixture.repository.SetAssignment(fixture.ctx, "key-1", second.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRepositoryRejectsInvalidPricingInputs(t *testing.T) {
 	fixture := newBillingFixture(t)
 	tests := []CreatePlanInput{

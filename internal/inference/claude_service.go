@@ -23,14 +23,19 @@ func (service *Service) ServeMessage(
 	acceptedAt := service.now()
 	parsed, raw, estimatedWork, err := readClaudeRequest(request)
 	if err != nil {
-		writeClaudeInferenceError(response, request, http.StatusBadRequest, "validation_failed", "The Messages request is invalid or unsupported.")
+		status, code, message := service.requestFailure(request, err, "The Messages request is invalid or unsupported.")
+		writeClaudeInferenceError(response, request, status, code, message)
 		return
 	}
 	defer clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedClaudeTokens(parsed, len(raw)), acceptedAt,
-		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream, parsed.translated.usesTools(), parsed.translated.media, sessionAffinity(request, principal.APIKeyID, parsed.translated),
-		func(t catalog.DispatchTarget) ([]byte, error) { return rewriteClaudeRequest(parsed, t.UpstreamModelID) },
+		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream, parsed.translated.usesTools(), &parsed.translated, sessionAffinity(request, principal.APIKeyID, parsed.translated),
+		func(t catalog.DispatchTarget) ([]byte, error) {
+			c := parsed
+			c.translated.continuousUsage = t.Provider == catalog.ProviderVLLM
+			return rewriteClaudeRequest(c, t.UpstreamModelID)
+		},
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time, track *InflightRecord) (responseObservation, error) {
 			return forwardClaudeResponse(response, upstream, parsed.Stream, logicalModel, now, track)
 		},

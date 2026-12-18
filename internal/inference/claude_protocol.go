@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 )
 
@@ -34,17 +33,9 @@ type claudeMetadata struct {
 }
 
 func readClaudeRequest(request *http.Request) (claudeRequest, []byte, float64, error) {
-	if request == nil || request.Body == nil || request.URL.RawQuery != "" || request.Header.Get("Content-Encoding") != "" {
-		return claudeRequest{}, nil, 0, errInvalidChatRequest
-	}
-	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		return claudeRequest{}, nil, 0, errInvalidChatRequest
-	}
-	raw, err := io.ReadAll(io.LimitReader(request.Body, maximumVisionRequestBytes+1))
-	if err != nil || len(raw) == 0 || len(raw) > maximumVisionRequestBytes {
-		clear(raw)
-		return claudeRequest{}, nil, 0, errInvalidChatRequest
+	raw, err := readInferenceBody(request)
+	if err != nil {
+		return claudeRequest{}, nil, 0, err
 	}
 	if err := walkJSON(raw, shapeRequest); err != nil {
 		clear(raw)
@@ -62,7 +53,7 @@ func readClaudeRequest(request *http.Request) (claudeRequest, []byte, float64, e
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
 	parsed.translated, err = translateClaude(parsed)
-	if err != nil || len(raw)-parsed.translated.media.encodedBytes > maximumChatRequestBytes {
+	if err != nil {
 		clear(raw)
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
@@ -95,11 +86,11 @@ func validateClaudeRequest(request claudeRequest) error {
 }
 
 func estimatedClaudeWork(request claudeRequest, rawBytes int) float64 {
-	return float64(max(1, (rawBytes-request.translated.media.encodedBytes+3)/4) + request.translated.media.estimatedTokens + min(request.MaxTokens, maximumEstimatedOutput))
+	return estimatedClaudeTokens(request, rawBytes).work()
 }
 
-func estimatedClaudeTokens(request claudeRequest, rawBytes int) int64 {
-	return int64(max(1, (rawBytes-request.translated.media.encodedBytes+3)/4)+request.translated.media.estimatedTokens) + int64(request.MaxTokens)
+func estimatedClaudeTokens(request claudeRequest, rawBytes int) tokenEstimate {
+	return estimateTokens(request.translated.media, rawBytes, request.MaxTokens)
 }
 
 func translateClaude(request claudeRequest) (chatRequest, error) {
@@ -116,7 +107,7 @@ func translateClaude(request claudeRequest) (chatRequest, error) {
 		return chatRequest{}, err
 	}
 	if len(request.StopSequences) > 0 {
-		stop, err := json.Marshal(request.StopSequences)
+		stop, err := marshalUpstreamJSON(request.StopSequences)
 		if err != nil {
 			return chatRequest{}, errInvalidChatRequest
 		}
@@ -136,5 +127,5 @@ func translateClaude(request claudeRequest) (chatRequest, error) {
 }
 
 func rewriteClaudeRequest(request claudeRequest, upstreamModel string) ([]byte, error) {
-	return rewriteChatModel(request.translated, upstreamModel)
+	return rewriteChatUpstreamRequest(request.translated, upstreamModel)
 }

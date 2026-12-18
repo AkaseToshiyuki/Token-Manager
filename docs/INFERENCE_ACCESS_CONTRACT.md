@@ -49,7 +49,7 @@ Claude 文本 SSE：上游只在末尾提供输入 usage 时，终态 `message_d
 - 新目标省略 `max_concurrency` 或指定 `auto_concurrency: true` 时使用后端上报容量，缺少有效上报时取 1。显式手动上限范围为 1–1024。读取目标时 `max_concurrency` 为当前生效值，`auto_concurrency` 标识其模式。
 - `labels`：规划；首个 schema 不接受未定义标签。
 
-管理员提交目标集合即明确确认这些物理模型对调用方语义等价。保存时必须验证 PhysicalModel 对应的 Backend 尚未归档；目标可以暂时 unavailable 或 Backend disabled，以保留配置，但 LogicalModel 只有在至少一个目标的 Backend enabled、健康未熔断且 PhysicalModel available 时才可向推理面枚举。
+管理员提交目标集合即明确确认这些物理模型对调用方语义等价。保存时必须验证 PhysicalModel 对应的 Backend 尚未归档；暂时探测失败或禁用后端时保留绑定。确认下线后删除目标，显式指定目标的规则保持原有范围，缺少目标时需重新选择，但 LogicalModel 只有在至少一个目标的 Backend enabled、健康未熔断且 PhysicalModel available 时才可向推理面枚举。
 
 PATCH 对目标使用完整集合替换，并与 LogicalModel revision 在同一事务中 CAS。禁止用多次独立写入形成调用方可观察到的半配置。
 
@@ -64,17 +64,12 @@ PATCH 对目标使用完整集合替换，并与 LogicalModel revision 在同一
 
 ### 3.1 明文格式
 
-API Key 使用：
+0.2.14 起，新建和轮换使用 `<prefix>_<public-id>_<secret>`。
 
-```text
-tm_live_<public-id>.<secret>
-```
-
-- `public-id` 为 12 个随机 bytes 的无 padding base64url，共 16 个 ASCII 字符。
-- `secret` 为 32 个随机 bytes 的无 padding base64url，共 43 个 ASCII 字符。
-- 总长度固定为 68 bytes；解析器必须在数据库查询前检查前缀、长度和字符集。
-- 客户端输入按 byte 精确匹配，不做 trim、Unicode 规范化或大小写转换。
-- 日志可使用 `tm_live_` 加 public-id 前 6 个字符作为不可鉴权的显示前缀，不得记录完整 public-id 与 secret 的组合。
+- Owner 可以通过 `GET /api/admin/v1/settings/api-key-prefix` 查询 `prefix` 和 `revision`，用相同字段 PUT 更新。写入校验 CSRF 和版本，版本冲突返回 409。
+- 前缀默认值为 `xulabtokenplan`，必须匹配 `[A-Za-z0-9_]{1,32}`，允许内部下划线。按固定长度从尾部划分，不裁剪或折叠大小写。
+- public-id 和 secret 分别是 12 和 32 个随机字节的无填充大写 Base32，共 20 和 52 个字符。解码必须检查规范形式。列表只显示签发前缀和 public-id 开头 6 位。
+- 已签发的 `tm_live_<public-id>.<secret>` 仍按原来的 16 位和 43 位 Base64URL 严格解析，保留轮换重叠期。修改设置不会重写历史凭据。
 
 随机数必须来自 `crypto/rand`。测试可以注入确定性 reader，生产代码不得降级到时间戳、UUID 或伪随机数。
 
@@ -85,12 +80,15 @@ secret 摘要使用 HMAC-SHA-256。HMAC key 由已有数据库外 256-bit master
 摘要输入使用无歧义的版本化编码：
 
 ```text
-tokenmanager/api-key-digest/v1 || 0x00 || public-id || 0x00 || secret
+v1: tokenmanager/api-key-digest/v1 || 0x00 || public-id || 0x00 || secret
+v2: tokenmanager/api-key-digest/v2 || 0x00 || complete-raw-key
 ```
 
 数据库保存 32-byte digest 供推理鉴权，鉴权热路径不解密封存。验证使用 `crypto/subtle.ConstantTimeCompare`；相同 public-id 下的轮换凭据必须全部完成摘要比较后再决定结果，不能通过提前返回暴露命中位置。
 
 ### 3.3 可查看凭据封存
+
+新格式的封存明文为 16 字节内部 public id 和 52 字节 Base32 secret，继续使用 68 字节定长明文，签发前缀加入 AAD。仅解封当前凭据时按保存的前缀恢复完整密钥，校验后才返回。旧格式保留原 AAD 和密文。
 
 为满足 Owner 随时查看需求，创建和轮换时同时封存完整 raw key：
 
@@ -232,12 +230,12 @@ Owner 在 API Keys 页及创建、查看、轮换后的凭据弹窗中可查看�
   "resource": {
     "id": "api-key-id",
     "name": "team-agent",
-    "prefix": "tm_live_AbCd12…",
+    "prefix": "xulabtokenplan_ABCDEF…",
     "priority": 3,
     "status": "active",
     "revision": 1
   },
-  "api_key": "tm_live_<public-id>.<secret>"
+  "api_key": "xulabtokenplan_<public-id>_<secret>"
 }
 ```
 
@@ -283,7 +281,7 @@ Chat Completions 与 Messages 在完成鉴权、严格解析请求和 LogicalMod
 
 V1 只支持单 TokenManager 进程；多个网关实例不会共享内存预占，不能以此模式共同服务同一 Key。金额额度、分布式限额、滑动窗口和管理员强制中断既有请求仍为规划。
 
-## 8. `GET /v1/models`
+## 8. `GET /v1/models` 与 `GET /v1/models/{name}`
 
 OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 
@@ -294,21 +292,29 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 - 无 grant 或目标不可用返回 200 与空 `data`，防止越权模型枚举。
 - 排序按 LogicalModel name 的 byte 升序，响应 `Cache-Control: no-store`。
 
+单模型查询沿用列表的鉴权、可路由快照和公开字段，按逻辑模型名精确匹配。名称中的斜杠可直接传入或编码为 `%2F`。未授权、目标不可用或名称不存在均返回 404 `model_not_found`。
+
 同名无权限与不存在模型在后续生成端点统一返回 404。模型在鉴权后、调度前被禁用时，运行时必须再次读取可路由快照并返回可重试的 503，而不是使用过期目标。
+
+### 推理请求体限制
+
+Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。文本与媒体合计上限 16 MiB。声明长度或实读超过上限时返回 HTTP 413 与 `request_too_large`。声明超限时不读取正文，未声明长度也按相同上限截断。格式不合法仍返回 400。错误不回显正文，入口检查在入队和计费前完成。
+
+上游 JSON 编码保留文本中的 <、>、&，重写后最多 17 MiB。重写超限返回 413 和 `request_too_large`，若已发送排队保活则在 SSE 中发送同码错误。请求不派发、不扣 Token。超限日志只记请求标识、阶段、字节数与上限。未知长度请求记录截至超限时的实读字节数。
 
 ## 8.1 `POST /v1/chat/completions` 首版兼容范围（工具扩展见 §8.3）
 
 首个生成切片支持 llama.cpp、vLLM 和通用 OpenAI-compatible 上游共同具备的文本 Chat Completions 子集：
 
-- strict JSON，最大 1 MiB；顶层必需 `model` 和非空 `messages`。
+- strict JSON，最大 16 MiB；顶层必需 `model` 和非空 `messages`。
 - message 只接受 `system`、`user`、`assistant` 的字符串 `content`，以及可选、受限长度的 `name`；工具角色、文本块及图片扩展见 §8.3，音频仍为规划。
 - 支持 `stream`、`temperature`、`top_p`、`max_tokens`、`max_completion_tokens`、`stop`、`presence_penalty`、`frequency_penalty`、`seed`、`user` 和 `stream_options.include_usage`；`n` 只允许 1。
 - `max_tokens` 与 `max_completion_tokens` 不能同时出现；未给输出上限时调度估算使用 512，调度估算上限为 4096，但不会私自向上游添加或缩小调用方输出限制。
 - tools/tool_choice、response_format、logprobs、top_logprobs、reasoning/thinking 以及任何未知字段在 capability 系统实现前返回 400，不得静默忽略或透传。
 - 入队前按稳定 model name 与 principal grants 读取 Catalog；取得容量租约后、借用凭据前再次读取。租约世代或目标已经失效时立即释放并以新快照重新排队；无权限与不存在统一 404，有授权但无实时目标返回 503。
-- 当前容量租约饱和后进入最多 4096 个 waiter、累计 estimated work 不超过 1,048,576 的进程内中央队列，使用 API Key priority 0–10（数字越小越优先，同级 FIFO）；任一队列上限触发时返回 429 和 `Retry-After: 1`，总请求 deadline 到期返回 504。
+- 当前容量租约饱和后进入最多 4096 个 waiter、累计 estimated work 不超过 1,048,576 的进程内中央队列，使用 API Key priority 0–10（数字越小越优先，同级按 Key 轮次，同 Key FIFO）；任一队列上限触发时返回 429 和 `Retry-After: 1`，排队超时且尚未发送流头时返回 504。
 - 选定目标后以精确 Backend revision 借用凭据并重写请求 `model` 为真实上游 id；响应 JSON/SSE 中的 `model` 必须重写回稳定 LogicalModel name。
-- JSON 响应最大 16 MiB；SSE 单事件最大 1 MiB、总流最大 64 MiB，总调用 deadline 为 10 分钟。
+- JSON 响应最大 16 MiB；SSE 单事件最大 1 MiB、总流最大 64 MiB，派发后执行限时 10 分钟，排队单独计时。
 - 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；首个 SSE 事件之后发生错误只终止流，不拼接 JSON 错误，也不透明重试。
 - 当前切片不保存 Prompt 或响应正文。可信上游精确 usage 和请求/attempt 时间已经落库；per-Key 基础限额已在入队前执行，tokenizer/估算来源、透明故障改投、等待老化和同级 per-Key DRR 仍为规划。
 
@@ -316,13 +322,13 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 
 Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`，并把纯文本 Messages 语义翻译到后端 OpenAI-compatible Chat Completions：
 
-- strict JSON 最大 1 MiB；必需 `model`、1–1,000,000 的 `max_tokens` 和非空 `messages`。
+- strict JSON 最大 16 MiB；必需 `model`、1–1,000,000 的 `max_tokens` 和非空 `messages`。
 - `system` 只接受字符串；message 只接受 `user`、`assistant` 的字符串 `content`。文本 content blocks、图片、document、tool_use/tool_result、thinking、citations 和 beta 能力为规划，当前返回 400 而不静默降级。
 - 支持 `stream`、`temperature`、`top_p`、最多四项非空 `stop_sequences` 和受限 `metadata.user_id`；`top_k`、service_tier、container、mcp_servers 等未知或不可可靠翻译的字段返回 400。
 - 请求翻译为上游 `/v1/chat/completions`：system 成为首条 system message，`max_tokens`、采样参数、stop 与 user id 做等义字段映射；真实物理 model id 只存在于受限上游请求。
 - 非流式响应映射为 `type: message`、`role: assistant`、单个 text content block、逻辑 model name、stop reason/sequence 与 input/output usage；只接受一个文本 choice。对外 `id` 使用上游 id 的单向摘要派生为 `msg_…`，不原样暴露上游标识。
 - 流式请求强制向兼容上游请求 usage，响应使用命名 SSE，顺序为 `message_start`、`content_block_start`、零或多个 `content_block_delta`、`content_block_stop`、`message_delta`、`message_stop`；上游 `[DONE]` 不暴露。OpenAI usage 通常只在末尾可得，因此首个 `message_start.usage.input_tokens` 暂为 0，末尾累计 output tokens 会进入 `message_delta`，完整 input/output usage 同时进入内部精确计量。
-- 与 OpenAI 代理复用实时双重 Catalog 检查、API Key priority 队列、容量租约、精确 Backend revision 凭据借用、SSRF/DNS rebinding 防护以及 10 分钟总 deadline。
+- 与 OpenAI 代理复用实时双重 Catalog 检查、API Key priority 队列、容量租约、精确 Backend revision 凭据借用、SSRF/DNS rebinding 防护以及 派发后 10 分钟执行限时。
 - 错误使用 Claude `type: error` envelope；上游正文、header、物理模型、Backend 拓扑、Prompt 与响应正文不进入错误、普通日志或持久化。
 
 ### 8.3 Harness 工具互操作（实现验收契约）
@@ -331,13 +337,13 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 
 - OpenAI Chat：接受字符串和纯文本块、developer 消息、`store:false`、函数定义、选择策略和并行选项。assistant 的 `tool_calls` 与 tool 消息中的 `tool_call_id` 保持关联；SSE 原样保留调用索引、ID 和参数分片，只重写逻辑模型及按客户端偏好隐藏 usage。拒绝 `store:true`。
 - Claude Messages：把字符串/文本块、客户端工具定义、`tool_use` 与紧随其后的 `tool_result` 翻译为同一 Chat 上游的原生字段；返回工具名、调用 ID 和对象参数。流式输出按 Messages 顺序发送块，用 `input_json_delta.partial_json` 输出参数，正常完结才发送 `message_stop`。上游并行分片必须按调用索引隔离，翻译时保证下游块依次关闭。
-- 常规请求受 1 MiB、深度和重复键检查限制。图片扩展见下节。音频、服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
+- 常规请求受 16 MiB、深度和重复键检查限制。图片扩展见下节。音频、服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
 - Chat 允许在 assistant 历史中回送兼容后端已有的字符串 `reasoning_content`（如 Qwen 工具轮）；它与消息同样只在请求内存中使用，不开启推理模式。Claude 客户端工具/块的有效 ephemeral cache hint 仅作为提示接受，不承诺缓存或缓存计费；错误工具结果映射为带 `Tool error: ` 前缀的文本。单轮最多 128 个函数/并行调用，Claude 工具流累计参数不超过 1 MiB；第一路分片即时发出，其余交错调用在第一路闭合后依次发出。
 - 参考：[OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)、[Claude 工具定义](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)、[Claude 流事件](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
 #### OpenAI Chat 图片输入
 
-Chat Completions 的 user 消息可混排文本、内联 `image_url`（PNG、JPEG、WebP、GIF）和 `video_url`（base64 MP4）。保持原顺序。整包最多 16 MiB，扣除媒体编码后的 JSON 最多 1 MiB；仅接受内联媒体。按每条请求的全部历史统计图像和视频数。目标须明确支持所需的每种能力（`vision`、`video`），路由目标的显式声明优先于模型发现。目标策略 `max_images`、`max_videos` 为每请求上限，省略时分别为 16、1。超限在派发前返回 400。媒体正文不入日志或账本，最终 Token 用量使用上游计量。
+Chat Completions 的 user 消息可混排文本、内联 `image_url`（PNG、JPEG、WebP、GIF）和 `video_url`（base64 MP4）。保持原顺序。整包最多 16 MiB；仅接受内联媒体。按每条请求的全部历史统计图像和视频数。目标须明确支持所需的每种能力（`vision`、`video`），路由目标的显式声明优先于模型发现。目标策略 `max_images`、`max_videos` 为每请求上限，省略时分别为 16、1。超限在派发前返回 400。媒体正文不入日志或账本，最终 Token 用量使用上游计量。
 
 上游结构化的上下文超限、输出预算超限、媒体参数错误等可识别输入错误返回 4xx 和固定的脱敏原因。凭据错误、目标配置错误与无法归因的拒绝保留网关错误语义。
 
@@ -385,3 +391,11 @@ Chat 请求仅在 assistant 消息上支持 DSH/pi-ai 回放的三个字符串�
 - 被禁用、归档、unavailable、unhealthy 或熔断的目标不会出现在 `GET /v1/models`。
 - 管理 Cookie 不能访问推理端点，API Key 不能访问管理端点。
 - 并发 authenticate/revoke/rotate 在 race detector 下通过，无数据竞争或认证窗口超出事务提交点。
+
+### 0.2.15 等待通知
+
+OpenAI 和 Claude 监听器各自的 GET /v1/queue 使用与推理相同的鉴权和 scope，只返回当前 Key 在该协议的等待项 items。每项含随机 ticket、position、reason（key_concurrency 或 backend_capacity）、waited_ms 和 estimated_start_at。ticket 独立于管理面重排 ID，不可用于鉴权。离队后移除，空列表不表示请求已经成功。客户端可用脚本 scripts/queue_watch.mjs 监视。
+
+Chat、Responses 和 Messages 流式请求等待时发送 SSE 注释保活。请求头 X-TokenManager-Queue: status 可订阅即时及周期性注释，格式为冒号、空格、tm_queue、空格、单行 JSON。注释不得进入模型历史、首 Token 或用量。普通 SDK 可跳过注释。发送首个注释后 HTTP 200 已提交，后续异常用协议内错误帧结束。非流式请求不提前发送任何字节。客户端自身的读取或总超时仍然有效。
+
+设置 TOKENMANAGER_BASE_URL（HTTPS 或回环 HTTP，含 /v1）、TOKENMANAGER_API_KEY，在另一个终端运行 `node scripts/queue_watch.mjs`。默认每 2 秒检查一次，变更时才打印。Claude 入口另设 TOKENMANAGER_PROTOCOL=claude。加 --once 单次读取。原生客户端是否在界面显示等待详情取决于客户端适配，不向流里插入助手消息。

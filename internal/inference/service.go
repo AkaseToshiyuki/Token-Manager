@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/netip"
@@ -34,6 +35,7 @@ type Catalog interface {
 }
 
 type Options struct {
+	Logger                 *slog.Logger
 	MetricsBackendIDs      []string
 	AdditionalAllowedCIDRs []netip.Prefix
 	Resolver               upstreamhttp.Resolver
@@ -45,6 +47,7 @@ type Options struct {
 }
 
 type Service struct {
+	logger            *slog.Logger
 	metricsBackendIDs []string
 	catalog           Catalog
 	broker            *scheduler.Broker
@@ -96,12 +99,32 @@ func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options)
 		limiter = quota.NewLimiter(nil)
 	}
 	return &Service{
+		logger:            options.Logger,
 		metricsBackendIDs: append([]string(nil), options.MetricsBackendIDs...),
 		catalog:           modelCatalog, broker: broker, inflight: NewInflightTracker(), additional: additional,
 		resolver: options.Resolver, dial: options.DialContext, now: time.Now,
 		meter: options.Meter, quota: limiter, onMeteringError: options.OnMeteringError, onHealthError: options.OnHealthError,
 		requestTimeout: maximumInferenceDuration,
 	}, nil
+}
+
+func (service *Service) requestFailure(r *http.Request, err error, fallback string) (int, string, string) {
+	var size *requestSizeError
+	if errors.As(err, &size) {
+		return service.sizeFailure(r, size)
+	}
+	return http.StatusBadRequest, "validation_failed", fallback
+}
+
+func (service *Service) sizeFailure(r *http.Request, size *requestSizeError) (int, string, string) {
+	if service.logger != nil {
+		service.logger.WarnContext(r.Context(), "inference request too large", "request_id", server.RequestID(r.Context()), "stage", size.stage, "bytes", size.size, "limit_bytes", size.limit)
+	}
+	message := "The request exceeds the 16 MiB limit."
+	if size.stage == "rewrite" {
+		message = "The translated request exceeds the 17 MiB limit. Shorten the conversation or tool results."
+	}
+	return http.StatusRequestEntityTooLarge, "request_too_large", message
 }
 
 // ServeChat handles one already-authenticated OpenAI request. The caller must
@@ -120,13 +143,14 @@ func (service *Service) ServeChat(
 	acceptedAt := service.now()
 	parsed, raw, estimatedWork, err := readChatRequest(request)
 	if err != nil {
-		writeChatError(response, http.StatusBadRequest, "validation_failed", "The Chat Completions request is invalid or unsupported.")
+		status, code, message := service.requestFailure(request, err, "The Chat Completions request is invalid or unsupported.")
+		writeChatError(response, status, code, message)
 		return
 	}
 	defer clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedChatTokens(parsed, len(raw)), acceptedAt,
-		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(), parsed.media, sessionAffinity(request, principal.APIKeyID, parsed),
+		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(), &parsed, sessionAffinity(request, principal.APIKeyID, parsed),
 		func(target catalog.DispatchTarget) ([]byte, error) {
 			return rewriteThinkingChat(parsed, target, request.UserAgent())
 		},
@@ -146,16 +170,23 @@ func (service *Service) proxyInference(
 	principal apikey.Principal,
 	logicalModel string,
 	estimatedWork float64,
-	estimatedTokens int64,
+	estimate tokenEstimate,
 	acceptedAt time.Time,
 	protocol metering.Protocol,
 	endpoint metering.Endpoint,
-	stream, tools bool, media chatMedia, affinity string,
+	stream, tools bool, chat *chatRequest, affinity string,
 	buildBody upstreamBodyBuilder,
 	forward upstreamResponseForwarder,
 	writeError protocolErrorWriter,
 ) {
-	ctx, cancel := context.WithTimeout(request.Context(), service.requestTimeout)
+	policy := service.broker.Policy()
+	waitBudget := time.Duration(policy.TimeoutSeconds) * time.Second
+	if service.requestTimeout < maximumInferenceDuration {
+		waitBudget = min(waitBudget, service.requestTimeout)
+	}
+	queue := &queueWriter{ResponseWriter: response}
+	response = queue
+	ctx, cancel := context.WithTimeout(request.Context(), waitBudget)
 	defer cancel()
 	stopWriteCancellation := server.InterruptResponseOnCancel(response, ctx)
 	defer stopWriteCancellation()
@@ -169,35 +200,59 @@ func (service *Service) proxyInference(
 			return
 		}
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
+		if queue.committed {
+			queue.fail(endpoint, code, message)
+			return
+		}
 		protocolError(w, r, status, code, message)
 	}
 	caps := []string{"chat_completions"}
 	if stream {
 		caps = append(caps, "streaming")
 	}
-	if media.videos > 0 {
-		caps = append(caps, "video")
-	}
-	if media.imageCount > 0 {
-		caps = append(caps, "vision")
-	}
 	if tools {
 		caps = append(caps, "tool_calling")
 	}
-	resolve := func() (catalog.DispatchModel, error) {
+	projected := false
+	resolve := func(initial bool) (catalog.DispatchModel, error) {
 		model, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
 		if err != nil {
 			return model, err
 		}
-		model, _, err = model.ResolveRules(catalog.RouteRequest{ImageCount: media.imageCount, VideoCount: media.videos, KeyGroup: principal.GroupID, Capabilities: caps, KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimatedTokens})
-		return model, err
+		// A queue refresh must not send projected history to a different family.
+		if projected && !deepSeekHistoryPool(model) {
+			return model, catalog.ErrVisionUnavailable
+		}
+		input := catalog.RouteRequest{ImageCount: chat.media.imageCount, VideoCount: chat.media.videos, KeyGroup: principal.GroupID, Capabilities: caps, KeyID: principal.APIKeyID, Protocol: string(protocol), Endpoint: string(endpoint), EstimatedTokens: estimate.total()}
+		filtered, _, err := model.ResolveRules(input)
+		if initial && errors.Is(err, catalog.ErrVisionUnavailable) && endpoint == metering.EndpointChatCompletions &&
+			deepSeekHistoryPool(model) && isDSH(request.UserAgent()) {
+			if next, ok := projectDeepSeekHistory(chat); ok {
+				projected = true
+				estimate = next
+				estimatedWork = estimate.work()
+				input.ImageCount = 0
+				input.EstimatedTokens = estimate.total()
+				filtered, _, err = model.ResolveRules(input)
+			}
+		}
+		return filtered, err
 	}
-	dispatch, err := resolve()
+	dispatch, err := resolve(true)
 	if err != nil {
 		service.writeCatalogError(response, request, err, writeError)
 		return
 	}
-	reservation, err := service.quota.Admit(ctx, principal.APIKeyID, principal.Limits, estimatedTokens, acceptedAt)
+	// Only the broker can atomically grant both physical and per-key slots.
+	// Token and request budgets remain reserved at admission.
+	limits := principal.Limits
+	limit := 0
+	if limits.MaxConcurrency != nil {
+		limit = int(*limits.MaxConcurrency)
+		limits.MaxConcurrency = nil
+	}
+	admission := queue.admission(request, stream, protocol, limit, policy)
+	reservation, err := service.quota.Admit(ctx, principal.APIKeyID, limits, estimate.total(), acceptedAt)
 	if err != nil {
 		service.writeQuotaError(response, request, err, writeError)
 		return
@@ -208,7 +263,7 @@ func (service *Service) proxyInference(
 	defer func() {
 		actualTokens := int64(0)
 		if dispatched {
-			actualTokens = estimatedTokens
+			actualTokens = estimate.total()
 		}
 		if forwarded.UsageObserved && forwarded.InputTokens >= 0 && forwarded.OutputTokens >= 0 &&
 			forwarded.InputTokens <= math.MaxInt64-forwarded.OutputTokens {
@@ -216,7 +271,7 @@ func (service *Service) proxyInference(
 		}
 		reservation.Complete(actualTokens)
 	}()
-	meterSession, err := service.beginMetering(ctx, principal, dispatch, protocol, endpoint, acceptedAt, stream, estimatedTokens)
+	meterSession, err := service.beginMetering(ctx, principal, dispatch, protocol, endpoint, acceptedAt, stream, estimate.total())
 	if err != nil {
 		if errors.Is(err, metering.ErrMoneyBudget) {
 			writeError(response, request, 429, "monetary_budget_exceeded", "Monthly monetary budget exceeded.")
@@ -235,15 +290,23 @@ func (service *Service) proxyInference(
 		var target catalog.DispatchTarget
 		for {
 			if failedBackend != "" {
-				lease, err = service.broker.TryAlternateForSession(candidates, estimatedWork, failedBackend, affinity)
+				lease, err = service.broker.TryAlternateForKey(candidates, estimatedWork, failedBackend, affinity, principal.APIKeyID, limit)
 				if err != nil {
 					service.writeProxyError(response, request, operationErr, writeError)
 					return
 				}
 			} else {
-				lease, err = service.broker.AcquireForSession(ctx, candidates, estimatedWork, principal.Priority, principal.APIKeyID, affinity)
+				lease, err = service.broker.AcquireWithQueue(ctx, candidates, estimatedWork, principal.Priority, principal.APIKeyID, affinity, admission)
 			}
 			if err != nil {
+				if errors.Is(err, errClientWrite) {
+					operationErr = err
+					return
+				}
+				if errors.Is(err, scheduler.ErrKeyFull) {
+					service.writeQuotaError(response, request, &quota.ExceededError{Kind: quota.KindConcurrency, RetryAfter: time.Second}, writeError)
+					return
+				}
 				if errors.Is(err, scheduler.ErrQueueFull) {
 					response.Header().Set("Retry-After", "1")
 					writeError(response, request, http.StatusTooManyRequests, "queue_full", "The inference queue is currently full.")
@@ -259,7 +322,12 @@ func (service *Service) proxyInference(
 				service.writeDispatchError(response, request, err, writeError)
 				return
 			}
-			refreshed, refreshErr := resolve()
+			if lease.Queued() && !server.RecheckQueued(ctx, request, principal) {
+				lease.Release()
+				writeError(response, request, 403, "queue_access_changed", "Access changed while waiting. Submit a new request.")
+				return
+			}
+			refreshed, refreshErr := resolve(false)
 			if refreshErr != nil {
 				lease.Release()
 				service.writeCatalogError(response, request, refreshErr, writeError)
@@ -280,15 +348,36 @@ func (service *Service) proxyInference(
 		}
 		defer lease.Release()
 		if track == nil {
+			// Start one execution budget, shared by any failover attempt.
+			stopWriteCancellation()
+			cancel()
+			ctx, cancel = context.WithTimeout(request.Context(), service.requestTimeout)
+			defer cancel()
+			stopWriteCancellation = server.InterruptResponseOnCancel(response, ctx)
+			defer stopWriteCancellation()
 			// 注册在途进度：从拿到租约起该请求就占用一个并发槽。defer 在
 			// 函数返回时注销，重试换后端复用同一条记录。
-			track = service.inflight.Start(principal.APIKeyID, dispatch.ID, principal.Priority, estimatedTokens, service.now())
+			track = service.inflight.Start(principal.APIKeyID, dispatch.ID, principal.Priority, estimate.input, service.now())
 			defer service.inflight.Finish(track.ID())
+		}
+		if track != nil {
+			track.mu.Lock()
+			track.observeProgress = lease.ObserveOutput
+			track.mu.Unlock()
 		}
 		track.ObserveTarget(target.BackendID)
 		upstreamBody, err := buildBody(target)
 		if err != nil {
 			lease.Release()
+			var size *requestSizeError
+			if errors.As(err, &size) {
+				status, code, message := service.sizeFailure(request, size)
+				writeError(response, request, status, code, message)
+				return
+			}
+			if service.logger != nil {
+				service.logger.ErrorContext(request.Context(), "inference request encoding failed", "request_id", server.RequestID(request.Context()), "stage", "rewrite", "content_length", request.ContentLength)
+			}
 			writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 			return
 		}
@@ -330,6 +419,11 @@ func (service *Service) proxyInference(
 						meterSession.upstreamStatus = &status
 					}
 					forwarded, forwardErr = forward(clientResponseWriter{response}, upstream, dispatch.Name, service.now, track)
+					// A cumulative vLLM sample on an interrupted stream is not a
+					// final usage receipt. Keep the existing unknown-usage fallback.
+					if stream && target.Provider == catalog.ProviderVLLM && forwardErr != nil && !forwarded.usageSummary {
+						forwarded.UsageObserved = false
+					}
 					return forwardErr
 				})
 				if forwardErr != nil {

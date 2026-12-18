@@ -14,12 +14,17 @@ const server = await preview({
 });
 let browser;
 try {
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.TOKENMANAGER_CHROMIUM,
+  });
   const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
   const page = await browser.newPage({
     viewport: { width: 390, height: 844 },
     acceptDownloads: true,
   });
+  // Keep the periodic refresh outside the download assertion window.
+  await page.addInitScript(() => localStorage.setItem('tokenmanager.refreshSeconds', '60'));
   const seen = [];
   let mode = 'data';
   await page.route('**/*', async (route) => {
@@ -36,7 +41,6 @@ try {
         authenticated: true,
         user: { id: 'fixture', username: 'fixture', display_name: 'UI fixture', role: 'owner' },
       });
-    if (path.endsWith('/runtime/pressure')) return reply({}, 503);
     if (!path.endsWith('/usage')) return reply({ items: [] });
     if (mode === 'error') return reply({}, 503);
     const query = url.searchParams;
@@ -81,7 +85,7 @@ try {
   await page.getByLabel('API Key 筛选').selectOption('key-1');
   const summary = page.getByLabel('用量关键指标');
   await summary.getByText('6K', { exact: true }).waitFor();
-  await page.getByText(/实时路由压力不可用/).waitFor();
+  assert.ok(!seen.some((url) => url.includes('/runtime/pressure')));
   const details = page.getByText('查看时间桶数据');
   await details.focus();
   await page.keyboard.press('Enter');
@@ -100,7 +104,7 @@ try {
   assert.ok(csv.includes(',"key-1","\' \t＝2+2",4,3'));
   assert.ok(csv.includes(',backend,attempt,,"backend-1","fixture",7,'));
   assert.ok(!csv.includes('12501') && !csv.includes('never-export-this-field'));
-  assert.equal(seen.length, before, 'export must not request new data');
+  assert.deepEqual(seen.slice(before), [], 'export must not request new data');
   assert.ok(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     'mobile page must not overflow',
@@ -132,7 +136,7 @@ try {
   console.log(
     'PASS Chromium ' +
       browser.version() +
-      ': mobile 390px, keyboard table, filtered CSV native download, exact counts, formula guard, no extra API, partial failure, retry and empty state.',
+      ': mobile 390px, keyboard table, filtered CSV native download, exact counts, formula guard, no extra API, failure, retry and empty state.',
   );
 } finally {
   await browser?.close();

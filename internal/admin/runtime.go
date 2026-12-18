@@ -45,15 +45,18 @@ type runtimeRouteInflight struct {
 }
 
 type runtimeQueueItem struct {
-	RequestID      string `json:"request_id"`
-	APIKeyID       string `json:"api_key_id"`
-	APIKeyName     string `json:"api_key_name"`
-	LogicalModelID string `json:"logical_model_id"`
-	RouteName      string `json:"route_name"`
-	Priority       int    `json:"priority"`
-	WaitedMS       int64  `json:"waited_ms"`
-	CanMoveUp      bool   `json:"can_move_up"`
-	CanMoveDown    bool   `json:"can_move_down"`
+	Position         int    `json:"position"`
+	Reason           string `json:"reason"`
+	EstimatedStartAt *int64 `json:"estimated_start_at"`
+	RequestID        string `json:"request_id"`
+	APIKeyID         string `json:"api_key_id"`
+	APIKeyName       string `json:"api_key_name"`
+	LogicalModelID   string `json:"logical_model_id"`
+	RouteName        string `json:"route_name"`
+	Priority         int    `json:"priority"`
+	WaitedMS         int64  `json:"waited_ms"`
+	CanMoveUp        bool   `json:"can_move_up"`
+	CanMoveDown      bool   `json:"can_move_down"`
 }
 
 type runtimeQueue struct {
@@ -94,66 +97,84 @@ func (handler *handler) getRuntimeInflight(response http.ResponseWriter, request
 // runtimeSnapshot joins the live scheduler queue, the in-flight tracker and
 // the catalog/key names into one dashboard payload.
 func (handler *handler) runtimeSnapshot(ctx context.Context, now time.Time) (runtimeInflightResponse, error) {
-	keyNames, err := handler.apiKeyNames(ctx)
-	if err != nil {
-		return runtimeInflightResponse{}, err
-	}
-	routeNames, err := handler.routeNames(ctx)
-	if err != nil {
-		return runtimeInflightResponse{}, err
+	targets := handler.runtimePressure.Snapshot()
+	requests := handler.options.Inflight.SnapshotAt(now)
+	waiters := handler.runtimePressure.Waiters()
+	var keyNames, routeNames map[string]string
+	var err error
+	if handler.apiKeys != nil {
+		ids := make([]string, 0, len(requests)+len(waiters))
+		for _, r := range requests {
+			ids = append(ids, r.KeyID)
+		}
+		for _, w := range waiters {
+			ids = append(ids, w.APIKeyID)
+		}
+		keyNames, err = handler.apiKeys.ActiveKeyNames(ctx, ids)
+		if err != nil {
+			return runtimeInflightResponse{}, err
+		}
 	}
 
-	type routeSlots struct {
-		total, used int
-	}
-	slots := map[string]*routeSlots{}
-	for _, target := range handler.runtimePressure.Snapshot() {
-		route := slots[target.Candidate.LogicalModelID]
+	routes := make(map[string]*runtimeRouteInflight)
+	for i, target := range targets {
+		id := target.Candidate.LogicalModelID
+		route := routes[id]
 		if route == nil {
-			route = &routeSlots{}
-			slots[target.Candidate.LogicalModelID] = route
+			route = &runtimeRouteInflight{
+				LogicalModelID: id,
+				Requests:       []runtimeInflightRequest{},
+			}
+			routes[id] = route
 		}
-		route.total += target.Candidate.MaxConcurrency
-		route.used += target.Inflight
-	}
-
-	generated := now.UTC().UnixMilli()
-	response := runtimeInflightResponse{
-		GeneratedAt: generated,
-		Routes:      []runtimeRouteInflight{},
-		Queue:       runtimeQueue{Items: []runtimeQueueItem{}},
-	}
-	// 槽位占用以调度器为准（持有租约即在途）；在途记录只提供行数据，
-	// 不重复计入占用，避免与 broker 计数双算。
-	requests := handler.options.Inflight.Snapshot()
-	for _, snapshot := range requests {
-		if _, ok := slots[snapshot.RouteID]; !ok {
-			slots[snapshot.RouteID] = &routeSlots{}
-		}
-	}
-	for routeID, slot := range slots {
-		if slot.total == 0 && slot.used == 0 {
-			continue
-		}
-		entry := runtimeRouteInflight{
-			LogicalModelID: routeID, RouteName: routeNames[routeID],
-			SlotsTotal: slot.total, SlotsUsed: slot.used,
-			Requests: []runtimeInflightRequest{},
-		}
-		for _, snapshot := range requests {
-			if snapshot.RouteID != routeID {
+		// Snapshot sorts by route, physical target and ascending revisions.
+		// Draining leases still occupy slots, but do not add capacity.
+		route.SlotsUsed += target.Inflight
+		if i+1 < len(targets) {
+			next := targets[i+1].Candidate
+			if next.LogicalModelID == id && next.TargetID == target.Candidate.TargetID {
 				continue
 			}
-			entry.Requests = append(entry.Requests, runtimeRequestRow(snapshot, keyNames, now))
 		}
-		response.Routes = append(response.Routes, entry)
+		route.SlotsTotal += target.Candidate.MaxConcurrency
+	}
+	if handler.catalog != nil {
+		ids := make([]string, 0, len(routes)+len(waiters))
+		for id := range routes {
+			ids = append(ids, id)
+		}
+		for _, w := range waiters {
+			ids = append(ids, w.LogicalModelID)
+		}
+		routeNames, err = handler.catalog.LogicalModelNames(ctx, ids)
+		if err != nil {
+			return runtimeInflightResponse{}, err
+		}
+	}
+
+	for _, request := range requests {
+		if route := routes[request.RouteID]; route != nil {
+			route.Requests = append(route.Requests, runtimeRequestRow(request, keyNames, now))
+		}
+	}
+	response := runtimeInflightResponse{
+		GeneratedAt: now.UTC().UnixMilli(),
+		Routes:      make([]runtimeRouteInflight, 0, len(routes)),
+		Queue:       runtimeQueue{Items: []runtimeQueueItem{}},
+	}
+	for _, route := range routes {
+		if route.SlotsTotal != 0 || route.SlotsUsed != 0 {
+			route.RouteName = routeNames[route.LogicalModelID]
+			response.Routes = append(response.Routes, *route)
+		}
 	}
 	sort.Slice(response.Routes, func(left, right int) bool {
 		return response.Routes[left].LogicalModelID < response.Routes[right].LogicalModelID
 	})
 
-	for _, waiting := range handler.runtimePressure.Waiters() {
+	for _, waiting := range waiters {
 		response.Queue.Items = append(response.Queue.Items, runtimeQueueItem{
+			Position: waiting.Status.Position, Reason: waiting.Status.Reason, EstimatedStartAt: waiting.Status.EstimatedStartAt,
 			RequestID:      waiting.ID,
 			APIKeyID:       waiting.APIKeyID,
 			APIKeyName:     keyNames[waiting.APIKeyID],
@@ -248,36 +269,6 @@ func (handler *handler) postRuntimeQueueReorder(response http.ResponseWriter, re
 		"generated_at": snapshot.GeneratedAt,
 		"queue":        snapshot.Queue,
 	})
-}
-
-func (handler *handler) apiKeyNames(ctx context.Context) (map[string]string, error) {
-	names := map[string]string{}
-	if handler.apiKeys == nil {
-		return names, nil
-	}
-	keys, err := handler.apiKeys.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, key := range keys {
-		names[key.ID] = key.Name
-	}
-	return names, nil
-}
-
-func (handler *handler) routeNames(ctx context.Context) (map[string]string, error) {
-	names := map[string]string{}
-	if handler.catalog == nil {
-		return names, nil
-	}
-	models, err := handler.catalog.ListLogicalModels(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, model := range models {
-		names[model.ID] = model.Name
-	}
-	return names, nil
 }
 
 func boundedMilli(value float64) int64 {

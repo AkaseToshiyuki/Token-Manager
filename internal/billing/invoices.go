@@ -93,14 +93,14 @@ func (repository *Repository) GenerateInvoice(ctx context.Context, input Generat
 		return Invoice{}, err
 	}
 
-	var keyName, publicID string
-	if err := tx.QueryRowContext(ctx, `SELECT name, public_id FROM api_keys WHERE id = ?`, input.APIKeyID).Scan(&keyName, &publicID); err != nil {
+	var keyName, publicID, issuedPrefix string
+	if err := tx.QueryRowContext(ctx, `SELECT name, public_id,issued_prefix FROM api_keys WHERE id = ?`, input.APIKeyID).Scan(&keyName, &publicID, &issuedPrefix); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Invoice{}, ErrNotFound
 		}
 		return Invoice{}, fmt.Errorf("read invoice API Key: %w", err)
 	}
-	keyPrefix, err := apikey.DisplayPrefix(publicID)
+	keyPrefix, err := apikey.DisplayPrefix(publicID, issuedPrefix)
 	if err != nil {
 		return Invoice{}, ErrInvalidInput
 	}

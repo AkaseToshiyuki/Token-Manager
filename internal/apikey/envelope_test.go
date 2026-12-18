@@ -13,7 +13,7 @@ func TestEnvelopeRoundTripUsesDerivedKeyAndRandomNonce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	generated, err := codec.Generate()
+	generated, err := codec.Generate(defaultPrefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestEnvelopeRejectsMetadataAADAndCiphertextTampering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	generated, err := codec.Generate()
+	generated, err := codec.Generate(defaultPrefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestEnvelopeRejectsInvalidInputsAndNonceFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	generated, err := codec.Generate()
+	generated, err := codec.Generate(defaultPrefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestEnvelopeRejectsInvalidInputsAndNonceFailure(t *testing.T) {
 		}
 	}
 	wrongRaw := append([]byte(nil), generated.Raw...)
-	wrongRaw[len(keyPrefix)] = 'A'
+	wrongRaw[len(defaultPrefix)+1] = '-'
 	if _, err := validCipher.Seal("key-a", "credential-a", generated.PublicID, wrongRaw); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("mismatched raw key error = %v", err)
 	}

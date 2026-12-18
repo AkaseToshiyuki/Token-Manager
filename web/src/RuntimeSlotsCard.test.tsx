@@ -7,6 +7,7 @@ import type { RuntimeInflightSnapshot } from './adminApi';
 function snapshot(overrides?: {
   slotsTotal?: number;
   requests?: number;
+  slotsUsed?: number;
   queue?: RuntimeInflightSnapshot['queue']['items'];
 }): RuntimeInflightSnapshot {
   const slotsTotal = overrides?.slotsTotal ?? 4;
@@ -31,7 +32,7 @@ function snapshot(overrides?: {
         logical_model_id: 'logical-1',
         route_name: 'glmlocal',
         slots_total: slotsTotal,
-        slots_used: requests.length,
+        slots_used: overrides?.slotsUsed ?? requests.length,
         requests,
       },
     ],
@@ -46,15 +47,26 @@ afterEach(() => {
 describe('RuntimeSlotsCard', () => {
   it('渲染在途数据行并为未占用槽位显示灰字未使用行', () => {
     render(
-      <RuntimeSlotsCard snapshot={snapshot({ slotsTotal: 4, requests: 2 })} onReorder={vi.fn()} />,
+      <RuntimeSlotsCard
+        snapshot={snapshot({ slotsTotal: 1024, slotsUsed: 3, requests: 2 })}
+        onReorder={vi.fn()}
+      />,
     );
-    // 2 行实数据 + 2 行灰字，每行首列都标出逻辑路由。
-    expect(screen.getAllByText('glmlocal')).toHaveLength(4);
-    expect(screen.getAllByText('未使用')).toHaveLength(2);
+    // 有 3 个租约，其中 2 个已有请求明细。
+    expect(screen.getAllByText('glmlocal')).toHaveLength(3);
+    expect(screen.getByText('未使用 × 1,021')).toBeTruthy();
     expect(screen.getByText('~120')).toBeTruthy();
     expect(screen.getByText('41')).toBeTruthy();
     expect(screen.getByText('350 ms')).toBeTruthy();
     expect(screen.getByText('12.5 tok/s')).toBeTruthy();
+  });
+
+  it('区分未上报和实测为零的输出', () => {
+    const data = snapshot();
+    for (const row of data.routes[0].requests) row.output_tokens = 0;
+    render(<RuntimeSlotsCard snapshot={data} onReorder={vi.fn()} />);
+    expect(screen.getByText('Key 0').closest('tr')?.cells[3].textContent).toBe('0');
+    expect(screen.getByText('Key 1').closest('tr')?.cells[3].textContent).toBe('—');
   });
 
   it('无排队时显示无等待队列空态', () => {
@@ -72,6 +84,9 @@ describe('RuntimeSlotsCard', () => {
         route_name: 'glmlocal',
         priority: 3,
         waited_ms: 65_000,
+        position: 1,
+        reason: 'key_concurrency' as const,
+        estimated_start_at: 1800000000000,
         can_move_up: false,
         can_move_down: true,
       },
@@ -90,6 +105,11 @@ describe('RuntimeSlotsCard', () => {
     render(<RuntimeSlotsCard snapshot={snapshot({ queue })} onReorder={vi.fn()} />);
     expect(screen.queryByText('无等待队列')).toBeNull();
     expect(screen.getByText('1 分 5 秒')).toBeTruthy();
+    expect(screen.getByText('第 1 位')).toBeTruthy();
+    expect(screen.getByText('Key 并发已满')).toBeTruthy();
+    expect(
+      screen.getByText(new Date(1800000000000).toLocaleTimeString('zh-CN', { hour12: false })),
+    ).toBeTruthy();
     // 排队行必须标注所属逻辑路由，避免与其它路由的等待者混淆。
     expect(screen.getAllByText('glmlocal').length).toBeGreaterThanOrEqual(1);
     expect((screen.getByLabelText('上移 Alpha') as HTMLButtonElement).disabled).toBe(true);
@@ -121,7 +141,8 @@ describe('RuntimeSlotsCard', () => {
 
   it('快照缺失时渲染等待数据占位', () => {
     render(<RuntimeSlotsCard snapshot={null} onReorder={vi.fn()} />);
-    expect(screen.getByText('等待数据')).toBeTruthy();
+    expect(screen.getAllByText('等待数据')).toHaveLength(2);
+    expect(screen.queryByText('无等待队列')).toBeNull();
   });
 
   it('卡片外壳与性能监测卡片复用同一批类，保证同款容器内边距与标题样式', () => {

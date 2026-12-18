@@ -33,7 +33,7 @@ type runtimeHTTPFixture struct {
 	apiKeyName string
 }
 
-func newRuntimeHTTPFixture(t *testing.T) runtimeHTTPFixture {
+func newRuntimeHTTPFixture(t testing.TB) runtimeHTTPFixture {
 	t.Helper()
 	directory := t.TempDir()
 	database, err := store.Open(context.Background(), filepath.Join(directory, "tokenmanager.db"))
@@ -338,5 +338,79 @@ func TestRuntimeQueueReorderSwapsSamePriorityAndAudits(t *testing.T) {
 	// 未知 waiter 与跨优先级两次拒绝都应留 denied 审计。
 	if deniedAudits != 2 {
 		t.Fatalf("denied audits = %d", deniedAudits)
+	}
+}
+
+func BenchmarkRuntimeSnapshot(b *testing.B) {
+	f := newRuntimeHTTPFixture(b)
+	if _, err := f.store.DB().Exec(`WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<128)
+ INSERT INTO logical_models (id,name,description,enabled,revision,created_at,updated_at)
+ SELECT 'id-'||i,'model-'||i,'',1,1,1,1 FROM ids`); err != nil {
+		b.Fatal(err)
+	}
+	lease, err := f.broker.TryAcquire([]scheduler.Candidate{runtimeCandidate()}, 1)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer lease.Release()
+	h := handler{runtimePressure: f.broker, apiKeys: f.apiKeys, catalog: f.catalog, options: Options{Inflight: f.inflight}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		result, err := h.runtimeSnapshot(b.Context(), time.Now())
+		if err != nil || len(result.Routes) != 1 || result.Routes[0].RouteName != "runtime-route" {
+			b.Fatalf("unexpected runtime snapshot: %v", err)
+		}
+	}
+}
+
+func TestRuntimeSnapshotCountsEachTargetCapacityOnce(t *testing.T) {
+	broker := scheduler.NewBroker()
+	c := runtimeCandidate()
+	c.AutoConcurrency = true
+	for _, limit := range []int{4, 3} {
+		c.MaxConcurrency = limit
+		l, err := broker.TryAcquire([]scheduler.Candidate{c}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Release()
+		c.LogicalModelRevision++
+	}
+	h := handler{runtimePressure: broker}
+	result, err := h.runtimeSnapshot(t.Context(), time.Now())
+	if err != nil || len(result.Routes) != 1 || result.Routes[0].SlotsTotal != 3 || result.Routes[0].SlotsUsed != 2 {
+		t.Fatalf("snapshot=%+v err=%v", result, err)
+	}
+}
+
+func TestRuntimeNameLookupVisibility(t *testing.T) {
+	f := newRuntimeHTTPFixture(t)
+	ctx := t.Context()
+	keys := []string{f.apiKeyID, f.apiKeyID, "unknown"}
+	routes := []string{"logical-runtime", "unknown"}
+	if names, err := f.apiKeys.ActiveKeyNames(ctx, keys); err != nil || len(names) != 1 || names[f.apiKeyID] != f.apiKeyName {
+		t.Fatalf("key names: %v %v", names, err)
+	}
+	if names, err := f.catalog.LogicalModelNames(ctx, routes); err != nil || len(names) != 1 || names["logical-runtime"] != "runtime-route" {
+		t.Fatalf("route names: %v %v", names, err)
+	}
+	if err := f.apiKeys.Revoke(ctx, f.apiKeyID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.catalog.ArchiveLogicalModel(ctx, "logical-runtime", 1); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := f.apiKeys.ActiveKeyNames(ctx, keys); err != nil || len(names) != 0 {
+		t.Fatalf("revoked key: %v %v", names, err)
+	}
+	if names, err := f.catalog.LogicalModelNames(ctx, routes); err != nil || len(names) != 0 {
+		t.Fatalf("archived route: %v %v", names, err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	h := handler{runtimePressure: f.broker, apiKeys: f.apiKeys, catalog: f.catalog, options: Options{Inflight: f.inflight}}
+	if _, err := h.runtimeSnapshot(canceled, time.Now()); err != nil {
+		t.Fatalf("empty snapshot should skip SQL: %v", err)
 	}
 }

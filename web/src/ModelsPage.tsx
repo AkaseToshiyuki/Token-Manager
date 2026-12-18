@@ -113,7 +113,6 @@ function ModelEditor({
   const [rules, setRules] = useState<RouteRule[]>(editing?.rules ?? []);
   const [showRules, setShowRules] = useState(false);
   const [filter, setFilter] = useState('');
-  const [showUnavailable, setShowUnavailable] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -131,11 +130,11 @@ function ModelEditor({
     return options.filter((option) => {
       const { backend, model } = option;
       return (
-        (isAvailableInstance(option) || targets[model.id]?.selected || showUnavailable) &&
+        (isAvailableInstance(option) || targets[model.id]?.selected) &&
         `${backend.name} ${model.upstream_model_id}`.toLocaleLowerCase().includes(query)
       );
     });
-  }, [filter, options, targets, showUnavailable]);
+  }, [filter, options, targets]);
 
   const setTarget = (id: string, patch: Partial<TargetDraft>) => {
     setTargets((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
@@ -295,18 +294,6 @@ function ModelEditor({
           <div className="target-picker__heading">
             <div>
               <h3>选择物理模型</h3>
-              {options.some(
-                (option) => !isAvailableInstance(option) && !targets[option.model.id]?.selected,
-              ) && (
-                <button
-                  type="button"
-                  className="text-button"
-                  aria-pressed={showUnavailable}
-                  onClick={() => setShowUnavailable(!showUnavailable)}
-                >
-                  {showUnavailable ? '收起不可用实例' : '显示不可用实例'}
-                </button>
-              )}
               {Object.values(targets).some((t) => t.selected && t.maxConcurrency !== '') && (
                 <button
                   type="button"
@@ -344,12 +331,12 @@ function ModelEditor({
               {visibleOptions.map((option) => {
                 const { backend, model } = option;
                 const available = isAvailableInstance(option);
+                const report = model.metadata.reported_concurrency;
                 const detected =
-                  available &&
-                  model.metadata.reported_concurrency &&
-                  Math.abs(Date.now() - model.last_seen_at) <= 300000
-                    ? model.metadata.reported_concurrency.value
-                    : undefined;
+                  model.detected_concurrency ??
+                  (Math.abs(Date.now() - model.last_seen_at) <= 300000 ? report?.value : 0);
+                const capacitySource =
+                  report?.source === 'vllm_kv_cache_max_concurrency' ? 'KV 估算' : '后端上报';
                 const draft = targets[model.id] ?? {
                   selected: false,
                   enabled: true,
@@ -373,7 +360,11 @@ function ModelEditor({
                       <span>
                         <strong>{model.upstream_model_id}</strong>
                         <small>
-                          {backend.name} · {available ? '可用' : '当前不可用'}
+                          {backend.name} ·{' '}
+                          {available ? '可用' : backend.enabled ? '后端离线' : '后端停用'}
+                          {detected
+                            ? ` · ${available ? '' : '上次'}${capacitySource} ${detected}`
+                            : ''}
                         </small>
                         <small className="target-row__capabilities">
                           {capabilitySummary(model)}
@@ -403,13 +394,12 @@ function ModelEditor({
                     </label>
                     <label>
                       {draft.maxConcurrency ? '手动并发' : '自动并发'}
-                      {draft.maxConcurrency && detected ? ` · 后端 ${detected}` : ''}
                       <input
                         aria-label={`${model.upstream_model_id} 并发`}
                         type="number"
                         min="1"
                         max="1024"
-                        placeholder={available ? String(detected ?? 1) : '—'}
+                        placeholder={available ? String(detected || 1) : '离线'}
                         value={draft.maxConcurrency}
                         onChange={(event) =>
                           setTarget(model.id, { maxConcurrency: event.target.value })
@@ -561,7 +551,9 @@ export default function ModelsPage() {
             missing.push(backend.name);
             return [];
           }
-          return result.value.map((model) => ({ backend, model }));
+          return result.value
+            .filter((model) => model.availability === 'available')
+            .map((model) => ({ backend, model }));
         });
         setPhysical(
           options.sort((l, r) =>
@@ -623,6 +615,7 @@ export default function ModelsPage() {
 
   const enabledCount = items.filter((item) => item.enabled).length;
   const availableInstances = physical.filter(isAvailableInstance);
+  const servingIDs = new Set(availableInstances.map(({ model }) => model.id));
   const modelKinds = new Set(availableInstances.map(({ model }) => model.upstream_model_id)).size;
 
   return (
@@ -761,10 +754,11 @@ export default function ModelsPage() {
                   </span>
                 </div>
                 <div className="model-targets">
+                  {resource.targets.length === 0 && <small>暂无路由目标</small>}
                   {resource.targets.map((target) => (
                     <span
                       className={
-                        target.enabled && target.availability === 'available'
+                        target.enabled && servingIDs.has(target.physical_model_id)
                           ? 'model-target--ready'
                           : ''
                       }
@@ -775,6 +769,9 @@ export default function ModelsPage() {
                       <small>
                         权重 {target.weight} · {target.auto_concurrency ? '自动并发' : '并发'}{' '}
                         {target.max_concurrency}
+                        {physicalReady && !servingIDs.has(target.physical_model_id)
+                          ? ' · 离线'
+                          : ''}
                       </small>
                     </span>
                   ))}

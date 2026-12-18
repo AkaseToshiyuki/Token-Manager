@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
-	"io"
-	"mime"
 	"net/http"
 	"slices"
 	"time"
@@ -89,10 +87,10 @@ func responseText(raw json.RawMessage, role string) (json.RawMessage, bool) {
 	}
 	// A single string is more interoperable with text-only local chat templates.
 	if len(parts) == 1 && parts[0].Text != nil {
-		v, _ := json.Marshal(*parts[0].Text)
+		v, _ := marshalUpstreamJSON(*parts[0].Text)
 		return v, true
 	}
-	v, _ := json.Marshal(parts)
+	v, _ := marshalUpstreamJSON(parts)
 	return v, true
 }
 
@@ -166,26 +164,25 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 			return bad()
 		}
 		for _, item := range items {
-			t, ok := wireObject(item, "type", "name", "description", "parameters", "strict")
-			if !ok || wireString(t["type"]) != "function" {
+			if !addResponseTool(&c, item) {
 				return bad()
 			}
-			delete(t, "type")
-			v, _ := json.Marshal(t)
-			var f functionDefinition
-			if !strictValue(v, &f) {
-				return bad()
-			}
-			c.Tools = append(c.Tools, chatTool{Type: "function", Function: f})
 		}
 	}
 	c.ToolChoice = o["tool_choice"]
 	if a := c.ToolChoice; object(a) {
-		t, ok := wireObject(a, "type", "name")
-		if !ok || wireString(t["type"]) != "function" {
+		t, ok := wireObject(a, "type", "name", "namespace")
+		if !ok || wireString(t["type"]) != "function" && !(c.patchTool && wireString(t["type"]) == "custom" && wireString(t["name"]) == "apply_patch" && t["namespace"] == nil) {
 			return bad()
 		}
-		v, _ := json.Marshal(map[string]any{"type": "function", "function": map[string]string{"name": wireString(t["name"])}})
+		choice := responseToolName{wireString(t["namespace"]), wireString(t["name"])}
+		if !validMessageName(choice.name) || (t["namespace"] != nil && !validMessageName(choice.namespace)) {
+			return bad()
+		}
+		if mapped, exists := c.responseNames[choice.upstream()]; (exists || choice.namespace != "") && mapped != choice {
+			return bad()
+		}
+		v, _ := marshalUpstreamJSON(map[string]any{"type": "function", "function": map[string]string{"name": choice.upstream()}})
 		c.ToolChoice = v
 	}
 	if len(c.Tools) == 0 && wireString(c.ToolChoice) == "auto" {
@@ -199,7 +196,7 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 		if !ok || len(items) == 0 {
 			return bad()
 		}
-		seen := map[string]bool{}
+		seen := map[string]string{}
 		var pending []chatToolCall
 		flush := func() {
 			if len(pending) > 0 {
@@ -215,11 +212,14 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 			switch tag.Type {
 			case "", "message":
 				flush()
-				m, ok := wireObject(item, "id", "type", "role", "content", "status")
+				m, ok := wireObject(item, "id", "type", "role", "content", "status", "phase")
 				if !ok {
 					return bad()
 				}
 				role := wireString(m["role"])
+				if phase := m["phase"]; phase != nil && string(phase) != "null" && (role != "assistant" || !slices.Contains([]string{"commentary", "final_answer"}, wireString(phase))) {
+					return bad()
+				}
 				if !slices.Contains([]string{"developer", "system", "user", "assistant"}, role) {
 					return bad()
 				}
@@ -231,14 +231,31 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 					return bad()
 				}
 				c.Messages = append(c.Messages, chatMessage{Role: role, Content: content})
-			case "function_call":
-				m, ok := wireObject(item, "id", "type", "name", "call_id", "arguments", "status")
+			case "function_call", "custom_tool_call":
+				argKey := "arguments"
+				if tag.Type == "custom_tool_call" {
+					argKey = "input"
+				}
+				m, ok := wireObject(item, "id", "type", "name", "namespace", "call_id", argKey, "status")
 				if !ok {
 					return bad()
 				}
 				id, name, args := wireString(m["call_id"]), wireString(m["name"]), wireString(m["arguments"])
-				if !toolID(id) || seen[id] || !validMessageName(name) || len(pending) >= maxToolCalls {
+				if !toolID(id) || seen[id] != "" || !validMessageName(name) || len(pending) >= maxToolCalls {
 					return bad()
+				}
+				if tag.Type == "custom_tool_call" {
+					if name != "apply_patch" || m["namespace"] != nil || wireString(m["input"]) == "" {
+						return bad()
+					}
+					encoded, _ := marshalUpstreamJSON(map[string]string{"input": wireString(m["input"])})
+					args = string(encoded)
+				}
+				if ns, exists := m["namespace"]; exists && string(ns) != "null" {
+					if !validMessageName(wireString(ns)) {
+						return bad()
+					}
+					name = responseToolName{wireString(ns), name}.upstream()
 				}
 				if _, ok := toolInput(args); !ok {
 					return bad()
@@ -246,15 +263,18 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 				if st := m["status"]; st != nil && wireString(st) != "completed" {
 					return bad()
 				}
-				seen[id] = true
+				seen[id] = tag.Type
 				pending = append(pending, chatToolCall{Type: "function", ID: id, Function: functionCall{Name: name, Arguments: args}})
-			case "function_call_output":
+			case "function_call_output", "custom_tool_call_output":
 				flush()
 				m, ok := wireObject(item, "id", "type", "call_id", "output", "status")
 				if !ok {
 					return bad()
 				}
 				if st := m["status"]; st != nil && wireString(st) != "completed" {
+					return bad()
+				}
+				if seen[wireString(m["call_id"])]+"_output" != tag.Type {
 					return bad()
 				}
 				content, ok := responseText(m["output"], "tool")
@@ -269,7 +289,7 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 		flush()
 	}
 	c.Messages = projectToolMedia(c.Messages)
-	if validateChatRequest(&c) != nil || len(raw)-c.media.encodedBytes > maximumChatRequestBytes {
+	if validateChatRequest(&c) != nil {
 		return bad()
 	}
 	return c, stream, nil
@@ -281,27 +301,23 @@ func (s *Service) ServeResponses(w http.ResponseWriter, r *http.Request, p apike
 		writeChatError(w, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 		return
 	}
-	media, _, e := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	bad := func() {
-		writeChatError(w, 400, "validation_failed", "Unsupported Responses request: use stateless input, full history and client function tools.")
-	}
-	if e != nil || media != "application/json" || r.URL.RawQuery != "" || r.Header.Get("Content-Encoding") != "" || r.Body == nil {
-		bad()
-		return
+	bad := func(err error) {
+		status, code, message := s.requestFailure(r, err, "Unsupported Responses request: use stateless input, full history and client function tools.")
+		writeChatError(w, status, code, message)
 	}
 	at := s.now()
-	raw, e := io.ReadAll(io.LimitReader(r.Body, maximumVisionRequestBytes+1))
-	defer clear(raw)
-	if e != nil || len(raw) == 0 || len(raw) > maximumVisionRequestBytes {
-		bad()
+	raw, e := readInferenceBody(r)
+	if e != nil {
+		bad(e)
 		return
 	}
+	defer clear(raw)
 	c, stream, e := translateResponses(raw)
 	if e != nil {
-		bad()
+		bad(e)
 		return
 	}
-	s.proxyInference(w, r, p, c.Model, estimatedChatWork(c, len(raw)), estimatedChatTokens(c, len(raw)), at, metering.ProtocolOpenAI, metering.EndpointResponses, stream, c.usesTools(), c.media, sessionAffinity(r, p.APIKeyID, c),
+	s.proxyInference(w, r, p, c.Model, estimatedChatWork(c, len(raw)), estimatedChatTokens(c, len(raw)), at, metering.ProtocolOpenAI, metering.EndpointResponses, stream, c.usesTools(), &c, sessionAffinity(r, p.APIKeyID, c),
 		func(t catalog.DispatchTarget) ([]byte, error) {
 			return rewriteThinkingChat(c, t, r.UserAgent())
 		},

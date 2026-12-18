@@ -105,6 +105,7 @@ export interface BackendTestResult {
 }
 
 export interface PhysicalModelResource {
+  detected_concurrency?: number;
   id: string;
   upstream_model_id: string;
   owned_by: string;
@@ -793,6 +794,11 @@ function parsePhysicalModel(body: unknown): PhysicalModelResource {
     typeof body.upstream_model_id !== 'string' ||
     typeof body.owned_by !== 'string' ||
     (body.availability !== 'available' && body.availability !== 'unavailable') ||
+    (body.detected_concurrency !== undefined &&
+      (typeof body.detected_concurrency !== 'number' ||
+        !Number.isInteger(body.detected_concurrency) ||
+        body.detected_concurrency < 0 ||
+        body.detected_concurrency > 1024)) ||
     !Number.isSafeInteger(body.first_seen_at) ||
     !Number.isSafeInteger(body.last_seen_at) ||
     !(body.unavailable_since === null || Number.isSafeInteger(body.unavailable_since))
@@ -961,7 +967,8 @@ function parseIssuedAPIKey(body: unknown): IssuedAPIKey {
   if (
     !isRecord(body) ||
     typeof body.api_key !== 'string' ||
-    !/^tm_live_[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$/.test(body.api_key)
+    (!/^[A-Za-z0-9_]{1,32}_[A-Z2-7]{20}_[A-Z2-7]{52}$/.test(body.api_key) &&
+      !/^tm_live_[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$/.test(body.api_key))
   ) {
     return invalidAPIKeyResponse();
   }
@@ -2097,7 +2104,19 @@ export async function listAudit(before: number, outcome: AuditOutcome | '', sign
   return { items, next: Number(page.next_before ?? 0) };
 }
 
+function positiveInteger(value: unknown) {
+  return nonnegativeInteger(value) && value > 0;
+}
+export interface QueuePolicy {
+  queue_on_key_limit: boolean;
+  max_per_key: number;
+  timeout_seconds: number;
+  heartbeat_seconds: number;
+  update_seconds: number;
+  show_eta: boolean;
+}
 export interface SchedulerSettings {
+  queue_policy: QueuePolicy;
   revision: number;
   max_queued: number;
   max_queue_work: number;
@@ -2117,7 +2136,14 @@ export async function schedulerSettings(
     !isRecord(body) ||
     !Number.isSafeInteger(body.revision) ||
     !Number.isSafeInteger(body.max_queued) ||
-    !Number.isSafeInteger(body.max_queue_work)
+    !Number.isSafeInteger(body.max_queue_work) ||
+    !isRecord(body.queue_policy) ||
+    typeof body.queue_policy.queue_on_key_limit !== 'boolean' ||
+    typeof body.queue_policy.show_eta !== 'boolean' ||
+    !positiveInteger(body.queue_policy.max_per_key) ||
+    !positiveInteger(body.queue_policy.timeout_seconds) ||
+    !positiveInteger(body.queue_policy.update_seconds) ||
+    !positiveInteger(body.queue_policy.heartbeat_seconds)
   )
     throw new Error('调度设置格式无效');
   return body as unknown as SchedulerSettings;
@@ -2266,7 +2292,8 @@ export interface PerformanceSnapshot {
     inflight: number;
     input_tokens: number;
     output_tokens: number;
-    history: Record<PerformanceMetric, MetricHistory>;
+    history: Record<PerformanceMetric, MetricHistory> & { output_tps_total?: MetricHistory };
+    output_tps_total?: number | null;
     ttft_ms: number | null;
     output_tps: number | null;
   }[];
@@ -2318,7 +2345,8 @@ export async function getPerformance(signal: AbortSignal): Promise<PerformanceSn
         }).every((series) => validSeries(series)) &&
         nonnegativeInteger(v.rpm) &&
         nonnegativeInteger(v.inflight) &&
-        [v.ttft_ms, v.output_tps].every(
+        (v.history.output_tps_total === undefined || validSeries(v.history.output_tps_total)) &&
+        [v.ttft_ms, v.output_tps, v.output_tps_total ?? null].every(
           (n) => n === null || (typeof n === 'number' && Number.isFinite(n) && n >= 0),
         ),
     )
@@ -2384,6 +2412,9 @@ export interface RuntimeRouteInflight {
 }
 
 export interface RuntimeQueueItem {
+  position?: number;
+  reason?: 'key_concurrency' | 'backend_capacity';
+  estimated_start_at?: number | null;
   request_id: string;
   api_key_id: string;
   api_key_name: string;
@@ -2452,6 +2483,11 @@ function parseRuntimeInflightSnapshot(body: unknown): RuntimeInflightSnapshot | 
       typeof item.route_name !== 'string' ||
       !nonnegativeInteger(item.priority) ||
       !nonnegativeInteger(item.waited_ms) ||
+      (item.position !== undefined && !positiveInteger(item.position)) ||
+      (item.reason !== undefined &&
+        item.reason !== 'key_concurrency' &&
+        item.reason !== 'backend_capacity') ||
+      (item.estimated_start_at != null && !positiveInteger(item.estimated_start_at)) ||
       typeof item.can_move_up !== 'boolean' ||
       typeof item.can_move_down !== 'boolean'
     )
@@ -2492,4 +2528,29 @@ export async function reorderQueueItem(
   const snapshot = parseRuntimeInflightSnapshot(body);
   if (!snapshot) throw new Error('队列重排响应无效');
   return snapshot.queue.items;
+}
+
+export interface PrefixSettings {
+  prefix: string;
+  revision: number;
+}
+export async function keyPrefixSettings(
+  input?: PrefixSettings,
+  fetcher?: Fetcher,
+): Promise<PrefixSettings> {
+  const body = await request(
+    '/api/admin/v1/settings/api-key-prefix',
+    input
+      ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
+      : { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (
+    !isRecord(body) ||
+    typeof body.prefix !== 'string' ||
+    !/^[a-zA-Z0-9_]{1,32}$/.test(body.prefix) ||
+    !Number.isSafeInteger(body.revision)
+  )
+    return invalidAPIKeyResponse();
+  return body as unknown as PrefixSettings;
 }
