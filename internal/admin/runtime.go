@@ -45,15 +45,18 @@ type runtimeRouteInflight struct {
 }
 
 type runtimeQueueItem struct {
-	RequestID      string `json:"request_id"`
-	APIKeyID       string `json:"api_key_id"`
-	APIKeyName     string `json:"api_key_name"`
-	LogicalModelID string `json:"logical_model_id"`
-	RouteName      string `json:"route_name"`
-	Priority       int    `json:"priority"`
-	WaitedMS       int64  `json:"waited_ms"`
-	CanMoveUp      bool   `json:"can_move_up"`
-	CanMoveDown    bool   `json:"can_move_down"`
+	Position         int    `json:"position"`
+	Reason           string `json:"reason"`
+	EstimatedStartAt *int64 `json:"estimated_start_at"`
+	RequestID        string `json:"request_id"`
+	APIKeyID         string `json:"api_key_id"`
+	APIKeyName       string `json:"api_key_name"`
+	LogicalModelID   string `json:"logical_model_id"`
+	RouteName        string `json:"route_name"`
+	Priority         int    `json:"priority"`
+	WaitedMS         int64  `json:"waited_ms"`
+	CanMoveUp        bool   `json:"can_move_up"`
+	CanMoveDown      bool   `json:"can_move_down"`
 }
 
 type runtimeQueue struct {
@@ -171,6 +174,7 @@ func (handler *handler) runtimeSnapshot(ctx context.Context, now time.Time) (run
 
 	for _, waiting := range waiters {
 		response.Queue.Items = append(response.Queue.Items, runtimeQueueItem{
+			Position: waiting.Status.Position, Reason: waiting.Status.Reason, EstimatedStartAt: waiting.Status.EstimatedStartAt,
 			RequestID:      waiting.ID,
 			APIKeyID:       waiting.APIKeyID,
 			APIKeyName:     keyNames[waiting.APIKeyID],

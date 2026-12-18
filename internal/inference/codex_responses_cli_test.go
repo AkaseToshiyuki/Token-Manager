@@ -65,7 +65,21 @@ func TestInstalledCodexResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw := httptest.NewServer(server.NewOpenAIHandler(fixtureAuth{}, codexFixtureDirectory{}, s))
+	// Release the saturated route only after the installed client has
+	// received the first real SSE heartbeat.
+	policy := scheduler.DefaultQueuePolicy()
+	policy.HeartbeatSeconds = 1
+	s.broker.ApplyQueueLimits(1, 16, 1048576, policy)
+	held, err := s.broker.TryAcquire(schedulerCandidates(inferenceCatalogForURL(up.URL).dispatch), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	var heartbeat atomic.Bool
+	base := server.NewOpenAIHandler(fixtureAuth{}, codexFixtureDirectory{}, s)
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base.ServeHTTP(&heartbeatObserver{w, func() { heartbeat.Store(true); held.Release() }}, r)
+	}))
 	defer gw.Close()
 	profile, work := filepath.Join(t.TempDir(), "profile"), t.TempDir()
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + work, "CODEX_HOME=" + profile, "TOKENMANAGER_API_KEY=fixture", "HTTP_PROXY=http://127.0.0.1:1", "HTTPS_PROXY=http://127.0.0.1:1", "ALL_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost"}
@@ -85,6 +99,9 @@ func TestInstalledCodexResponses(t *testing.T) {
 		if err != nil || !bytes.Contains(out, []byte(fmt.Sprintf("synthetic-result-%d", i+1))) {
 			t.Fatalf("%s synthetic turn %d: %v; %s", filepath.Base(exe), i+1, err, out)
 		}
+	}
+	if !heartbeat.Load() {
+		t.Fatal("no heartbeat")
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("upstream attempts=%d, want 2", calls.Load())
@@ -177,4 +194,18 @@ func TestInstalledCodexResponsesToolReplay(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("actual CLI interruption did not reach upstream")
 	}
+}
+
+type heartbeatObserver struct {
+	http.ResponseWriter
+	notify func()
+}
+
+func (w *heartbeatObserver) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *heartbeatObserver) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if err == nil && bytes.HasPrefix(p, []byte(": keep-alive")) {
+		w.notify()
+	}
+	return n, err
 }

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"reflect"
 	"testing"
 )
 
@@ -54,6 +55,15 @@ func TestSchedulerSettingsCASAndDurableRead(t *testing.T) {
 	if err != nil || s.MaxQueued != 4096 || s.MaxQueueWork != 1048576 {
 		t.Fatal(s, err)
 	}
+	if s.Policy == nil || !s.Policy.QueueOnKeyLimit || s.Policy.TimeoutSeconds != 1800 || s.Policy.MaxPerKey != 16 || !s.Policy.ShowETA {
+		t.Fatal("policy defaults")
+	}
+	s.Policy.MaxPerKey = 0
+	if _, err = repo.SaveSchedulerSettings(ctx, s); err != ErrInvalidInput {
+		t.Fatal(err)
+	}
+	s.Policy.MaxPerKey = 3
+	s.Policy.ShowETA = false
 	s.MaxQueued = 20
 	s.MaxQueueWork = 200
 	next, err := repo.SaveSchedulerSettings(ctx, s)
@@ -64,7 +74,7 @@ func TestSchedulerSettingsCASAndDurableRead(t *testing.T) {
 		t.Fatal("stale configuration", err)
 	}
 	got, err := repo.GetSchedulerSettings(ctx)
-	if err != nil || got != next {
+	if err != nil || !reflect.DeepEqual(got, next) {
 		t.Fatal(got, err)
 	}
 }

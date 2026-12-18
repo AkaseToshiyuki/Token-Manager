@@ -156,7 +156,14 @@ func (service *Service) proxyInference(
 	forward upstreamResponseForwarder,
 	writeError protocolErrorWriter,
 ) {
-	ctx, cancel := context.WithTimeout(request.Context(), service.requestTimeout)
+	policy := service.broker.Policy()
+	waitBudget := time.Duration(policy.TimeoutSeconds) * time.Second
+	if service.requestTimeout < maximumInferenceDuration {
+		waitBudget = min(waitBudget, service.requestTimeout)
+	}
+	queue := &queueWriter{ResponseWriter: response}
+	response = queue
+	ctx, cancel := context.WithTimeout(request.Context(), waitBudget)
 	defer cancel()
 	stopWriteCancellation := server.InterruptResponseOnCancel(response, ctx)
 	defer stopWriteCancellation()
@@ -170,6 +177,10 @@ func (service *Service) proxyInference(
 			return
 		}
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
+		if queue.committed {
+			queue.fail(endpoint, code, message)
+			return
+		}
 		protocolError(w, r, status, code, message)
 	}
 	caps := []string{"chat_completions"}
@@ -209,7 +220,16 @@ func (service *Service) proxyInference(
 		service.writeCatalogError(response, request, err, writeError)
 		return
 	}
-	reservation, err := service.quota.Admit(ctx, principal.APIKeyID, principal.Limits, estimate.total(), acceptedAt)
+	// Only the broker can atomically grant both physical and per-key slots.
+	// Token and request budgets remain reserved at admission.
+	limits := principal.Limits
+	limit := 0
+	if limits.MaxConcurrency != nil {
+		limit = int(*limits.MaxConcurrency)
+		limits.MaxConcurrency = nil
+	}
+	admission := queue.admission(request, stream, protocol, limit, policy)
+	reservation, err := service.quota.Admit(ctx, principal.APIKeyID, limits, estimate.total(), acceptedAt)
 	if err != nil {
 		service.writeQuotaError(response, request, err, writeError)
 		return
@@ -247,15 +267,23 @@ func (service *Service) proxyInference(
 		var target catalog.DispatchTarget
 		for {
 			if failedBackend != "" {
-				lease, err = service.broker.TryAlternateForSession(candidates, estimatedWork, failedBackend, affinity)
+				lease, err = service.broker.TryAlternateForKey(candidates, estimatedWork, failedBackend, affinity, principal.APIKeyID, limit)
 				if err != nil {
 					service.writeProxyError(response, request, operationErr, writeError)
 					return
 				}
 			} else {
-				lease, err = service.broker.AcquireForSession(ctx, candidates, estimatedWork, principal.Priority, principal.APIKeyID, affinity)
+				lease, err = service.broker.AcquireWithQueue(ctx, candidates, estimatedWork, principal.Priority, principal.APIKeyID, affinity, admission)
 			}
 			if err != nil {
+				if errors.Is(err, errClientWrite) {
+					operationErr = err
+					return
+				}
+				if errors.Is(err, scheduler.ErrKeyFull) {
+					service.writeQuotaError(response, request, &quota.ExceededError{Kind: quota.KindConcurrency, RetryAfter: time.Second}, writeError)
+					return
+				}
 				if errors.Is(err, scheduler.ErrQueueFull) {
 					response.Header().Set("Retry-After", "1")
 					writeError(response, request, http.StatusTooManyRequests, "queue_full", "The inference queue is currently full.")
@@ -269,6 +297,11 @@ func (service *Service) proxyInference(
 					return
 				}
 				service.writeDispatchError(response, request, err, writeError)
+				return
+			}
+			if lease.Queued() && !server.RecheckQueued(ctx, request, principal) {
+				lease.Release()
+				writeError(response, request, 403, "queue_access_changed", "Access changed while waiting. Submit a new request.")
 				return
 			}
 			refreshed, refreshErr := resolve(false)
@@ -292,10 +325,22 @@ func (service *Service) proxyInference(
 		}
 		defer lease.Release()
 		if track == nil {
+			// Start one execution budget, shared by any failover attempt.
+			stopWriteCancellation()
+			cancel()
+			ctx, cancel = context.WithTimeout(request.Context(), service.requestTimeout)
+			defer cancel()
+			stopWriteCancellation = server.InterruptResponseOnCancel(response, ctx)
+			defer stopWriteCancellation()
 			// 注册在途进度：从拿到租约起该请求就占用一个并发槽。defer 在
 			// 函数返回时注销，重试换后端复用同一条记录。
 			track = service.inflight.Start(principal.APIKeyID, dispatch.ID, principal.Priority, estimate.input, service.now())
 			defer service.inflight.Finish(track.ID())
+		}
+		if track != nil {
+			track.mu.Lock()
+			track.observeProgress = lease.ObserveOutput
+			track.mu.Unlock()
 		}
 		track.ObserveTarget(target.BackendID)
 		upstreamBody, err := buildBody(target)

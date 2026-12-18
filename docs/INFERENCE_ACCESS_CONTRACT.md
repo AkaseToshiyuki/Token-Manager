@@ -310,9 +310,9 @@ Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。�
 - `max_tokens` 与 `max_completion_tokens` 不能同时出现；未给输出上限时调度估算使用 512，调度估算上限为 4096，但不会私自向上游添加或缩小调用方输出限制。
 - tools/tool_choice、response_format、logprobs、top_logprobs、reasoning/thinking 以及任何未知字段在 capability 系统实现前返回 400，不得静默忽略或透传。
 - 入队前按稳定 model name 与 principal grants 读取 Catalog；取得容量租约后、借用凭据前再次读取。租约世代或目标已经失效时立即释放并以新快照重新排队；无权限与不存在统一 404，有授权但无实时目标返回 503。
-- 当前容量租约饱和后进入最多 4096 个 waiter、累计 estimated work 不超过 1,048,576 的进程内中央队列，使用 API Key priority 0–10（数字越小越优先，同级 FIFO）；任一队列上限触发时返回 429 和 `Retry-After: 1`，总请求 deadline 到期返回 504。
+- 当前容量租约饱和后进入最多 4096 个 waiter、累计 estimated work 不超过 1,048,576 的进程内中央队列，使用 API Key priority 0–10（数字越小越优先，同级按 Key 轮次，同 Key FIFO）；任一队列上限触发时返回 429 和 `Retry-After: 1`，排队超时且尚未发送流头时返回 504。
 - 选定目标后以精确 Backend revision 借用凭据并重写请求 `model` 为真实上游 id；响应 JSON/SSE 中的 `model` 必须重写回稳定 LogicalModel name。
-- JSON 响应最大 16 MiB；SSE 单事件最大 1 MiB、总流最大 64 MiB，总调用 deadline 为 10 分钟。
+- JSON 响应最大 16 MiB；SSE 单事件最大 1 MiB、总流最大 64 MiB，派发后执行限时 10 分钟，排队单独计时。
 - 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；首个 SSE 事件之后发生错误只终止流，不拼接 JSON 错误，也不透明重试。
 - 当前切片不保存 Prompt 或响应正文。可信上游精确 usage 和请求/attempt 时间已经落库；per-Key 基础限额已在入队前执行，tokenizer/估算来源、透明故障改投、等待老化和同级 per-Key DRR 仍为规划。
 
@@ -326,7 +326,7 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 - 请求翻译为上游 `/v1/chat/completions`：system 成为首条 system message，`max_tokens`、采样参数、stop 与 user id 做等义字段映射；真实物理 model id 只存在于受限上游请求。
 - 非流式响应映射为 `type: message`、`role: assistant`、单个 text content block、逻辑 model name、stop reason/sequence 与 input/output usage；只接受一个文本 choice。对外 `id` 使用上游 id 的单向摘要派生为 `msg_…`，不原样暴露上游标识。
 - 流式请求强制向兼容上游请求 usage，响应使用命名 SSE，顺序为 `message_start`、`content_block_start`、零或多个 `content_block_delta`、`content_block_stop`、`message_delta`、`message_stop`；上游 `[DONE]` 不暴露。OpenAI usage 通常只在末尾可得，因此首个 `message_start.usage.input_tokens` 暂为 0，末尾累计 output tokens 会进入 `message_delta`，完整 input/output usage 同时进入内部精确计量。
-- 与 OpenAI 代理复用实时双重 Catalog 检查、API Key priority 队列、容量租约、精确 Backend revision 凭据借用、SSRF/DNS rebinding 防护以及 10 分钟总 deadline。
+- 与 OpenAI 代理复用实时双重 Catalog 检查、API Key priority 队列、容量租约、精确 Backend revision 凭据借用、SSRF/DNS rebinding 防护以及 派发后 10 分钟执行限时。
 - 错误使用 Claude `type: error` envelope；上游正文、header、物理模型、Backend 拓扑、Prompt 与响应正文不进入错误、普通日志或持久化。
 
 ### 8.3 Harness 工具互操作（实现验收契约）
@@ -389,3 +389,11 @@ Chat 请求仅在 assistant 消息上支持 DSH/pi-ai 回放的三个字符串�
 - 被禁用、归档、unavailable、unhealthy 或熔断的目标不会出现在 `GET /v1/models`。
 - 管理 Cookie 不能访问推理端点，API Key 不能访问管理端点。
 - 并发 authenticate/revoke/rotate 在 race detector 下通过，无数据竞争或认证窗口超出事务提交点。
+
+### 0.2.15 等待通知
+
+OpenAI 和 Claude 监听器各自的 GET /v1/queue 使用与推理相同的鉴权和 scope，只返回当前 Key 在该协议的等待项 items。每项含随机 ticket、position、reason（key_concurrency 或 backend_capacity）、waited_ms 和 estimated_start_at。ticket 独立于管理面重排 ID，不可用于鉴权。离队后移除，空列表不表示请求已经成功。客户端可用脚本 scripts/queue_watch.mjs 监视。
+
+Chat、Responses 和 Messages 流式请求等待时发送 SSE 注释保活。请求头 X-TokenManager-Queue: status 可订阅即时及周期性注释，格式为冒号、空格、tm_queue、空格、单行 JSON。注释不得进入模型历史、首 Token 或用量。普通 SDK 可跳过注释。发送首个注释后 HTTP 200 已提交，后续异常用协议内错误帧结束。非流式请求不提前发送任何字节。客户端自身的读取或总超时仍然有效。
+
+设置 TOKENMANAGER_BASE_URL（HTTPS 或回环 HTTP，含 /v1）、TOKENMANAGER_API_KEY，在另一个终端运行 `node scripts/queue_watch.mjs`。默认每 2 秒检查一次，变更时才打印。Claude 入口另设 TOKENMANAGER_PROTOCOL=claude。加 --once 单次读取。原生客户端是否在界面显示等待详情取决于客户端适配，不向流里插入助手消息。

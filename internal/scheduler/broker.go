@@ -4,6 +4,7 @@ package scheduler
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"math"
 	"sort"
@@ -69,18 +70,26 @@ type physicalCapacity struct {
 }
 
 type targetState struct {
-	capacity      *physicalCapacity
-	candidate     Candidate
-	inflight      int
-	inflightWork  float64
-	samples       uint64
-	ewmaTTFT      float64
-	ewmaOutputTPS float64
-	errorPenalty  float64
+	capacity       *physicalCapacity
+	candidate      Candidate
+	inflight       int
+	inflightWork   float64
+	serviceSamples uint64
+	serviceSeconds float64
+	typicalOutput  float64
+	samples        uint64
+	ewmaTTFT       float64
+	ewmaOutputTPS  float64
+	errorPenalty   float64
 }
 
 // Broker owns all live target capacity for one TokenManager process.
 type Broker struct {
+	policy           QueuePolicy
+	keyRunning       map[string]int
+	running          map[*Lease]struct{}
+	estimates        map[*waiter]QueueStatus
+	estimatedAt      time.Time
 	loads            map[string]backendLoad
 	lastLoadSweep    time.Time
 	sessions         sessionBindings
@@ -100,6 +109,7 @@ type Broker struct {
 
 func NewBroker() *Broker {
 	return &Broker{
+		policy: DefaultQueuePolicy(), keyRunning: make(map[string]int), running: make(map[*Lease]struct{}),
 		loads:    make(map[string]backendLoad),
 		physical: make(map[string]*physicalCapacity), now: time.Now, rounds: make(map[queueClass]uint64), states: make(map[string]map[generationKey]*targetState), maxQueued: defaultMaximumQueued,
 		maxQueueWork: defaultMaximumQueueWork,
@@ -107,12 +117,19 @@ func NewBroker() *Broker {
 }
 
 // ApplyQueueLimits ignores reordered notifications from concurrent saves.
-func (broker *Broker) ApplyQueueLimits(revision int64, maxQueued, maxWork int) {
+func (broker *Broker) ApplyQueueLimits(revision int64, maxQueued, maxWork int, policy ...QueuePolicy) {
 	broker.mu.Lock()
 	defer broker.mu.Unlock()
 	if revision <= broker.settingsRevision || maxQueued < 1 || maxQueued > defaultMaximumQueued || maxWork < 1 || maxWork > int(defaultMaximumQueueWork) {
 		return
 	}
+	if len(policy) > 0 {
+		if !policy[0].Valid() {
+			return
+		}
+		broker.policy = policy[0]
+	}
+	broker.estimates = nil
 	broker.settingsRevision = revision
 	broker.maxQueued = maxQueued
 	broker.maxQueueWork = float64(maxWork)
@@ -124,6 +141,9 @@ type queueClass struct {
 }
 
 type waiter struct {
+	limit    int
+	protocol string
+	ticket   string
 	affinity string
 	key      string
 	class    queueClass
@@ -149,6 +169,10 @@ type acquireResult struct {
 
 // Lease is an opaque, idempotently releasable capacity claim.
 type Lease struct {
+	owner     string
+	started   time.Time
+	output    atomic.Int64
+	queued    bool
 	broker    *Broker
 	key       generationKey
 	candidate Candidate
@@ -216,6 +240,10 @@ func (broker *Broker) AcquireForKey(ctx context.Context, candidates []Candidate,
 }
 
 func (broker *Broker) AcquireForSession(ctx context.Context, candidates []Candidate, estimatedWork float64, priority int, key, affinity string) (*Lease, error) {
+	return broker.AcquireWithQueue(ctx, candidates, estimatedWork, priority, key, affinity, Admission{})
+}
+
+func (broker *Broker) AcquireWithQueue(ctx context.Context, candidates []Candidate, estimatedWork float64, priority int, key, affinity string, admission Admission) (*Lease, error) {
 	if broker == nil || broker.states == nil || ctx == nil ||
 		!finitePositive(estimatedWork) || priority < 0 || priority > maximumPriority {
 		return nil, ErrInvalidInput
@@ -228,10 +256,16 @@ func (broker *Broker) AcquireForSession(ctx context.Context, candidates []Candid
 		return nil, err
 	}
 	broker.mu.Lock()
+	blocked := broker.keyFull(key, admission.Limit)
+	if blocked && !broker.policy.QueueOnKeyLimit {
+		broker.mu.Unlock()
+		return nil, ErrKeyFull
+	}
 	hadWaiters := len(broker.waiters) > 0
-	if !hadWaiters {
+	if !hadWaiters && !blocked {
 		lease, err := broker.tryAcquireLocked(candidates, keys, estimatedWork, "", affinity)
 		if !errors.Is(err, ErrNoCapacity) {
+			broker.assign(lease, key, false)
 			broker.mu.Unlock()
 			if canceled := ctx.Err(); canceled != nil {
 				if lease != nil {
@@ -242,7 +276,7 @@ func (broker *Broker) AcquireForSession(ctx context.Context, candidates []Candid
 			return lease, err
 		}
 	}
-	waiting := &waiter{affinity: affinity,
+	waiting := &waiter{affinity: affinity, limit: admission.Limit, protocol: admission.Protocol, ticket: rand.Text(),
 		priority: priority, candidates: append([]Candidate(nil), candidates...),
 		keys: keys, work: estimatedWork,
 		result: make(chan acquireResult, 1),
@@ -250,7 +284,11 @@ func (broker *Broker) AcquireForSession(ctx context.Context, candidates []Candid
 	waiting.class = queueClass{candidates[0].LogicalModelID, priority}
 	waiting.key = key
 	waiting.round = broker.rounds[waiting.class] + 1
+	sameKey := 0
 	for _, w := range broker.waiters {
+		if key != "" && w.key == key {
+			sameKey++
+		}
 		if w.class == waiting.class && w.key == key {
 			waiting.round = max(waiting.round, w.round+1)
 		}
@@ -260,43 +298,21 @@ func (broker *Broker) AcquireForSession(ctx context.Context, candidates []Candid
 	broker.sequence++
 	waiting.sequence = broker.sequence
 	waiting.publicID = waiterPublicID(broker.sequence)
+	broker.estimates = nil
 	broker.waiters = append(broker.waiters, waiting)
 	broker.queuedWork += waiting.work
 	if hadWaiters {
 		broker.dispatchWaitersLocked()
 	}
 	if broker.containsWaiterLocked(waiting) &&
-		(len(broker.waiters) > broker.maxQueued || broker.queuedWork > broker.maxQueueWork) {
+		(sameKey >= broker.policy.MaxPerKey || len(broker.waiters) > broker.maxQueued || broker.queuedWork > broker.maxQueueWork) {
 		broker.removeWaiterLocked(waiting)
 		broker.mu.Unlock()
 		return nil, ErrQueueFull
 	}
 	broker.mu.Unlock()
 
-	select {
-	case result := <-waiting.result:
-		if err := ctx.Err(); err != nil {
-			if result.lease != nil {
-				result.lease.Release()
-			}
-			return nil, err
-		}
-		return result.lease, result.err
-	case <-ctx.Done():
-		broker.mu.Lock()
-		removed := broker.removeWaiterLocked(waiting)
-		if removed {
-			broker.dispatchWaitersLocked()
-		}
-		broker.mu.Unlock()
-		if !removed {
-			result := <-waiting.result
-			if result.lease != nil {
-				result.lease.Release()
-			}
-		}
-		return nil, ctx.Err()
-	}
+	return broker.await(ctx, waiting, admission)
 }
 
 func (broker *Broker) tryAcquireLocked(
@@ -399,9 +415,11 @@ func (broker *Broker) tryAcquireLocked(
 	state.capacity.inflightWork += estimatedWork
 	state.inflight++
 	state.inflightWork += estimatedWork
-	return &Lease{
-		broker: broker, key: keys[selected], candidate: candidates[selected], work: estimatedWork,
-	}, nil
+	lease := &Lease{
+		started: broker.now(), broker: broker, key: keys[selected], candidate: candidates[selected], work: estimatedWork,
+	}
+	broker.running[lease] = struct{}{}
+	return lease, nil
 }
 
 func (broker *Broker) hasCapacity(candidate Candidate, state *targetState) bool {
@@ -437,12 +455,17 @@ func (broker *Broker) dispatchWaitersLocked() {
 	}
 	for index := 0; index < len(broker.waiters); {
 		waiting := broker.waiters[index]
+		if broker.keyFull(waiting.key, waiting.limit) {
+			index++
+			continue
+		}
 		lease, err := broker.tryAcquireLocked(waiting.candidates, waiting.keys, waiting.work, "", waiting.affinity)
 		if errors.Is(err, ErrNoCapacity) {
 			index++
 			continue
 		}
 		if lease != nil {
+			broker.assign(lease, waiting.key, true)
 			broker.rounds[waiting.class] = max(broker.rounds[waiting.class], waiting.round)
 		}
 		broker.removeWaiterAtLocked(index)
@@ -461,6 +484,7 @@ func (broker *Broker) removeWaiterLocked(target *waiter) bool {
 }
 
 func (broker *Broker) removeWaiterAtLocked(index int) {
+	broker.estimates = nil
 	broker.queuedWork = math.Max(0, broker.queuedWork-broker.waiters[index].work)
 	class := broker.waiters[index].class
 	copy(broker.waiters[index:], broker.waiters[index+1:])
@@ -507,7 +531,7 @@ func (lease *Lease) Complete(observation Observation) error {
 		return nil
 	}
 	valid := validObservation(observation)
-	lease.broker.complete(lease.key, lease.work, observation, valid)
+	lease.broker.complete(lease, observation, valid)
 	if !valid {
 		return ErrInvalidInput
 	}
@@ -519,12 +543,21 @@ func (lease *Lease) Release() {
 	if lease == nil || lease.broker == nil || !lease.completed.CompareAndSwap(false, true) {
 		return
 	}
-	lease.broker.complete(lease.key, lease.work, Observation{}, false)
+	lease.broker.complete(lease, Observation{}, false)
 }
 
-func (broker *Broker) complete(key generationKey, work float64, observation Observation, record bool) {
+func (broker *Broker) complete(lease *Lease, observation Observation, record bool) {
 	broker.mu.Lock()
 	defer broker.mu.Unlock()
+	key, work := lease.key, lease.work
+	delete(broker.running, lease)
+	if lease.owner != "" {
+		broker.keyRunning[lease.owner]--
+		if broker.keyRunning[lease.owner] == 0 {
+			delete(broker.keyRunning, lease.owner)
+		}
+	}
+	broker.estimates = nil
 	state := broker.states[key.logicalModelID][key]
 	if state == nil {
 		return
@@ -547,6 +580,21 @@ func (broker *Broker) complete(key generationKey, work float64, observation Obse
 		return
 	}
 	state.errorPenalty *= 0.5
+	if duration := broker.now().Sub(lease.started).Seconds(); !lease.started.IsZero() && duration > 0 {
+		if state.serviceSamples == 0 {
+			state.serviceSeconds = duration
+		} else {
+			state.serviceSeconds = ewma(state.serviceSeconds, duration)
+		}
+		state.serviceSamples++
+		if observation.OutputTokens > 0 {
+			if state.typicalOutput == 0 {
+				state.typicalOutput = float64(observation.OutputTokens)
+			} else {
+				state.typicalOutput = ewma(state.typicalOutput, float64(observation.OutputTokens))
+			}
+		}
+	}
 	if observation.SkipTiming {
 		return
 	}
@@ -622,6 +670,8 @@ func (broker *Broker) QueueSnapshot() QueueSnapshot {
 // identifier needed by the runtime dashboard; it never carries prompts,
 // response bodies or credentials.
 type WaiterInfo struct {
+	Status            QueueStatus
+	Protocol          string
 	ID                string
 	APIKeyID          string
 	LogicalModelID    string
@@ -644,10 +694,12 @@ func (broker *Broker) Waiters() []WaiterInfo {
 	defer broker.mu.Unlock()
 	now := broker.now()
 	sorted := broker.sortedWaitersLocked(now)
+	broker.refreshEstimates(now, sorted)
 	result := make([]WaiterInfo, 0, len(sorted))
 	for index, waiting := range sorted {
 		effective := waiting.effectivePriority(now)
 		result = append(result, WaiterInfo{
+			Status: broker.estimates[waiting], Protocol: waiting.protocol,
 			ID:                waiting.publicID,
 			APIKeyID:          waiting.key,
 			LogicalModelID:    waiting.class.model,
@@ -702,6 +754,7 @@ func (broker *Broker) ReorderWaiter(id string, up bool) error {
 	}
 	first.order, second.order = second.order, first.order
 	first.sequence, second.sequence = second.sequence, first.sequence
+	broker.estimates = nil
 	broker.dispatchWaitersLocked()
 	return nil
 }
@@ -803,6 +856,9 @@ func (broker *Broker) TryAlternate(candidates []Candidate, work float64, failedB
 }
 
 func (broker *Broker) TryAlternateForSession(candidates []Candidate, work float64, failedBackend, affinity string) (*Lease, error) {
+	return broker.TryAlternateForKey(candidates, work, failedBackend, affinity, "", 0)
+}
+func (broker *Broker) TryAlternateForKey(candidates []Candidate, work float64, failedBackend, affinity, key string, limit int) (*Lease, error) {
 	if broker == nil || !finitePositive(work) || failedBackend == "" {
 		return nil, ErrInvalidInput
 	}
@@ -812,8 +868,10 @@ func (broker *Broker) TryAlternateForSession(candidates []Candidate, work float6
 	}
 	broker.mu.Lock()
 	defer broker.mu.Unlock()
-	if len(broker.waiters) != 0 {
+	if len(broker.waiters) != 0 || broker.keyFull(key, limit) {
 		return nil, ErrNoCapacity
 	}
-	return broker.tryAcquireLocked(candidates, keys, work, failedBackend, affinity)
+	lease, err := broker.tryAcquireLocked(candidates, keys, work, failedBackend, affinity)
+	broker.assign(lease, key, false)
+	return lease, err
 }

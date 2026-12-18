@@ -43,6 +43,6 @@ func (h *handler) schedulerSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	h.runtimePressure.ApplyQueueLimits(s.Revision, s.MaxQueued, s.MaxQueueWork)
+	h.runtimePressure.ApplyQueueLimits(s.Revision, s.MaxQueued, s.MaxQueueWork, *s.Policy)
 	writeJSON(w, 200, s)
 }

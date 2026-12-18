@@ -22,12 +22,13 @@ type InflightTracker struct {
 // InflightRecord 是单个在途请求的可变进度快照。计数字段由各协议的流式
 // 转发路径在收到内容时推进，读取方通过 Snapshot 拿到一致的拷贝。
 type InflightRecord struct {
-	tracker   *InflightTracker
-	id        string
-	keyID     string
-	routeID   string
-	priority  int
-	startedAt time.Time
+	observeProgress func(int64)
+	tracker         *InflightTracker
+	id              string
+	keyID           string
+	routeID         string
+	priority        int
+	startedAt       time.Time
 
 	mu            sync.Mutex
 	backendID     string
@@ -128,6 +129,9 @@ func (record *InflightRecord) observe(outputTokens, inputTokens int64, inputObse
 	if outputTokens > record.outputTokens {
 		record.tracker.addOutput(OutputResource{record.routeID, record.backendID}, outputTokens-record.outputTokens, at)
 		record.outputTokens = outputTokens
+		if record.observeProgress != nil {
+			record.observeProgress(outputTokens)
+		}
 	}
 	if inputObserved {
 		record.inputTokens = inputTokens

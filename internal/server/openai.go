@@ -45,6 +45,7 @@ func NewOpenAIHandler(
 	}
 	mux := http.NewServeMux()
 	registerMetrics(mux, authenticator, apikey.ScopeOpenAI, chats)
+	mux.Handle("GET /v1/queue", requireOpenAIPrincipal(authenticator, queueHandler(chats, "openai", inferencePrincipalKey{})))
 	const detail = "GET /v1/models/{name...}"
 	discovery := requireOpenAIPrincipal(authenticator, http.HandlerFunc(
 		func(response http.ResponseWriter, request *http.Request) {
@@ -199,7 +200,7 @@ func requireBearerScope(authenticator InferenceAuthenticator, scope apikey.Scope
 			return
 		}
 		ctx := context.WithValue(request.Context(), inferencePrincipalKey{}, principal)
-		next.ServeHTTP(response, request.WithContext(ctx))
+		next.ServeHTTP(response, request.WithContext(context.WithValue(ctx, queueAuthKey{}, authenticator)))
 	})
 }
 
