@@ -92,8 +92,7 @@ func TestActiveDiscoveryReconcilesCompleteSnapshotsAndHonorsCircuit(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(models) != 2 || models[0].Availability != catalog.ModelUnavailable ||
-		models[1].UpstreamModelID != "model-b" || models[1].Availability != catalog.ModelAvailable {
+	if len(models) != 1 || models[0].UpstreamModelID != "model-b" || models[0].Availability != catalog.ModelAvailable {
 		t.Fatalf("reconciled models = %+v", models)
 	}
 	afterHealth, err := repository.GetBackendHealth(ctx, backend.ID)
