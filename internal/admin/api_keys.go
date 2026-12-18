@@ -123,6 +123,8 @@ type apiKeyResourceResponse struct {
 }
 
 func (handler *handler) registerAPIKeyRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/admin/v1/settings/api-key-prefix", handler.apiKeyPrefix)
+	mux.HandleFunc("PUT /api/admin/v1/settings/api-key-prefix", handler.apiKeyPrefix)
 	handler.registerAPIKeyGroupRoutes(mux)
 	mux.HandleFunc("GET /api/admin/v1/api-keys", handler.listAPIKeys)
 	mux.HandleFunc("POST /api/admin/v1/api-keys", handler.createAPIKey)
@@ -557,4 +559,40 @@ func (handler *handler) pauseAPIKey(response http.ResponseWriter, request *http.
 		return
 	}
 	writeJSON(response, http.StatusOK, apiKeyResponse(next))
+}
+
+func (h *handler) apiKeyPrefix(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		if _, err := h.authorizeOwnerRead(r); err != nil {
+			h.writeAPIKeyAuthError(w, err)
+			return
+		}
+		s, err := h.apiKeys.PrefixSettings(r.Context())
+		if err != nil {
+			h.writeAPIKeyError(w, err)
+			return
+		}
+		writeJSON(w, 200, s)
+		return
+	}
+	user, err := h.authorizeOwnerMutation(r)
+	if err != nil {
+		h.writeAPIKeyAuthError(w, err)
+		return
+	}
+	ctx, err := apiKeyAuditContext(r, user)
+	if err != nil {
+		h.writeAPIKeyError(w, err)
+		return
+	}
+	var input apikey.PrefixSettings
+	if !h.decodeJSON(w, r, &input) {
+		return
+	}
+	s, err := h.apiKeys.SavePrefixSettings(ctx, input)
+	if err != nil {
+		h.writeAPIKeyError(w, err)
+		return
+	}
+	writeJSON(w, 200, s)
 }

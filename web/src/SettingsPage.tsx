@@ -1,3 +1,4 @@
+import KeyPrefixEditor from './KeyPrefixEditor';
 import { usePagePolling, withSignal } from './pagePolling';
 import RetentionEditor from './RetentionEditor';
 import { useRef, useState, type FormEvent } from 'react';
@@ -64,6 +65,7 @@ export default function SettingsPage() {
   }
   return (
     <div className="page settings-page">
+      <KeyPrefixEditor />
       <RetentionEditor />
       <section className="panel management-section">
         <div className="panel__heading">

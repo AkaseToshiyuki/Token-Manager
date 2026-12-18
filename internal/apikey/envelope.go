@@ -1,7 +1,6 @@
 package apikey
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -20,12 +19,13 @@ const (
 	envelopeVersion   = 1
 	envelopeAlgorithm = "aes-256-gcm"
 	envelopeNonceSize = 12
-	envelopeSize      = rawKeyLength + 16
+	envelopeSize      = legacyLength + 16
 )
 
 // Envelope is the database representation of a retrievable API Key. It never
 // contains plaintext and all fields are authenticated by key selection or GCM.
 type Envelope struct {
+	Prefix     string
 	KeyID      string
 	Version    int
 	Algorithm  string
@@ -65,7 +65,8 @@ func (encrypter *EnvelopeCipher) Seal(apiKeyID, credentialID, publicID string, r
 	if err := validateEnvelopeSubject(apiKeyID, credentialID, publicID); err != nil {
 		return Envelope{}, err
 	}
-	if encrypter == nil || encrypter.random == nil || !rawMatchesPublicID(raw, publicID) {
+	id, prefix, ok := parseKey(raw)
+	if encrypter == nil || encrypter.random == nil || !ok || id != publicID {
 		return Envelope{}, ErrInvalidInput
 	}
 	aead, err := encrypter.aead()
@@ -77,9 +78,16 @@ func (encrypter *EnvelopeCipher) Seal(apiKeyID, credentialID, publicID string, r
 		clear(nonce)
 		return Envelope{}, fmt.Errorf("generate API Key envelope nonce: %w", err)
 	}
-	ciphertext := aead.Seal(nil, nonce, raw, envelopeAAD(apiKeyID, credentialID, publicID))
+	payload := raw
+	if prefix != "" {
+		payload = make([]byte, legacyLength)
+		defer clear(payload)
+		copy(payload, publicID)
+		copy(payload[publicIDLength:], raw[len(raw)-wireSecretLength:])
+	}
+	ciphertext := aead.Seal(nil, nonce, payload, envelopeAAD(apiKeyID, credentialID, publicID, prefix))
 	return Envelope{
-		KeyID:      encrypter.keyID,
+		Prefix: prefix, KeyID: encrypter.keyID,
 		Version:    envelopeVersion,
 		Algorithm:  envelopeAlgorithm,
 		Nonce:      nonce,
@@ -102,11 +110,18 @@ func (encrypter *EnvelopeCipher) Open(apiKeyID, credentialID, publicID string, e
 	if err != nil {
 		return nil, err
 	}
-	plaintext, err := aead.Open(nil, envelope.Nonce, envelope.Ciphertext, envelopeAAD(apiKeyID, credentialID, publicID))
+	plaintext, err := aead.Open(nil, envelope.Nonce, envelope.Ciphertext, envelopeAAD(apiKeyID, credentialID, publicID, envelope.Prefix))
 	if err != nil {
 		return nil, errors.Join(ErrEnvelope, err)
 	}
-	if !rawMatchesPublicID(plaintext, publicID) {
+	if envelope.Prefix != "" {
+		defer clear(plaintext)
+		plaintext, err = formatKey(envelope.Prefix, string(plaintext[:publicIDLength]), plaintext[publicIDLength:])
+		if err != nil {
+			return nil, ErrEnvelope
+		}
+	}
+	if id, prefix, ok := parseKey(plaintext); !ok || id != publicID || prefix != envelope.Prefix {
 		Clear(plaintext)
 		return nil, ErrEnvelope
 	}
@@ -129,34 +144,21 @@ func validateEnvelopeSubject(apiKeyID, credentialID, publicID string) error {
 	if apiKeyID == "" || credentialID == "" || len(apiKeyID) > 1024 || len(credentialID) > 1024 {
 		return ErrInvalidInput
 	}
-	if _, err := DisplayPrefix(publicID); err != nil {
+	if _, err := wireID(publicID); err != nil {
 		return ErrInvalidInput
 	}
 	return nil
 }
 
-func rawMatchesPublicID(raw []byte, publicID string) bool {
-	if len(raw) != rawKeyLength || len(publicID) != publicIDLength ||
-		!bytes.Equal(raw[:len(keyPrefix)], []byte(keyPrefix)) ||
-		raw[len(keyPrefix)+publicIDLength] != '.' ||
-		!bytes.Equal(raw[len(keyPrefix):len(keyPrefix)+publicIDLength], []byte(publicID)) {
-		return false
-	}
-	var publicDecoded [publicIDBytes]byte
-	var secretDecoded [secretBytes]byte
-	defer clear(publicDecoded[:])
-	defer clear(secretDecoded[:])
-	publicRead, publicErr := keyEncoding.Decode(publicDecoded[:], raw[len(keyPrefix):len(keyPrefix)+publicIDLength])
-	secretRead, secretErr := keyEncoding.Decode(secretDecoded[:], raw[len(keyPrefix)+publicIDLength+1:])
-	return publicErr == nil && secretErr == nil && publicRead == publicIDBytes && secretRead == secretBytes
-}
-
-func envelopeAAD(apiKeyID, credentialID, publicID string) []byte {
+func envelopeAAD(apiKeyID, credentialID, publicID, prefix string) []byte {
 	result := make([]byte, 0, len(envelopeAADDomain)+len(apiKeyID)+len(credentialID)+len(publicID)+16)
 	result = appendLengthPrefixed(result, envelopeAADDomain)
 	result = appendLengthPrefixed(result, apiKeyID)
 	result = appendLengthPrefixed(result, credentialID)
 	result = appendLengthPrefixed(result, publicID)
+	if prefix != "" {
+		result = appendLengthPrefixed(result, prefix)
+	}
 	return result
 }
 

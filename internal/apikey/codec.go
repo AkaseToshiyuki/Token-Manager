@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -14,13 +15,18 @@ import (
 )
 
 const (
-	keyPrefix       = "tm_live_"
-	publicIDBytes   = 12
-	publicIDLength  = 16
-	secretBytes     = 32
-	secretLength    = 43
-	rawKeyLength    = len(keyPrefix) + publicIDLength + 1 + secretLength
-	masterKeyLength = 32
+	legacyPrefix     = "tm_live_"
+	defaultPrefix    = "xulabtokenplan"
+	wireIDLength     = 20
+	wireSecretLength = 52
+	wireSuffix       = 1 + wireIDLength + 1 + wireSecretLength
+	maxPrefix        = 32
+	publicIDBytes    = 12
+	publicIDLength   = 16
+	secretBytes      = 32
+	secretLength     = 43
+	legacyLength     = len(legacyPrefix) + publicIDLength + 1 + secretLength
+	masterKeyLength  = 32
 
 	pepperDomain = "tokenmanager/api-key-pepper/v1"
 	digestDomain = "tokenmanager/api-key-digest/v1"
@@ -34,6 +40,7 @@ var (
 	// 给出明确的 403 提示；不向无效凭据泄露 Key 存在性。
 	ErrKeyPaused = errors.New("API Key is paused")
 	ErrEnvelope  = errors.New("invalid API Key envelope")
+	wireEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 	keyEncoding  = base64.RawURLEncoding.Strict()
 )
 
@@ -68,7 +75,7 @@ func NewCodec(masterKey []byte, randomSource io.Reader) (*Codec, error) {
 
 // Generate returns ownership of Raw to the caller. Callers must seal it before
 // persistence and clear it as soon as a response is written or a step fails.
-func (codec *Codec) Generate() (Generated, error) {
+func (codec *Codec) Generate(prefix string) (Generated, error) {
 	if codec == nil || codec.random == nil {
 		return Generated{}, fmt.Errorf("%w: API Key codec is not initialized", ErrInvalidInput)
 	}
@@ -79,7 +86,7 @@ func (codec *Codec) Generate() (Generated, error) {
 	}
 	publicEncoded := make([]byte, publicIDLength)
 	keyEncoding.Encode(publicEncoded, publicMaterial[:])
-	generated, err := codec.generateForPublicID(string(publicEncoded))
+	generated, err := codec.GenerateForPublicID(string(publicEncoded), prefix)
 	clear(publicEncoded)
 	if err != nil {
 		return Generated{}, err
@@ -89,30 +96,25 @@ func (codec *Codec) Generate() (Generated, error) {
 
 // GenerateForPublicID rotates a credential while retaining the API Key's
 // stable lookup id. The public id must be a canonical generated value.
-func (codec *Codec) GenerateForPublicID(publicID string) (Generated, error) {
+func (codec *Codec) GenerateForPublicID(publicID, prefix string) (Generated, error) {
 	if codec == nil || codec.random == nil {
 		return Generated{}, fmt.Errorf("%w: API Key codec is not initialized", ErrInvalidInput)
 	}
-	if _, err := DisplayPrefix(publicID); err != nil {
-		return Generated{}, fmt.Errorf("%w: invalid public id", ErrInvalidInput)
+	if _, err := wireID(publicID); err != nil || !validPrefix(prefix) {
+		return Generated{}, ErrInvalidInput
 	}
-	return codec.generateForPublicID(publicID)
-}
-
-func (codec *Codec) generateForPublicID(publicID string) (Generated, error) {
 	var secretMaterial [secretBytes]byte
 	defer clear(secretMaterial[:])
 	if _, err := io.ReadFull(codec.random, secretMaterial[:]); err != nil {
 		return Generated{}, fmt.Errorf("generate API Key secret: %w", err)
 	}
-	secretEncoded := make([]byte, secretLength)
-	keyEncoding.Encode(secretEncoded, secretMaterial[:])
-	raw := make([]byte, 0, rawKeyLength)
-	raw = append(raw, keyPrefix...)
-	raw = append(raw, publicID...)
-	raw = append(raw, '.')
-	raw = append(raw, secretEncoded...)
-	clear(secretEncoded)
+	var encoded [wireSecretLength]byte
+	defer clear(encoded[:])
+	wireEncoding.Encode(encoded[:], secretMaterial[:])
+	raw, err := formatKey(prefix, publicID, encoded[:])
+	if err != nil {
+		return Generated{}, err
+	}
 	parsedPublicID, digest, err := codec.Digest(raw)
 	if err != nil {
 		clear(raw)
@@ -130,49 +132,115 @@ func (codec *Codec) generateForPublicID(publicID string) (Generated, error) {
 // digest. Errors are stable and never include any part of the input.
 func (codec *Codec) Digest(raw []byte) (string, [sha256.Size]byte, error) {
 	var result [sha256.Size]byte
-	if codec == nil || len(raw) != rawKeyLength || !bytes.Equal(raw[:len(keyPrefix)], []byte(keyPrefix)) ||
-		raw[len(keyPrefix)+publicIDLength] != '.' {
+	if codec == nil {
 		return "", result, ErrInvalidAPIKey
 	}
-	publicPart := raw[len(keyPrefix) : len(keyPrefix)+publicIDLength]
-	secretPart := raw[len(keyPrefix)+publicIDLength+1:]
-	var publicDecoded [publicIDBytes]byte
-	var secretDecoded [secretBytes]byte
-	defer clear(publicDecoded[:])
-	defer clear(secretDecoded[:])
-	publicBytes, err := keyEncoding.Decode(publicDecoded[:], publicPart)
-	if err != nil || publicBytes != publicIDBytes {
-		return "", result, ErrInvalidAPIKey
-	}
-	secretBytesRead, err := keyEncoding.Decode(secretDecoded[:], secretPart)
-	if err != nil || secretBytesRead != secretBytes {
+	id, prefix, ok := parseKey(raw)
+	if !ok {
 		return "", result, ErrInvalidAPIKey
 	}
 	mac := hmac.New(sha256.New, codec.pepper[:])
-	_, _ = mac.Write([]byte(digestDomain))
-	_, _ = mac.Write([]byte{0})
-	_, _ = mac.Write(publicPart)
-	_, _ = mac.Write([]byte{0})
-	_, _ = mac.Write(secretPart)
-	sum := mac.Sum(nil)
-	copy(result[:], sum)
-	clear(sum)
-	return string(publicPart), result, nil
+	if prefix == "" {
+		_, _ = mac.Write([]byte(digestDomain))
+		_, _ = mac.Write([]byte{0})
+		_, _ = mac.Write([]byte(id))
+		_, _ = mac.Write([]byte{0})
+		_, _ = mac.Write(raw[legacyLength-secretLength:])
+	} else {
+		_, _ = mac.Write([]byte("tokenmanager/api-key-digest/v2\x00"))
+		_, _ = mac.Write(raw)
+	}
+	mac.Sum(result[:0])
+	return id, result, nil
 }
 
-func DisplayPrefix(publicID string) (string, error) {
-	if len(publicID) != publicIDLength {
+func validPrefix(prefix string) bool {
+	if len(prefix) < 1 || len(prefix) > maxPrefix {
+		return false
+	}
+	for _, c := range prefix {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func wireID(id string) (string, error) {
+	if len(id) != publicIDLength {
 		return "", ErrInvalidInput
 	}
 	var decoded [publicIDBytes]byte
-	defer clear(decoded[:])
-	read, err := keyEncoding.Decode(decoded[:], []byte(publicID))
-	if err != nil || read != publicIDBytes {
+	if n, err := keyEncoding.Decode(decoded[:], []byte(id)); err != nil || n != len(decoded) {
 		return "", ErrInvalidInput
 	}
-	return keyPrefix + publicID[:6] + "…", nil
+	return wireEncoding.EncodeToString(decoded[:]), nil
 }
 
-func Clear(raw []byte) {
-	clear(raw)
+func formatKey(prefix, id string, secret []byte) ([]byte, error) {
+	public, err := wireID(id)
+	if err != nil || !validPrefix(prefix) || len(secret) != wireSecretLength {
+		return nil, ErrInvalidInput
+	}
+	raw := make([]byte, 0, len(prefix)+wireSuffix)
+	raw = append(raw, prefix...)
+	raw = append(raw, '_')
+	raw = append(raw, public...)
+	raw = append(raw, '_')
+	return append(raw, secret...), nil
 }
+
+// Parsing from the right allows underscores in a custom prefix. A strict
+// round trip rejects ignored newlines and noncanonical trailing bits.
+func parseKey(raw []byte) (id, prefix string, ok bool) {
+	var public [publicIDBytes]byte
+	var secret [secretBytes]byte
+	defer clear(secret[:])
+	if len(raw) == legacyLength && bytes.HasPrefix(raw, []byte(legacyPrefix)) && raw[legacyLength-secretLength-1] == '.' {
+		part := raw[len(legacyPrefix) : legacyLength-secretLength-1]
+		n, err := keyEncoding.Decode(public[:], part)
+		if err != nil || n != publicIDBytes {
+			return "", "", false
+		}
+		n, err = keyEncoding.Decode(secret[:], raw[legacyLength-secretLength:])
+		if err != nil || n != secretBytes {
+			return "", "", false
+		}
+		return string(part), "", true
+	}
+	cut := len(raw) - wireSuffix
+	if cut < 1 || cut > maxPrefix || raw[cut] != '_' || raw[cut+1+wireIDLength] != '_' || !validPrefix(string(raw[:cut])) {
+		return "", "", false
+	}
+	if !decodeCanonical(public[:], raw[cut+1:cut+1+wireIDLength]) || !decodeCanonical(secret[:], raw[len(raw)-wireSecretLength:]) {
+		return "", "", false
+	}
+	return keyEncoding.EncodeToString(public[:]), string(raw[:cut]), true
+}
+
+func decodeCanonical(dst, src []byte) bool {
+	var check [wireSecretLength]byte
+	defer clear(check[:])
+	n, err := wireEncoding.Decode(dst, src)
+	if err != nil || n != len(dst) {
+		return false
+	}
+	wireEncoding.Encode(check[:len(src)], dst)
+	return bytes.Equal(src, check[:len(src)])
+}
+
+func DisplayPrefix(publicID, prefix string) (string, error) {
+	id, err := wireID(publicID)
+	if err != nil {
+		return "", err
+	}
+	if prefix == "" {
+		return legacyPrefix + publicID[:6] + "…", nil
+	}
+	if !validPrefix(prefix) {
+		return "", ErrInvalidInput
+	}
+	return prefix + "_" + id[:6] + "…", nil
+}
+
+func Clear(raw []byte) { clear(raw) }

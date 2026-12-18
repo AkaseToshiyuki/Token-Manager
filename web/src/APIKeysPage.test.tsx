@@ -5,7 +5,7 @@ import APIKeysPage, { SecretDialog } from './APIKeysPage';
 import InferenceAddresses from './InferenceAddresses';
 
 const initialRaw = `tm_live_AbCdEfGhIjKlMnOp.${'A'.repeat(43)}`;
-const rotatedRaw = `tm_live_AbCdEfGhIjKlMnOp.${'B'.repeat(43)}`;
+const rotatedRaw = `xulabtokenplan_${'A'.repeat(20)}_${'B'.repeat(52)}`;
 
 function resource(overrides: Record<string, unknown> = {}) {
   return {

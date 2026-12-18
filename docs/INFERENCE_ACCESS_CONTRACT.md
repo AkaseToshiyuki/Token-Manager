@@ -64,17 +64,12 @@ PATCH 对目标使用完整集合替换，并与 LogicalModel revision 在同一
 
 ### 3.1 明文格式
 
-API Key 使用：
+0.2.14 起，新建和轮换使用 `<prefix>_<public-id>_<secret>`。
 
-```text
-tm_live_<public-id>.<secret>
-```
-
-- `public-id` 为 12 个随机 bytes 的无 padding base64url，共 16 个 ASCII 字符。
-- `secret` 为 32 个随机 bytes 的无 padding base64url，共 43 个 ASCII 字符。
-- 总长度固定为 68 bytes；解析器必须在数据库查询前检查前缀、长度和字符集。
-- 客户端输入按 byte 精确匹配，不做 trim、Unicode 规范化或大小写转换。
-- 日志可使用 `tm_live_` 加 public-id 前 6 个字符作为不可鉴权的显示前缀，不得记录完整 public-id 与 secret 的组合。
+- Owner 可以通过 `GET /api/admin/v1/settings/api-key-prefix` 查询 `prefix` 和 `revision`，用相同字段 PUT 更新。写入校验 CSRF 和版本，版本冲突返回 409。
+- 前缀默认值为 `xulabtokenplan`，必须匹配 `[A-Za-z0-9_]{1,32}`，允许内部下划线。按固定长度从尾部划分，不裁剪或折叠大小写。
+- public-id 和 secret 分别是 12 和 32 个随机字节的无填充大写 Base32，共 20 和 52 个字符。解码必须检查规范形式。列表只显示签发前缀和 public-id 开头 6 位。
+- 已签发的 `tm_live_<public-id>.<secret>` 仍按原来的 16 位和 43 位 Base64URL 严格解析，保留轮换重叠期。修改设置不会重写历史凭据。
 
 随机数必须来自 `crypto/rand`。测试可以注入确定性 reader，生产代码不得降级到时间戳、UUID 或伪随机数。
 
@@ -85,12 +80,15 @@ secret 摘要使用 HMAC-SHA-256。HMAC key 由已有数据库外 256-bit master
 摘要输入使用无歧义的版本化编码：
 
 ```text
-tokenmanager/api-key-digest/v1 || 0x00 || public-id || 0x00 || secret
+v1: tokenmanager/api-key-digest/v1 || 0x00 || public-id || 0x00 || secret
+v2: tokenmanager/api-key-digest/v2 || 0x00 || complete-raw-key
 ```
 
 数据库保存 32-byte digest 供推理鉴权，鉴权热路径不解密封存。验证使用 `crypto/subtle.ConstantTimeCompare`；相同 public-id 下的轮换凭据必须全部完成摘要比较后再决定结果，不能通过提前返回暴露命中位置。
 
 ### 3.3 可查看凭据封存
+
+新格式的封存明文为 16 字节内部 public id 和 52 字节 Base32 secret，继续使用 68 字节定长明文，签发前缀加入 AAD。仅解封当前凭据时按保存的前缀恢复完整密钥，校验后才返回。旧格式保留原 AAD 和密文。
 
 为满足 Owner 随时查看需求，创建和轮换时同时封存完整 raw key：
 
@@ -232,12 +230,12 @@ Owner 在 API Keys 页及创建、查看、轮换后的凭据弹窗中可查看�
   "resource": {
     "id": "api-key-id",
     "name": "team-agent",
-    "prefix": "tm_live_AbCd12…",
+    "prefix": "xulabtokenplan_ABCDEF…",
     "priority": 3,
     "status": "active",
     "revision": 1
   },
-  "api_key": "tm_live_<public-id>.<secret>"
+  "api_key": "xulabtokenplan_<public-id>_<secret>"
 }
 ```
 

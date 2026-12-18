@@ -961,7 +961,8 @@ function parseIssuedAPIKey(body: unknown): IssuedAPIKey {
   if (
     !isRecord(body) ||
     typeof body.api_key !== 'string' ||
-    !/^tm_live_[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$/.test(body.api_key)
+    (!/^[A-Za-z0-9_]{1,32}_[A-Z2-7]{20}_[A-Z2-7]{52}$/.test(body.api_key) &&
+      !/^tm_live_[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$/.test(body.api_key))
   ) {
     return invalidAPIKeyResponse();
   }
@@ -2494,4 +2495,29 @@ export async function reorderQueueItem(
   const snapshot = parseRuntimeInflightSnapshot(body);
   if (!snapshot) throw new Error('队列重排响应无效');
   return snapshot.queue.items;
+}
+
+export interface PrefixSettings {
+  prefix: string;
+  revision: number;
+}
+export async function keyPrefixSettings(
+  input?: PrefixSettings,
+  fetcher?: Fetcher,
+): Promise<PrefixSettings> {
+  const body = await request(
+    '/api/admin/v1/settings/api-key-prefix',
+    input
+      ? { method: 'PUT', headers: mutationHeaders(), body: JSON.stringify(input) }
+      : { method: 'GET', cache: 'no-store' },
+    fetcher,
+  );
+  if (
+    !isRecord(body) ||
+    typeof body.prefix !== 'string' ||
+    !/^[a-zA-Z0-9_]{1,32}$/.test(body.prefix) ||
+    !Number.isSafeInteger(body.revision)
+  )
+    return invalidAPIKeyResponse();
+  return body as unknown as PrefixSettings;
 }

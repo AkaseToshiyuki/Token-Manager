@@ -98,7 +98,16 @@ func (repository *Repository) Create(ctx context.Context, input CreateInput) (Is
 	if err != nil {
 		return Issued{}, err
 	}
-	generated, err := repository.codec.Generate()
+	tx, err := repository.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Issued{}, fmt.Errorf("begin API Key creation: %w", err)
+	}
+	defer tx.Rollback()
+	settings, err := readPrefixSettings(ctx, tx)
+	if err != nil {
+		return Issued{}, err
+	}
+	generated, err := repository.codec.Generate(settings.Prefix)
 	if err != nil {
 		return Issued{}, err
 	}
@@ -114,11 +123,6 @@ func (repository *Repository) Create(ctx context.Context, input CreateInput) (Is
 		return Issued{}, fmt.Errorf("seal API Key: %w", err)
 	}
 
-	tx, err := repository.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Issued{}, fmt.Errorf("begin API Key creation: %w", err)
-	}
-	defer tx.Rollback()
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_keys WHERE status = 'active'`).Scan(&count); err != nil {
 		return Issued{}, fmt.Errorf("count active API Keys: %w", err)
@@ -129,7 +133,7 @@ func (repository *Repository) Create(ctx context.Context, input CreateInput) (Is
 	if err := validateGrantReferences(ctx, tx, normalized.ModelGrants); err != nil {
 		return Issued{}, err
 	}
-	if err := insertAPIKey(ctx, tx, apiKeyID, generated.PublicID, normalized, now); err != nil {
+	if err := insertAPIKey(ctx, tx, apiKeyID, generated.PublicID, settings.Prefix, normalized, now); err != nil {
 		return Issued{}, err
 	}
 	if err := insertCredential(ctx, tx, credentialID, apiKeyID, generated.Digest, envelope, now); err != nil {
@@ -186,15 +190,15 @@ LIMIT ?`, maximumAPIKeys+1)
 		return nil, fmt.Errorf("list API Keys: %w", err)
 	}
 	resources := make([]Resource, 0)
-	publicIDs := make([]string, 0)
+
 	for rows.Next() {
-		resource, publicID, err := scanAPIKey(rows)
+		resource, _, err := scanAPIKey(rows)
 		if err != nil {
 			rows.Close()
 			return nil, err
 		}
 		resources = append(resources, resource)
-		publicIDs = append(publicIDs, publicID)
+
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -210,11 +214,7 @@ LIMIT ?`, maximumAPIKeys+1)
 		if err := populateResourcePermissions(ctx, tx, &resources[index]); err != nil {
 			return nil, err
 		}
-		prefix, err := DisplayPrefix(publicIDs[index])
-		if err != nil {
-			return nil, ErrEnvelope
-		}
-		resources[index].Prefix = prefix
+
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit API Key list: %w", err)
@@ -235,7 +235,7 @@ func (repository *Repository) Update(ctx context.Context, apiKeyID string, expec
 		return Resource{}, fmt.Errorf("begin API Key update: %w", err)
 	}
 	defer tx.Rollback()
-	current, publicID, err := resourceByID(ctx, tx, apiKeyID, true)
+	current, _, err := resourceByID(ctx, tx, apiKeyID, true)
 	if err != nil {
 		return Resource{}, err
 	}
@@ -285,10 +285,6 @@ WHERE id = ? AND revision = ? AND status = 'active'`,
 	if err != nil {
 		return Resource{}, err
 	}
-	updated.Prefix, err = DisplayPrefix(publicID)
-	if err != nil {
-		return Resource{}, ErrEnvelope
-	}
 	if err := tx.Commit(); err != nil {
 		return Resource{}, fmt.Errorf("commit API Key update: %w", err)
 	}
@@ -313,7 +309,16 @@ func (repository *Repository) Rotate(ctx context.Context, apiKeyID string, expec
 	if err != nil {
 		return Issued{}, err
 	}
-	generated, err := repository.codec.GenerateForPublicID(publicID)
+	tx, err := repository.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Issued{}, fmt.Errorf("begin API Key rotation: %w", err)
+	}
+	defer tx.Rollback()
+	settings, err := readPrefixSettings(ctx, tx)
+	if err != nil {
+		return Issued{}, err
+	}
+	generated, err := repository.codec.GenerateForPublicID(publicID, settings.Prefix)
 	if err != nil {
 		return Issued{}, err
 	}
@@ -329,11 +334,6 @@ func (repository *Repository) Rotate(ctx context.Context, apiKeyID string, expec
 		return Issued{}, fmt.Errorf("seal rotated API Key: %w", err)
 	}
 
-	tx, err := repository.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Issued{}, fmt.Errorf("begin API Key rotation: %w", err)
-	}
-	defer tx.Rollback()
 	locked, lockedPublicID, err := resourceByID(ctx, tx, apiKeyID, true)
 	if err != nil {
 		return Issued{}, err
@@ -370,8 +370,8 @@ WHERE api_key_id = ? AND revoked_at IS NULL AND valid_until IS NULL`, overlapDea
 	}
 	newRevision := expectedRevision + 1
 	result, err = tx.ExecContext(ctx, `
-UPDATE api_keys SET revision = ?, updated_at = ?
-WHERE id = ? AND revision = ? AND status = 'active'`, newRevision, now, apiKeyID, expectedRevision)
+UPDATE api_keys SET issued_prefix=?, revision = ?, updated_at = ?
+WHERE id = ? AND revision = ? AND status = 'active'`, settings.Prefix, newRevision, now, apiKeyID, expectedRevision)
 	if err != nil {
 		return Issued{}, fmt.Errorf("advance rotated API Key revision: %w", err)
 	}
@@ -614,7 +614,7 @@ SELECT
     id, name, public_id, priority, status, expires_at,
     max_concurrency, requests_per_minute, tokens_per_minute,
     daily_token_limit, monthly_token_limit,
-    revision, created_at, updated_at, revoked_at, paused
+    revision, created_at, updated_at, revoked_at, paused,issued_prefix
 FROM api_keys
 `
 
@@ -633,25 +633,25 @@ func resourceByID(ctx context.Context, query rowQuerier, apiKeyID string, active
 	if err := populateResourcePermissions(ctx, query, &resource); err != nil {
 		return Resource{}, "", err
 	}
-	prefix, err := DisplayPrefix(publicID)
-	if err != nil {
-		return Resource{}, "", ErrEnvelope
-	}
-	resource.Prefix = prefix
 	return resource, publicID, nil
 }
 
 func scanAPIKey(scanner keyRecordScanner) (Resource, string, error) {
 	var resource Resource
-	var publicID string
+	var publicID, issuedPrefix string
 	var expiresAt, maxConcurrency, rpm, tpm, daily, monthly, revokedAt sql.NullInt64
 	if err := scanner.Scan(
 		&resource.ID, &resource.Name, &publicID, &resource.Priority, &resource.Status, &expiresAt,
 		&maxConcurrency, &rpm, &tpm, &daily, &monthly,
-		&resource.Revision, &resource.CreatedAt, &resource.UpdatedAt, &revokedAt, &resource.Paused,
+		&resource.Revision, &resource.CreatedAt, &resource.UpdatedAt, &revokedAt, &resource.Paused, &issuedPrefix,
 	); err != nil {
 		return Resource{}, "", err
 	}
+	display, err := DisplayPrefix(publicID, issuedPrefix)
+	if err != nil {
+		return Resource{}, "", ErrEnvelope
+	}
+	resource.Prefix = display
 	resource.ExpiresAt = pointerFromNull(expiresAt)
 	resource.Limits = limitsFromNulls(maxConcurrency, rpm, tpm, daily, monthly)
 	resource.RevokedAt = pointerFromNull(revokedAt)
@@ -721,11 +721,11 @@ func currentCredential(ctx context.Context, tx *sql.Tx, apiKeyID string) (creden
 	var result credentialRecord
 	var digest []byte
 	err := tx.QueryRowContext(ctx, `
-SELECT id, secret_digest, key_id, envelope_version, algorithm, nonce, ciphertext
+SELECT id, secret_digest, key_id, envelope_version, algorithm, nonce, ciphertext,(SELECT issued_prefix FROM api_keys WHERE id=api_key_id)
 FROM api_key_credentials
 WHERE api_key_id = ? AND valid_until IS NULL AND revoked_at IS NULL`, apiKeyID).Scan(
 		&result.ID, &digest, &result.Envelope.KeyID, &result.Envelope.Version,
-		&result.Envelope.Algorithm, &result.Envelope.Nonce, &result.Envelope.Ciphertext,
+		&result.Envelope.Algorithm, &result.Envelope.Nonce, &result.Envelope.Ciphertext, &result.Envelope.Prefix,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return credentialRecord{}, ErrEnvelope
@@ -742,18 +742,18 @@ WHERE api_key_id = ? AND valid_until IS NULL AND revoked_at IS NULL`, apiKeyID).
 	return result, nil
 }
 
-func insertAPIKey(ctx context.Context, tx *sql.Tx, apiKeyID, publicID string, input CreateInput, now int64) error {
+func insertAPIKey(ctx context.Context, tx *sql.Tx, apiKeyID, publicID, prefix string, input CreateInput, now int64) error {
 	_, err := tx.ExecContext(ctx, `
 INSERT INTO api_keys (
     id, name, public_id, priority, status, expires_at,
     max_concurrency, requests_per_minute, tokens_per_minute,
     daily_token_limit, monthly_token_limit,
-    revision, created_at, updated_at
-) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+    revision, created_at, updated_at,issued_prefix
+) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, 1, ?, ?,?)`,
 		apiKeyID, input.Name, publicID, input.Priority, nullableInt64(input.ExpiresAt),
 		nullableInt64(input.Limits.MaxConcurrency), nullableInt64(input.Limits.RequestsPerMinute),
 		nullableInt64(input.Limits.TokensPerMinute), nullableInt64(input.Limits.DailyTokenLimit),
-		nullableInt64(input.Limits.MonthlyTokenLimit), now, now)
+		nullableInt64(input.Limits.MonthlyTokenLimit), now, now, prefix)
 	if err != nil {
 		return mapWriteError("create API Key", err)
 	}
@@ -1094,7 +1094,7 @@ func (repository *Repository) ListRevoked(ctx context.Context) ([]RevokedKey, er
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `
 SELECT
-    k.id, k.name, k.public_id, k.revoked_at,
+    k.id, k.name, k.public_id,k.issued_prefix, k.revoked_at,
     (SELECT COUNT(*) FROM billing_ledger WHERE api_key_id = k.id) +
     (SELECT COUNT(*) FROM invoices WHERE api_key_id = k.id) AS billing_refs,
     (SELECT COUNT(*) FROM logical_requests WHERE api_key_id = k.id) AS request_refs
@@ -1109,10 +1109,15 @@ LIMIT ?`, maximumAPIKeys+1)
 	items := make([]RevokedKey, 0)
 	for rows.Next() {
 		var item RevokedKey
+		var publicID, prefix string
 		var revokedAt sql.NullInt64
 		var billingRefs, requestRefs int
-		if err := rows.Scan(&item.ID, &item.Name, &item.Prefix, &revokedAt, &billingRefs, &requestRefs); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &publicID, &prefix, &revokedAt, &billingRefs, &requestRefs); err != nil {
 			return nil, fmt.Errorf("scan revoked API Key: %w", err)
+		}
+		item.Prefix, err = DisplayPrefix(publicID, prefix)
+		if err != nil {
+			return nil, ErrEnvelope
 		}
 		if revokedAt.Valid {
 			item.RevokedAt = &revokedAt.Int64

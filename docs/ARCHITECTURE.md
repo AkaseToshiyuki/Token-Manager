@@ -309,9 +309,12 @@ reasoning/thinking、logprobs、工具、多模态、JSON schema 等只有 Capab
 - 登录具有限速、指数退避和短期锁定；最后一个 Owner 不能删除或降级。
 - 本机 CLI 提供管理员恢复，恢复后撤销全部旧会话。
 
-API Key 格式建议：
+API Key 签发格式（0.2.14）
 
-    tm_live_<public-id>.<random-secret>
+    <prefix>_<public-id>_<random-secret>
+
+- Owner 在系统设置中管理前缀，部署默认值为 `xulabtokenplan`，允许 1 至 32 个 ASCII 字母、数字或下划线。仅新建及轮换使用新前缀。
+- 新格式的两段随机材料分别为 12 字节和 32 字节，使用无填充大写 Base32。数据库内部 public id 仍用原有的 16 位编码。前缀与当前凭据同事务保存，历史账单快照不变。已有 `tm_live_` 旧格式按原规则认证和查看，轮换重叠期内两代凭据分别校验。
 
 - 创建和轮换响应返回新 Key；Owner 可对未撤销 Key 执行显式、受审计的查看操作。
 - public id 定位，secret 通过数据库外 pepper 做 HMAC-SHA-256 常量时间校验。可查看的 raw key 用独立域派生密钥和 AES-256-GCM 封存，AAD 绑定 Key、credential 和 public id。

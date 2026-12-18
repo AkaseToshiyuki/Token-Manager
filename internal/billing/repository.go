@@ -107,7 +107,7 @@ func (repository *Repository) ListSubjects(ctx context.Context) ([]Subject, erro
 	if repository == nil || repository.db == nil {
 		return nil, ErrInvalidInput
 	}
-	rows, err := repository.db.QueryContext(ctx, `SELECT id, name, public_id, status FROM api_keys ORDER BY name COLLATE BINARY, id`)
+	rows, err := repository.db.QueryContext(ctx, `SELECT id, name, public_id, issued_prefix,status FROM api_keys ORDER BY name COLLATE BINARY, id`)
 	if err != nil {
 		return nil, fmt.Errorf("list billing subjects: %w", err)
 	}
@@ -115,11 +115,11 @@ func (repository *Repository) ListSubjects(ctx context.Context) ([]Subject, erro
 	items := make([]Subject, 0)
 	for rows.Next() {
 		var item Subject
-		var publicID string
-		if err := rows.Scan(&item.ID, &item.Name, &publicID, &item.Status); err != nil {
+		var publicID, issuedPrefix string
+		if err := rows.Scan(&item.ID, &item.Name, &publicID, &issuedPrefix, &item.Status); err != nil {
 			return nil, fmt.Errorf("scan billing subject: %w", err)
 		}
-		item.Prefix, err = apikey.DisplayPrefix(publicID)
+		item.Prefix, err = apikey.DisplayPrefix(publicID, issuedPrefix)
 		if err != nil {
 			return nil, err
 		}
@@ -766,7 +766,7 @@ FROM pricing_model_rates WHERE pricing_version_id = ? ORDER BY logical_model_id`
 }
 
 const assignmentSelect = `
-SELECT pa.id, pa.api_key_id, ak.name, ak.public_id, pa.pricing_version_id,
+SELECT pa.id, pa.api_key_id, ak.name, ak.public_id,ak.issued_prefix, pa.pricing_version_id,
        pp.id, pp.name, pv.version, pp.currency, pa.valid_from
 FROM price_assignments pa
 JOIN api_keys ak ON ak.id = pa.api_key_id
@@ -775,11 +775,11 @@ JOIN pricing_plans pp ON pp.id = pv.plan_id`
 
 func scanAssignment(row scanner) (Assignment, error) {
 	var value Assignment
-	var publicID string
-	if err := row.Scan(&value.ID, &value.APIKeyID, &value.APIKeyName, &publicID, &value.PricingVersionID, &value.PlanID, &value.PlanName, &value.PlanVersion, &value.Currency, &value.ValidFrom); err != nil {
+	var publicID, issuedPrefix string
+	if err := row.Scan(&value.ID, &value.APIKeyID, &value.APIKeyName, &publicID, &issuedPrefix, &value.PricingVersionID, &value.PlanID, &value.PlanName, &value.PlanVersion, &value.Currency, &value.ValidFrom); err != nil {
 		return Assignment{}, err
 	}
-	prefix, err := apikey.DisplayPrefix(publicID)
+	prefix, err := apikey.DisplayPrefix(publicID, issuedPrefix)
 	if err != nil {
 		return Assignment{}, ErrInvalidInput
 	}
