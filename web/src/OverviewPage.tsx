@@ -83,6 +83,7 @@ export default function OverviewPage() {
     },
     {
       label: '正在排队',
+      queue: true,
       value: number(pressure?.waiting),
       detail: inflight === undefined ? '尚未获取' : `${inflight} 个执行中`,
     },
@@ -120,8 +121,22 @@ export default function OverviewPage() {
         </div>
       )}
       <section className="metric-grid overview-metrics" aria-label="关键指标" aria-busy={pending}>
-        {metrics.map(({ label, value, short, detail }) => (
-          <article className="metric-card" key={label}>
+        {metrics.map(({ label, value, short, detail, queue }) => (
+          <article className={queue ? 'metric-card queue-link-card' : 'metric-card'} key={label}>
+            {queue && (
+              <button
+                className="queue-link"
+                type="button"
+                aria-label="查看等待队列"
+                onClick={() => {
+                  const target = document.getElementById('waiting-queue');
+                  target?.focus({ preventScroll: true });
+                  target?.scrollIntoView({ block: 'center' });
+                }}
+              >
+                <ArrowRight size={16} />
+              </button>
+            )}
             <div className="metric-card__copy">
               <span>{label}</span>
               <strong title={short ? value : undefined} aria-label={short ? value : undefined}>

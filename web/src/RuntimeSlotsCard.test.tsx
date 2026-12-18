@@ -84,6 +84,9 @@ describe('RuntimeSlotsCard', () => {
         route_name: 'glmlocal',
         priority: 3,
         waited_ms: 65_000,
+        position: 1,
+        reason: 'key_concurrency' as const,
+        estimated_start_at: 1800000000000,
         can_move_up: false,
         can_move_down: true,
       },
@@ -102,6 +105,11 @@ describe('RuntimeSlotsCard', () => {
     render(<RuntimeSlotsCard snapshot={snapshot({ queue })} onReorder={vi.fn()} />);
     expect(screen.queryByText('无等待队列')).toBeNull();
     expect(screen.getByText('1 分 5 秒')).toBeTruthy();
+    expect(screen.getByText('第 1 位')).toBeTruthy();
+    expect(screen.getByText('Key 并发已满')).toBeTruthy();
+    expect(
+      screen.getByText(new Date(1800000000000).toLocaleTimeString('zh-CN', { hour12: false })),
+    ).toBeTruthy();
     // 排队行必须标注所属逻辑路由，避免与其它路由的等待者混淆。
     expect(screen.getAllByText('glmlocal').length).toBeGreaterThanOrEqual(1);
     expect((screen.getByLabelText('上移 Alpha') as HTMLButtonElement).disabled).toBe(true);

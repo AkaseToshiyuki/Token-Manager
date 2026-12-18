@@ -2098,7 +2098,19 @@ export async function listAudit(before: number, outcome: AuditOutcome | '', sign
   return { items, next: Number(page.next_before ?? 0) };
 }
 
+function positiveInteger(value: unknown) {
+  return nonnegativeInteger(value) && value > 0;
+}
+export interface QueuePolicy {
+  queue_on_key_limit: boolean;
+  max_per_key: number;
+  timeout_seconds: number;
+  heartbeat_seconds: number;
+  update_seconds: number;
+  show_eta: boolean;
+}
 export interface SchedulerSettings {
+  queue_policy: QueuePolicy;
   revision: number;
   max_queued: number;
   max_queue_work: number;
@@ -2118,7 +2130,14 @@ export async function schedulerSettings(
     !isRecord(body) ||
     !Number.isSafeInteger(body.revision) ||
     !Number.isSafeInteger(body.max_queued) ||
-    !Number.isSafeInteger(body.max_queue_work)
+    !Number.isSafeInteger(body.max_queue_work) ||
+    !isRecord(body.queue_policy) ||
+    typeof body.queue_policy.queue_on_key_limit !== 'boolean' ||
+    typeof body.queue_policy.show_eta !== 'boolean' ||
+    !positiveInteger(body.queue_policy.max_per_key) ||
+    !positiveInteger(body.queue_policy.timeout_seconds) ||
+    !positiveInteger(body.queue_policy.update_seconds) ||
+    !positiveInteger(body.queue_policy.heartbeat_seconds)
   )
     throw new Error('调度设置格式无效');
   return body as unknown as SchedulerSettings;
@@ -2387,6 +2406,9 @@ export interface RuntimeRouteInflight {
 }
 
 export interface RuntimeQueueItem {
+  position?: number;
+  reason?: 'key_concurrency' | 'backend_capacity';
+  estimated_start_at?: number | null;
   request_id: string;
   api_key_id: string;
   api_key_name: string;
@@ -2455,6 +2477,11 @@ function parseRuntimeInflightSnapshot(body: unknown): RuntimeInflightSnapshot | 
       typeof item.route_name !== 'string' ||
       !nonnegativeInteger(item.priority) ||
       !nonnegativeInteger(item.waited_ms) ||
+      (item.position !== undefined && !positiveInteger(item.position)) ||
+      (item.reason !== undefined &&
+        item.reason !== 'key_concurrency' &&
+        item.reason !== 'backend_capacity') ||
+      (item.estimated_start_at != null && !positiveInteger(item.estimated_start_at)) ||
       typeof item.can_move_up !== 'boolean' ||
       typeof item.can_move_down !== 'boolean'
     )
