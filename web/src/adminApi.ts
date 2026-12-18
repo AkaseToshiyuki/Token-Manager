@@ -105,6 +105,7 @@ export interface BackendTestResult {
 }
 
 export interface PhysicalModelResource {
+  detected_concurrency?: number;
   id: string;
   upstream_model_id: string;
   owned_by: string;
@@ -793,6 +794,11 @@ function parsePhysicalModel(body: unknown): PhysicalModelResource {
     typeof body.upstream_model_id !== 'string' ||
     typeof body.owned_by !== 'string' ||
     (body.availability !== 'available' && body.availability !== 'unavailable') ||
+    (body.detected_concurrency !== undefined &&
+      (typeof body.detected_concurrency !== 'number' ||
+        !Number.isInteger(body.detected_concurrency) ||
+        body.detected_concurrency < 0 ||
+        body.detected_concurrency > 1024)) ||
     !Number.isSafeInteger(body.first_seen_at) ||
     !Number.isSafeInteger(body.last_seen_at) ||
     !(body.unavailable_since === null || Number.isSafeInteger(body.unavailable_since))

@@ -331,12 +331,12 @@ function ModelEditor({
               {visibleOptions.map((option) => {
                 const { backend, model } = option;
                 const available = isAvailableInstance(option);
+                const report = model.metadata.reported_concurrency;
                 const detected =
-                  available &&
-                  model.metadata.reported_concurrency &&
-                  Math.abs(Date.now() - model.last_seen_at) <= 300000
-                    ? model.metadata.reported_concurrency.value
-                    : undefined;
+                  model.detected_concurrency ??
+                  (Math.abs(Date.now() - model.last_seen_at) <= 300000 ? report?.value : 0);
+                const capacitySource =
+                  report?.source === 'vllm_kv_cache_max_concurrency' ? 'KV 估算' : '后端上报';
                 const draft = targets[model.id] ?? {
                   selected: false,
                   enabled: true,
@@ -360,7 +360,11 @@ function ModelEditor({
                       <span>
                         <strong>{model.upstream_model_id}</strong>
                         <small>
-                          {backend.name} · {available ? '可用' : '当前不可用'}
+                          {backend.name} ·{' '}
+                          {available ? '可用' : backend.enabled ? '后端离线' : '后端停用'}
+                          {detected
+                            ? ` · ${available ? '' : '上次'}${capacitySource} ${detected}`
+                            : ''}
                         </small>
                         <small className="target-row__capabilities">
                           {capabilitySummary(model)}
@@ -390,13 +394,12 @@ function ModelEditor({
                     </label>
                     <label>
                       {draft.maxConcurrency ? '手动并发' : '自动并发'}
-                      {draft.maxConcurrency && detected ? ` · 后端 ${detected}` : ''}
                       <input
                         aria-label={`${model.upstream_model_id} 并发`}
                         type="number"
                         min="1"
                         max="1024"
-                        placeholder={available ? String(detected ?? 1) : '—'}
+                        placeholder={available ? String(detected || 1) : '离线'}
                         value={draft.maxConcurrency}
                         onChange={(event) =>
                           setTarget(model.id, { maxConcurrency: event.target.value })
@@ -612,6 +615,7 @@ export default function ModelsPage() {
 
   const enabledCount = items.filter((item) => item.enabled).length;
   const availableInstances = physical.filter(isAvailableInstance);
+  const servingIDs = new Set(availableInstances.map(({ model }) => model.id));
   const modelKinds = new Set(availableInstances.map(({ model }) => model.upstream_model_id)).size;
 
   return (
@@ -754,7 +758,7 @@ export default function ModelsPage() {
                   {resource.targets.map((target) => (
                     <span
                       className={
-                        target.enabled && target.availability === 'available'
+                        target.enabled && servingIDs.has(target.physical_model_id)
                           ? 'model-target--ready'
                           : ''
                       }
@@ -765,6 +769,9 @@ export default function ModelsPage() {
                       <small>
                         权重 {target.weight} · {target.auto_concurrency ? '自动并发' : '并发'}{' '}
                         {target.max_concurrency}
+                        {physicalReady && !servingIDs.has(target.physical_model_id)
+                          ? ' · 离线'
+                          : ''}
                       </small>
                     </span>
                   ))}

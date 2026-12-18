@@ -515,10 +515,9 @@ type queryRows interface {
 
 // Discovery normally runs every minute. A failed refresh cannot leave an old
 // capacity in service indefinitely. Queries bind the same model/provider pair.
-const effectiveConcurrencySQL = `CASE
- WHEN rt.auto_concurrency = 0 THEN rt.max_concurrency
- WHEN p.availability != 'available' OR p.last_seen_at NOT BETWEEN unixepoch('subsec')*1000-300000 AND unixepoch('subsec')*1000+1 THEN 1
- WHEN NOT json_valid(p.metadata_json) THEN 1
+const detectedConcurrencySQL = `CASE
+ WHEN p.availability != 'available' OR p.last_seen_at NOT BETWEEN unixepoch('subsec')*1000-300000 AND unixepoch('subsec')*1000+1 THEN 0
+ WHEN NOT json_valid(p.metadata_json) THEN 0
  WHEN json_type(p.metadata_json,'$.reported_concurrency.value') = 'integer'
   AND json_extract(p.metadata_json,'$.reported_concurrency.value') BETWEEN 1 AND 1024
   AND json_extract(p.metadata_json,'$.reported_concurrency.confidence') = 'high'
@@ -528,7 +527,10 @@ const effectiveConcurrencySQL = `CASE
    WHEN 'sglang' THEN 'sglang_max_running_requests'
    WHEN 'lmstudio' THEN 'lmstudio_loaded_parallel' END
  THEN json_extract(p.metadata_json,'$.reported_concurrency.value')
- ELSE 1 END`
+ ELSE 0 END`
+
+const effectiveConcurrencySQL = `CASE WHEN rt.auto_concurrency = 0 THEN rt.max_concurrency
+ ELSE MAX(1, ` + detectedConcurrencySQL + `) END`
 
 func routeTargetsForLogicalModel(ctx context.Context, query any, logicalModelID string) ([]RouteTarget, error) {
 	rowsQuery, ok := query.(queryRows)

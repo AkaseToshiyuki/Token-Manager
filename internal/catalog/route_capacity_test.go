@@ -9,14 +9,18 @@ import (
 func TestAutoRouteRefreshManualOverrideAndExpiredCapacity(t *testing.T) {
 	repo, _, _, _ := newTestRepository(t)
 	ctx := context.Background()
-	_, models := createBackendModels(t, repo, "serving", "http://localhost:8928", "served")
+	backend, models := createBackendModels(t, repo, "serving", "http://localhost:8928", "served")
 	id := models[0].ID
 	m, err := repo.CreateLogicalModel(ctx, CreateLogicalModelInput{Name: "route", Enabled: true, Targets: []RouteTargetInput{{PhysicalModelID: id, Enabled: true}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := func(auto bool, want int) {
+	check := func(auto bool, want, detected int) {
 		t.Helper()
+		page, err := repo.ListModelsPage(ctx, backend.ID, 20, nil)
+		if err != nil || len(page.Items) != 1 || page.Items[0].DetectedConcurrency != detected {
+			t.Fatalf("physical %+v %v, want detected=%d", page, err, detected)
+		}
 		admin, err := repo.GetLogicalModel(ctx, m.ID)
 		if err != nil || len(admin.Targets) != 1 || admin.Targets[0].AutoConcurrency != auto || admin.Targets[0].MaxConcurrency != want {
 			t.Fatalf("admin %+v %v, want auto=%v limit=%d", admin, err, auto, want)
@@ -28,24 +32,33 @@ func TestAutoRouteRefreshManualOverrideAndExpiredCapacity(t *testing.T) {
 	}
 	publish := func(source string, offset int) {
 		t.Helper()
-		_, err := repo.db.ExecContext(ctx, `UPDATE physical_models SET last_seen_at=CAST(unixepoch('subsec')*1000 AS INTEGER)+?, metadata_json=json_object('reported_concurrency',json_object('value',12,'source',?,'confidence','high')) WHERE id=?`, offset, source, id)
+		_, err := repo.db.ExecContext(ctx, `UPDATE physical_models SET last_seen_at=CAST(unixepoch('subsec')*1000 AS INTEGER)+?, metadata_json=json_object('reported_concurrency',json_object('value',23,'source',?,'confidence','high')) WHERE id=?`, offset, source, id)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	check(true, 1)
+	check(true, 1, 0)
 	publish("vllm_kv_cache_max_concurrency", 0)
-	check(true, 12)
+	check(true, 23, 23)
 	publish("llama_total_slots", 0)
-	check(true, 1)
+	check(true, 1, 0)
 	publish("vllm_kv_cache_max_concurrency", -301000)
-	check(true, 1)
-	_, err = repo.UpdateLogicalModel(ctx, m.ID, m.Revision, UpdateLogicalModelInput{Name: m.Name, Enabled: true, Targets: []RouteTargetInput{{PhysicalModelID: id, Enabled: true, MaxConcurrency: 3}}})
+	check(true, 1, 0)
+	_, err = repo.UpdateLogicalModel(ctx, m.ID, m.Revision, UpdateLogicalModelInput{Name: m.Name, Enabled: true, Targets: []RouteTargetInput{{PhysicalModelID: id, Enabled: true, MaxConcurrency: 22}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	publish("vllm_kv_cache_max_concurrency", 0)
-	check(false, 3)
+	check(false, 22, 23)
+	manual, err := repo.GetLogicalModel(ctx, m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = repo.UpdateLogicalModel(ctx, m.ID, manual.Revision, UpdateLogicalModelInput{Name: m.Name, Enabled: true, Targets: []RouteTargetInput{{PhysicalModelID: id, Enabled: true, AutoConcurrency: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(true, 23, 23)
 }
 
 func TestSchedulerSettingsCASAndDurableRead(t *testing.T) {

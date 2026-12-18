@@ -12,6 +12,7 @@ func TestCapacityMetricCountsWholeSequencesOnly(t *testing.T) {
 		body string
 		want int
 	}{
+		{`vllm:cache_config_info{kv_cache_max_concurrency="23.3750598143363"} 1.0`, 23},
 		{first, 12}, {first + "\n" + second, 8},
 		{`vllm:cache_config_info{other="kv_cache_max_concurrency=\"999\""} 1`, 0},
 		{`vllm:cache_config_info{kv_cache_max_concurrency="9",model_name="other"} 1`, 0},

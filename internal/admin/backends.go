@@ -123,14 +123,15 @@ type testBackendResponse struct {
 }
 
 type modelResponse struct {
-	ID               string                    `json:"id"`
-	UpstreamModelID  string                    `json:"upstream_model_id"`
-	OwnedBy          string                    `json:"owned_by"`
-	Availability     catalog.ModelAvailability `json:"availability"`
-	FirstSeenAt      int64                     `json:"first_seen_at"`
-	LastSeenAt       int64                     `json:"last_seen_at"`
-	UnavailableSince *int64                    `json:"unavailable_since"`
-	Metadata         json.RawMessage           `json:"metadata"`
+	DetectedConcurrency int                       `json:"detected_concurrency"`
+	ID                  string                    `json:"id"`
+	UpstreamModelID     string                    `json:"upstream_model_id"`
+	OwnedBy             string                    `json:"owned_by"`
+	Availability        catalog.ModelAvailability `json:"availability"`
+	FirstSeenAt         int64                     `json:"first_seen_at"`
+	LastSeenAt          int64                     `json:"last_seen_at"`
+	UnavailableSince    *int64                    `json:"unavailable_since"`
+	Metadata            json.RawMessage           `json:"metadata"`
 }
 
 type healthEventResponse struct {
@@ -475,7 +476,7 @@ func (handler *handler) listBackendModels(response http.ResponseWriter, request 
 		items[index] = modelResponse{
 			ID: model.ID, UpstreamModelID: model.UpstreamModelID, OwnedBy: model.OwnedBy,
 			Availability: model.Availability, FirstSeenAt: model.FirstSeenAt, LastSeenAt: model.LastSeenAt,
-			UnavailableSince: model.UnavailableSince, Metadata: json.RawMessage(model.MetadataJSON),
+			DetectedConcurrency: model.DetectedConcurrency, UnavailableSince: model.UnavailableSince, Metadata: json.RawMessage(model.MetadataJSON),
 		}
 	}
 	var nextCursor *string

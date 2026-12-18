@@ -462,7 +462,7 @@ SQLite 版本只支持单 TokenManager 进程。满足以下任一条件时进�
 
 ### 路由目标的自动并发
 
-新目标默认自动并发，模型发现定期刷新容量，推理请求使用目录快照。vLLM 读取同一服务 /metrics 的 cache_config_info 标签 kv_cache_max_concurrency（每个 DP 引擎的满长 KV 估算），采用最小引擎值向下取整。llama.cpp 使用单模型 /props 的 total_slots。SGLang 读取单模型服务的运行容量。显式选择 LM Studio 时读取 /api/v1/models 已加载实例的 config.parallel 和 context_length；显式选择 Ollama 时读取 /api/ps 已加载模型的 context_length。通用 OpenAI 目录仍只需 /v1/models。
+新目标默认自动并发，模型发现定期刷新容量，推理请求使用目录快照。vLLM 读取同一服务 /metrics 的 cache_config_info 标签 kv_cache_max_concurrency（每个 DP 引擎的满长 KV 估算），采用最小引擎值向下取整。管理页注明 KV 估算。生产环境无需开放配置接口。并发框填入整数时使用手动值，清空后恢复自动估算。物理目录返回 detected_concurrency，使用与调度相同的服务端时钟和来源校验，0 表示无有效样本。llama.cpp 使用单模型 /props 的 total_slots。SGLang 读取单模型服务的运行容量。显式选择 LM Studio 时读取 /api/v1/models 已加载实例的 config.parallel 和 context_length；显式选择 Ollama 时读取 /api/ps 已加载模型的 context_length。通用 OpenAI 目录仍只需 /v1/models。
 容量缺失、过期或模型身份含混时，自动路由取 1；单目标上限 1024。升级时将自动并发功能引入前最后保存、上限为 1 的未归档逻辑模型目标切换为自动。同一逻辑模型只递增一次修订号。较高的旧上限及自动并发引入后保存的手动值继续有效。管理员可清空单个并发输入，或在编辑模型池时将所有已选目标切到自动。手动目标保持原限制。别名共享同一物理模型时，自动调度计入该物理模型已经在途的请求。API Key 自身的并发配额独立执行。
 
 模型与路由页按健康或降级、熔断关闭的已启用后端统计当前可用模型实例，以后端和上游模型 ID 的组合计数，并按上游 ID 汇总模型种类。完整发现快照中消失的实例和归档后端的实例直接删除，同时清理目标，历史请求和计费引用独立于活动目录。探测失败不改变目录。编辑器仅列出可用实例和已绑定的临时离线目标。
