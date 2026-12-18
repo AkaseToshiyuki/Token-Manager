@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/netip"
@@ -34,6 +35,7 @@ type Catalog interface {
 }
 
 type Options struct {
+	Logger                 *slog.Logger
 	MetricsBackendIDs      []string
 	AdditionalAllowedCIDRs []netip.Prefix
 	Resolver               upstreamhttp.Resolver
@@ -45,6 +47,7 @@ type Options struct {
 }
 
 type Service struct {
+	logger            *slog.Logger
 	metricsBackendIDs []string
 	catalog           Catalog
 	broker            *scheduler.Broker
@@ -96,12 +99,32 @@ func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options)
 		limiter = quota.NewLimiter(nil)
 	}
 	return &Service{
+		logger:            options.Logger,
 		metricsBackendIDs: append([]string(nil), options.MetricsBackendIDs...),
 		catalog:           modelCatalog, broker: broker, inflight: NewInflightTracker(), additional: additional,
 		resolver: options.Resolver, dial: options.DialContext, now: time.Now,
 		meter: options.Meter, quota: limiter, onMeteringError: options.OnMeteringError, onHealthError: options.OnHealthError,
 		requestTimeout: maximumInferenceDuration,
 	}, nil
+}
+
+func (service *Service) requestFailure(r *http.Request, err error, fallback string) (int, string, string) {
+	var size *requestSizeError
+	if errors.As(err, &size) {
+		return service.sizeFailure(r, size)
+	}
+	return http.StatusBadRequest, "validation_failed", fallback
+}
+
+func (service *Service) sizeFailure(r *http.Request, size *requestSizeError) (int, string, string) {
+	if service.logger != nil {
+		service.logger.WarnContext(r.Context(), "inference request too large", "request_id", server.RequestID(r.Context()), "stage", size.stage, "bytes", size.size, "limit_bytes", size.limit)
+	}
+	message := "The request exceeds the 16 MiB limit."
+	if size.stage == "rewrite" {
+		message = "The translated request exceeds the 17 MiB limit. Shorten the conversation or tool results."
+	}
+	return http.StatusRequestEntityTooLarge, "request_too_large", message
 }
 
 // ServeChat handles one already-authenticated OpenAI request. The caller must
@@ -120,7 +143,7 @@ func (service *Service) ServeChat(
 	acceptedAt := service.now()
 	parsed, raw, estimatedWork, err := readChatRequest(request)
 	if err != nil {
-		status, code, message := requestFailure(err, "The Chat Completions request is invalid or unsupported.")
+		status, code, message := service.requestFailure(request, err, "The Chat Completions request is invalid or unsupported.")
 		writeChatError(response, status, code, message)
 		return
 	}
@@ -346,6 +369,15 @@ func (service *Service) proxyInference(
 		upstreamBody, err := buildBody(target)
 		if err != nil {
 			lease.Release()
+			var size *requestSizeError
+			if errors.As(err, &size) {
+				status, code, message := service.sizeFailure(request, size)
+				writeError(response, request, status, code, message)
+				return
+			}
+			if service.logger != nil {
+				service.logger.ErrorContext(request.Context(), "inference request encoding failed", "request_id", server.RequestID(request.Context()), "stage", "rewrite", "content_length", request.ContentLength)
+			}
 			writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 			return
 		}

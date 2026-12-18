@@ -298,13 +298,15 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 
 ### 推理请求体限制
 
-Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。声明长度或实读超过 16 MiB，或有效请求扣除媒体编码后超过 1 MiB，返回 HTTP 413 与 `request_too_large`。声明超限时不读取正文，未声明长度也按相同上限截断。格式不合法仍返回 400。错误不回显正文，检查在入队和计费前完成。
+Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。文本与媒体合计上限 16 MiB。声明长度或实读超过上限时返回 HTTP 413 与 `request_too_large`。声明超限时不读取正文，未声明长度也按相同上限截断。格式不合法仍返回 400。错误不回显正文，入口检查在入队和计费前完成。
+
+上游 JSON 编码保留文本中的 <、>、&，重写后最多 17 MiB。重写超限返回 413 和 `request_too_large`，若已发送排队保活则在 SSE 中发送同码错误。请求不派发、不扣 Token。超限日志只记请求标识、阶段、字节数与上限。未知长度请求记录截至超限时的实读字节数。
 
 ## 8.1 `POST /v1/chat/completions` 首版兼容范围（工具扩展见 §8.3）
 
 首个生成切片支持 llama.cpp、vLLM 和通用 OpenAI-compatible 上游共同具备的文本 Chat Completions 子集：
 
-- strict JSON，最大 1 MiB；顶层必需 `model` 和非空 `messages`。
+- strict JSON，最大 16 MiB；顶层必需 `model` 和非空 `messages`。
 - message 只接受 `system`、`user`、`assistant` 的字符串 `content`，以及可选、受限长度的 `name`；工具角色、文本块及图片扩展见 §8.3，音频仍为规划。
 - 支持 `stream`、`temperature`、`top_p`、`max_tokens`、`max_completion_tokens`、`stop`、`presence_penalty`、`frequency_penalty`、`seed`、`user` 和 `stream_options.include_usage`；`n` 只允许 1。
 - `max_tokens` 与 `max_completion_tokens` 不能同时出现；未给输出上限时调度估算使用 512，调度估算上限为 4096，但不会私自向上游添加或缩小调用方输出限制。
@@ -320,7 +322,7 @@ Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。�
 
 Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`，并把纯文本 Messages 语义翻译到后端 OpenAI-compatible Chat Completions：
 
-- strict JSON 最大 1 MiB；必需 `model`、1–1,000,000 的 `max_tokens` 和非空 `messages`。
+- strict JSON 最大 16 MiB；必需 `model`、1–1,000,000 的 `max_tokens` 和非空 `messages`。
 - `system` 只接受字符串；message 只接受 `user`、`assistant` 的字符串 `content`。文本 content blocks、图片、document、tool_use/tool_result、thinking、citations 和 beta 能力为规划，当前返回 400 而不静默降级。
 - 支持 `stream`、`temperature`、`top_p`、最多四项非空 `stop_sequences` 和受限 `metadata.user_id`；`top_k`、service_tier、container、mcp_servers 等未知或不可可靠翻译的字段返回 400。
 - 请求翻译为上游 `/v1/chat/completions`：system 成为首条 system message，`max_tokens`、采样参数、stop 与 user id 做等义字段映射；真实物理 model id 只存在于受限上游请求。
@@ -335,13 +337,13 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 
 - OpenAI Chat：接受字符串和纯文本块、developer 消息、`store:false`、函数定义、选择策略和并行选项。assistant 的 `tool_calls` 与 tool 消息中的 `tool_call_id` 保持关联；SSE 原样保留调用索引、ID 和参数分片，只重写逻辑模型及按客户端偏好隐藏 usage。拒绝 `store:true`。
 - Claude Messages：把字符串/文本块、客户端工具定义、`tool_use` 与紧随其后的 `tool_result` 翻译为同一 Chat 上游的原生字段；返回工具名、调用 ID 和对象参数。流式输出按 Messages 顺序发送块，用 `input_json_delta.partial_json` 输出参数，正常完结才发送 `message_stop`。上游并行分片必须按调用索引隔离，翻译时保证下游块依次关闭。
-- 常规请求受 1 MiB、深度和重复键检查限制。图片扩展见下节。音频、服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
+- 常规请求受 16 MiB、深度和重复键检查限制。图片扩展见下节。音频、服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
 - Chat 允许在 assistant 历史中回送兼容后端已有的字符串 `reasoning_content`（如 Qwen 工具轮）；它与消息同样只在请求内存中使用，不开启推理模式。Claude 客户端工具/块的有效 ephemeral cache hint 仅作为提示接受，不承诺缓存或缓存计费；错误工具结果映射为带 `Tool error: ` 前缀的文本。单轮最多 128 个函数/并行调用，Claude 工具流累计参数不超过 1 MiB；第一路分片即时发出，其余交错调用在第一路闭合后依次发出。
 - 参考：[OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)、[Claude 工具定义](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)、[Claude 流事件](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
 #### OpenAI Chat 图片输入
 
-Chat Completions 的 user 消息可混排文本、内联 `image_url`（PNG、JPEG、WebP、GIF）和 `video_url`（base64 MP4）。保持原顺序。整包最多 16 MiB，扣除媒体编码后的 JSON 最多 1 MiB；仅接受内联媒体。按每条请求的全部历史统计图像和视频数。目标须明确支持所需的每种能力（`vision`、`video`），路由目标的显式声明优先于模型发现。目标策略 `max_images`、`max_videos` 为每请求上限，省略时分别为 16、1。超限在派发前返回 400。媒体正文不入日志或账本，最终 Token 用量使用上游计量。
+Chat Completions 的 user 消息可混排文本、内联 `image_url`（PNG、JPEG、WebP、GIF）和 `video_url`（base64 MP4）。保持原顺序。整包最多 16 MiB；仅接受内联媒体。按每条请求的全部历史统计图像和视频数。目标须明确支持所需的每种能力（`vision`、`video`），路由目标的显式声明优先于模型发现。目标策略 `max_images`、`max_videos` 为每请求上限，省略时分别为 16、1。超限在派发前返回 400。媒体正文不入日志或账本，最终 Token 用量使用上游计量。
 
 上游结构化的上下文超限、输出预算超限、媒体参数错误等可识别输入错误返回 4xx 和固定的脱敏原因。凭据错误、目标配置错误与无法归因的拒绝保留网关错误语义。
 

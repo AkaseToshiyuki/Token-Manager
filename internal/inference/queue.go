@@ -77,6 +77,9 @@ func (q *queueWriter) fail(endpoint metering.Endpoint, code, message string) {
 		event = "event: error\n"
 		frame = map[string]any{"type": "error", "code": code, "message": message, "param": nil, "sequence_number": 0}
 	}
+	if code == "request_too_large" {
+		problem["type"] = "invalid_request_error"
+	}
 	data, _ := json.Marshal(frame)
 	_, _ = fmt.Fprintf(q, "%sdata: %s\n\n", event, data)
 	_ = http.NewResponseController(q).Flush()

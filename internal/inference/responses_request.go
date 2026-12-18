@@ -87,10 +87,10 @@ func responseText(raw json.RawMessage, role string) (json.RawMessage, bool) {
 	}
 	// A single string is more interoperable with text-only local chat templates.
 	if len(parts) == 1 && parts[0].Text != nil {
-		v, _ := json.Marshal(*parts[0].Text)
+		v, _ := marshalUpstreamJSON(*parts[0].Text)
 		return v, true
 	}
-	v, _ := json.Marshal(parts)
+	v, _ := marshalUpstreamJSON(parts)
 	return v, true
 }
 
@@ -182,7 +182,7 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 		if mapped, exists := c.responseNames[choice.upstream()]; (exists || choice.namespace != "") && mapped != choice {
 			return bad()
 		}
-		v, _ := json.Marshal(map[string]any{"type": "function", "function": map[string]string{"name": choice.upstream()}})
+		v, _ := marshalUpstreamJSON(map[string]any{"type": "function", "function": map[string]string{"name": choice.upstream()}})
 		c.ToolChoice = v
 	}
 	if len(c.Tools) == 0 && wireString(c.ToolChoice) == "auto" {
@@ -248,7 +248,7 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 					if name != "apply_patch" || m["namespace"] != nil || wireString(m["input"]) == "" {
 						return bad()
 					}
-					encoded, _ := json.Marshal(map[string]string{"input": wireString(m["input"])})
+					encoded, _ := marshalUpstreamJSON(map[string]string{"input": wireString(m["input"])})
 					args = string(encoded)
 				}
 				if ns, exists := m["namespace"]; exists && string(ns) != "null" {
@@ -292,9 +292,6 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 	if validateChatRequest(&c) != nil {
 		return bad()
 	}
-	if len(raw)-c.media.encodedBytes > maximumChatRequestBytes {
-		return chatRequest{}, false, errRequestTooLarge
-	}
 	return c, stream, nil
 }
 
@@ -305,7 +302,7 @@ func (s *Service) ServeResponses(w http.ResponseWriter, r *http.Request, p apike
 		return
 	}
 	bad := func(err error) {
-		status, code, message := requestFailure(err, "Unsupported Responses request: use stateless input, full history and client function tools.")
+		status, code, message := s.requestFailure(r, err, "Unsupported Responses request: use stateless input, full history and client function tools.")
 		writeChatError(w, status, code, message)
 	}
 	at := s.now()

@@ -108,7 +108,7 @@ func projectDeepSeekHistory(r *chatRequest) (tokenEstimate, bool) {
 			changed = true
 		}
 		if changed {
-			raw, err := json.Marshal(parts)
+			raw, err := marshalUpstreamJSON(parts)
 			if err != nil {
 				return tokenEstimate{}, false
 			}
@@ -119,8 +119,9 @@ func projectDeepSeekHistory(r *chatRequest) (tokenEstimate, bool) {
 		return tokenEstimate{}, false
 	}
 	next.media = chatMedia{}
-	raw, err := json.Marshal(next)
-	if err != nil || len(raw) > maximumChatRequestBytes {
+	raw, err := marshalUpstreamJSON(next)
+	defer clear(raw)
+	if err != nil {
 		return tokenEstimate{}, false
 	}
 	*r = next

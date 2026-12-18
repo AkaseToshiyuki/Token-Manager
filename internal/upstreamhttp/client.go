@@ -24,7 +24,7 @@ const (
 	defaultIdleConnTimeout       = 30 * time.Second
 	defaultMaxResponseHeaders    = 64 << 10
 	maximumProbeBodyBytes        = 2 << 20
-	maximumInferenceBodyBytes    = 17 << 20 // 16 MiB Chat input plus room for upstream JSON rewriting
+	MaxInferenceBodyBytes        = 17 << 20 // 16 MiB Chat input plus room for upstream JSON rewriting
 	maximumBearerTokenBytes      = 4096
 	maximumInferenceDuration     = 10 * time.Minute
 	probeUserAgent               = "TokenManager/1"
@@ -255,7 +255,7 @@ func (client *Client) PostStream(
 	callback func(StreamingResponse) error,
 ) error {
 	if client == nil || client.transport == nil || client.stream == nil || ctx == nil || callback == nil ||
-		len(input.JSONBody) == 0 || len(input.JSONBody) > maximumInferenceBodyBytes {
+		len(input.JSONBody) == 0 || len(input.JSONBody) > MaxInferenceBodyBytes {
 		return newError(CodeInvalidRequest)
 	}
 	deadline, ok := ctx.Deadline()

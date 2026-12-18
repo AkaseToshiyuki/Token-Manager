@@ -15,6 +15,8 @@ import (
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
+const maximumResponseTextBytes = 1 << 20
+
 type responseMap = map[string]any
 type responseRelay struct {
 	patchTool                     bool
@@ -176,7 +178,7 @@ func (s *responseRelay) toolItem(i int, status, args string) responseMap {
 	return item
 }
 func (s *responseRelay) textDelta(text string) error {
-	if len(s.calls) > 0 || len(text) > maximumChatRequestBytes-s.text.Len() {
+	if len(s.calls) > 0 || len(text) > maximumResponseTextBytes-s.text.Len() {
 		return errInvalidUpstreamResponse
 	}
 	if !s.message {

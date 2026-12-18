@@ -53,10 +53,6 @@ func readClaudeRequest(request *http.Request) (claudeRequest, []byte, float64, e
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
 	}
 	parsed.translated, err = translateClaude(parsed)
-	if err == nil && len(raw)-parsed.translated.media.encodedBytes > maximumChatRequestBytes {
-		clear(raw)
-		return claudeRequest{}, nil, 0, errRequestTooLarge
-	}
 	if err != nil {
 		clear(raw)
 		return claudeRequest{}, nil, 0, errInvalidChatRequest
@@ -111,7 +107,7 @@ func translateClaude(request claudeRequest) (chatRequest, error) {
 		return chatRequest{}, err
 	}
 	if len(request.StopSequences) > 0 {
-		stop, err := json.Marshal(request.StopSequences)
+		stop, err := marshalUpstreamJSON(request.StopSequences)
 		if err != nil {
 			return chatRequest{}, errInvalidChatRequest
 		}

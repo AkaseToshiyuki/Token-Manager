@@ -39,7 +39,7 @@ func imageHistory(content string) string {
 func TestChatImageToolReplayRoutesAndMetersStream(t *testing.T) {
 	url := visionPNG(t, 560)
 	body := imageHistory(imageBlock(url))
-	if len(body) <= maximumChatRequestBytes {
+	if len(body) <= 1<<20 {
 		t.Fatal("fixture must exercise the image transport limit")
 	}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +96,7 @@ func TestImageContentAndTextBudgets(t *testing.T) {
 		imageHistory(imageBlock("https://example.invalid/a.png")),
 		imageHistory(imageBlock(strings.Replace(url, "image/png", "image/jpeg", 1))),
 		imageHistory(imageBlock(url + "!!!!")),
-		strings.Replace(imageHistory(part), `"type":"text","text":"image"`, `"type":"text","text":"`+strings.Repeat("x", maximumChatRequestBytes)+`"`, 1),
+		strings.Replace(imageHistory(part), `"type":"text","text":"image"`, `"type":"text","text":"`+strings.Repeat("x", maximumRequestBytes)+`"`, 1),
 		strings.Replace(imageHistory(part), `"role":"user","content":[`, `"role":"system","content":[`, 1),
 	} {
 		r := httptest.NewRequest("POST", "/", strings.NewReader(body))

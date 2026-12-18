@@ -84,7 +84,7 @@ func TestReadChatRequestRejectsUnsupportedOrAmbiguousShapes(t *testing.T) {
 }
 
 func TestReadChatRequestEnforcesBodyLimitAndWorkCap(t *testing.T) {
-	large := strings.Repeat("x", maximumChatRequestBytes+1)
+	large := strings.Repeat("x", maximumRequestBytes+1)
 	request := httptest.NewRequest("POST", "http://tokenmanager.test/v1/chat/completions", strings.NewReader(large))
 	request.Header.Set("Content-Type", "application/json")
 	if _, _, _, err := readChatRequest(request); err == nil {

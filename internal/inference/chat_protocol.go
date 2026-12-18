@@ -10,10 +10,12 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+
+	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
 const (
-	maximumChatRequestBytes = 1 << 20
+	maximumRequestBytes     = 16 << 20
 	maximumMessages         = 1024
 	maximumMessageNameBytes = 64
 	maximumStopSequences    = 4
@@ -96,7 +98,12 @@ type streamOptions struct {
 	ContinuousUsage bool `json:"continuous_usage_stats,omitempty"`
 }
 
-var errRequestTooLarge = errors.New("request exceeds gateway size limit")
+type requestSizeError struct {
+	stage       string
+	size, limit int64
+}
+
+func (e *requestSizeError) Error() string { return "request exceeds gateway size limit" }
 
 // All three inference protocols share the same wire limit. Content-Length
 // allows an early rejection but never replaces bounding the actual read.
@@ -108,26 +115,19 @@ func readInferenceBody(request *http.Request) ([]byte, error) {
 	if err != nil || mediaType != "application/json" {
 		return nil, errInvalidChatRequest
 	}
-	if request.ContentLength > maximumVisionRequestBytes {
-		return nil, errRequestTooLarge
+	if request.ContentLength > maximumRequestBytes {
+		return nil, &requestSizeError{"content_length", request.ContentLength, maximumRequestBytes}
 	}
-	raw, err := io.ReadAll(io.LimitReader(request.Body, maximumVisionRequestBytes+1))
-	if len(raw) > maximumVisionRequestBytes {
+	raw, err := io.ReadAll(io.LimitReader(request.Body, maximumRequestBytes+1))
+	if len(raw) > maximumRequestBytes {
 		clear(raw)
-		return nil, errRequestTooLarge
+		return nil, &requestSizeError{"read", int64(len(raw)), maximumRequestBytes}
 	}
 	if err != nil || len(raw) == 0 {
 		clear(raw)
 		return nil, errInvalidChatRequest
 	}
 	return raw, nil
-}
-
-func requestFailure(err error, fallback string) (int, string, string) {
-	if errors.Is(err, errRequestTooLarge) {
-		return http.StatusRequestEntityTooLarge, "request_too_large", "The request exceeds 16 MiB in total or 1 MiB excluding encoded media."
-	}
-	return http.StatusBadRequest, "validation_failed", fallback
 }
 
 func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error) {
@@ -153,10 +153,6 @@ func readChatRequest(request *http.Request) (chatRequest, []byte, float64, error
 	if err := validateChatRequest(&parsed); err != nil {
 		clear(raw)
 		return chatRequest{}, nil, 0, err
-	}
-	if len(raw)-parsed.media.encodedBytes > maximumChatRequestBytes {
-		clear(raw)
-		return chatRequest{}, nil, 0, errRequestTooLarge
 	}
 	return parsed, raw, estimatedChatWork(parsed, len(raw)), nil
 }
@@ -259,18 +255,30 @@ func estimatedChatTokens(request chatRequest, rawBytes int) tokenEstimate {
 	return estimateTokens(request.media, rawBytes, output)
 }
 
+// Upstream JSON travels as application/json, never inline in HTML. Use this
+// for translated RawMessages too: the final encoder cannot undo prior escapes.
+func marshalUpstreamJSON(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
+}
+
 func rewriteChatModel(request chatRequest, upstreamModel string) ([]byte, error) {
 	if strings.TrimSpace(upstreamModel) == "" {
 		return nil, errInvalidChatRequest
 	}
 	request.PromptCacheKey = ""
 	request.Model = upstreamModel
-	encoded, err := json.Marshal(request)
-	limit := maximumChatRequestBytes
-	if request.media.encodedBytes > 0 {
-		limit = maximumVisionRequestBytes + maximumChatRequestBytes
+	encoded, err := marshalUpstreamJSON(request)
+	if len(encoded) > upstreamhttp.MaxInferenceBodyBytes {
+		clear(encoded)
+		return nil, &requestSizeError{"rewrite", int64(len(encoded)), upstreamhttp.MaxInferenceBodyBytes}
 	}
-	if err != nil || len(encoded) == 0 || len(encoded) > limit {
+	if err != nil || len(encoded) == 0 {
 		clear(encoded)
 		return nil, fmt.Errorf("%w: encode upstream request", errInvalidChatRequest)
 	}

@@ -16,8 +16,7 @@ import (
 )
 
 const (
-	maximumVisionRequestBytes = 16 << 20
-	maximumImagePixels        = 16 << 20
+	maximumImagePixels = 16 << 20
 )
 
 type imageInput struct {
@@ -139,7 +138,7 @@ func projectToolMedia(messages []chatMessage) []chatMessage {
 	var attachments []userPart
 	flush := func() {
 		if len(attachments) != 0 {
-			raw, _ := json.Marshal(attachments)
+			raw, _ := marshalUpstreamJSON(attachments)
 			out = append(out, chatMessage{Role: "user", Content: raw})
 			attachments = nil
 		}
