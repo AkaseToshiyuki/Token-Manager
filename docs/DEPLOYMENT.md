@@ -110,4 +110,4 @@ listeners:
         model: DeepSeek-Flash
 ```
 
-反向代理需放行 `GET /v1/models`、`GET /v1/models/{id}` 和 `POST /v1/messages`。桌面端选 Gateway，填 Claude 根地址，不追加 `/v1`，鉴权选 `x-api-key`。兼容别名指向原逻辑模型，列表的显示名仍标明真实模型。不要按原生 Claude 型号推断窗口、思考或工具能力。客户端的模型发现和实际会话需分别验证。
+反向代理需放行 `GET /v1/models`、`GET /v1/models/{id}` 和 `POST /v1/messages`。桌面端选 Gateway，填 Claude 根地址，不追加 `/v1`，鉴权选 `x-api-key` 或默认 Bearer。使用 Bearer 时必须保留 `anthropic-version` 头。共享端口缺少该头的 Bearer 模型查询属于 OpenAI。兼容别名指向原逻辑模型，列表的显示名仍标明真实模型。不要按原生 Claude 型号推断窗口、思考或工具能力。客户端的模型发现和实际会话需分别验证。

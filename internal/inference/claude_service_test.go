@@ -168,8 +168,13 @@ func TestClaudeAliasDispatchAndMetering(t *testing.T) {
 		for _, stream := range []string{"true", "false"} {
 			r := httptest.NewRequest("POST", "/v1/messages?beta=true", strings.NewReader(`{"model":"`+name+`","max_tokens":128,"stream":`+stream+`,"messages":[{"role":"user","content":"fixture"}]}`))
 			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set("x-api-key", "fixture")
-			r.Header.Set("anthropic-version", "2023-06-01")
+			if stream == "true" {
+				r.Header.Set("Authorization", "Bearer fixture")
+				r.Header.Set("anthropic-version", "2026-10-21")
+			} else {
+				r.Header.Set("x-api-key", "fixture")
+				r.Header.Set("anthropic-version", "2023-06-01")
+			}
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
 			if w.Code != 200 || !strings.Contains(w.Body.String(), `"model":"`+name+`"`) || strings.Contains(w.Body.String(), "physical/model") {

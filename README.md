@@ -25,7 +25,7 @@ TokenManager 是一个面向 llama.cpp、vLLM、SGLang 和通用 OpenAI-compatib
 | OpenAI-compatible API | 127.0.0.1:9091 | 新安装仅监听回环；已有显式监听地址不变 |
 | Claude-compatible API | 127.0.0.1:9092 | 远程客户端优先使用部署者配置的 TLS 入口 |
 
-管理监听器和管理员鉴权已实现；OpenAI listener 的 `GET /v1/models` 与`POST /v1/chat/completions` 已可用并要求 API Key Bearer 鉴权。Claude listener 支持 [模型列表和详情](docs/INFERENCE_ACCESS_CONTRACT.md#claude-模型发现)及 `POST /v1/messages` JSON/SSE，要求 `x-api-key` 和 `claude` scope。Messages 还要求 `anthropic-version: 2023-06-01`。两个协议复用实时模型 ACL、路由世代复核、健康目标解析、物理/逻辑模型名重写、API Key 并发/RPM/TPM/UTC 日月 Token 限额、硬并发容量租约、priority 0–10（数字越小优先级越高、同级 FIFO）的有界等待队列，以及 LogicalRequest/BackendAttempt/UsageRecord 实时计量与账本结算；两个接口均支持文本与客户端工具的流式多轮调用（见[范围与验证](docs/HARNESS_INTEROP.md)）。服务端工具、多模态、等待老化和同级 per-Key DRR 仍明确标为规划。
+管理监听器和管理员鉴权已实现；OpenAI listener 的 `GET /v1/models` 与`POST /v1/chat/completions` 已可用并要求 API Key Bearer 鉴权。Claude listener 支持 [模型列表和详情](docs/INFERENCE_ACCESS_CONTRACT.md#claude-模型发现)及 `POST /v1/messages` JSON/SSE，使用 `x-api-key` 或 Bearer，均要求 `claude` scope。Messages 和 Bearer 请求须提供 `anthropic-version`（`2023-06-01` 或 `2026-10-21`）。两个协议复用实时模型 ACL、路由世代复核、健康目标解析、物理/逻辑模型名重写、API Key 并发/RPM/TPM/UTC 日月 Token 限额、硬并发容量租约、priority 0–10（数字越小优先级越高、同级 FIFO）的有界等待队列，以及 LogicalRequest/BackendAttempt/UsageRecord 实时计量与账本结算；两个接口均支持文本与客户端工具的流式多轮调用（见[范围与验证](docs/HARNESS_INTEROP.md)）。服务端工具、多模态、等待老化和同级 per-Key DRR 仍明确标为规划。
 
 ## 首次启动
 

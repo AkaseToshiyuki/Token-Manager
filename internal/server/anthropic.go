@@ -74,22 +74,28 @@ func requireAnthropicPrincipal(authenticator InferenceAuthenticator, next http.H
 
 func requireAnthropicAccess(authenticator InferenceAuthenticator, next http.Handler, discovery bool) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if (!discovery && request.URL.RawQuery != "" && request.URL.RawQuery != "beta=true") || len(request.Header.Values("Authorization")) != 0 ||
-			!validAnthropicBetas(request.Header.Values("anthropic-beta")) {
+		keys := request.Header.Values("x-api-key")
+		bearer := len(request.Header.Values("Authorization")) != 0
+		if (bearer && len(keys) != 0) || (!discovery && request.URL.RawQuery != "" && request.URL.RawQuery != "beta=true") || !validAnthropicBetas(request.Header.Values("anthropic-beta")) {
 			writeAnthropicError(response, request, http.StatusBadRequest, "invalid_request_error", "The request headers are invalid or unsupported.")
 			return
 		}
 		versions := request.Header.Values("anthropic-version")
-		if !(discovery && len(versions) == 0) && (len(versions) != 1 || versions[0] != supportedAnthropicVersion) {
+		optional := discovery && !bearer && len(versions) == 0
+		if !optional && (len(versions) != 1 || (versions[0] != supportedAnthropicVersion && versions[0] != "2026-10-21")) {
 			writeAnthropicError(response, request, http.StatusBadRequest, "invalid_request_error", "The anthropic-version header is missing or unsupported.")
 			return
 		}
-		values := request.Header.Values("x-api-key")
-		if len(values) != 1 || values[0] == "" || authenticator == nil {
+		var raw []byte
+		if bearer {
+			raw, _ = openAIBearerCredential(request.Header)
+		} else if len(keys) == 1 {
+			raw = []byte(keys[0])
+		}
+		if len(raw) == 0 || authenticator == nil {
 			writeAnthropicError(response, request, http.StatusUnauthorized, "authentication_error", "Invalid API key.")
 			return
 		}
-		raw := []byte(values[0])
 		principal, err := authenticator.Authenticate(request.Context(), raw)
 		clear(raw)
 		if err != nil {

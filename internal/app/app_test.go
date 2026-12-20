@@ -174,25 +174,30 @@ func testModelListeners(t *testing.T, cfg config.Config) {
 	}
 	defer apikey.Clear(claude.Raw)
 	for _, tc := range []struct {
-		listener, path string
-		key            []byte
-		status         int
-		want           string
+		listener, auth, path string
+		key                  []byte
+		status               int
+		want                 string
 	}{
-		{"openai", "", issued.Raw, 200, `"id":"chat/granted"`},
-		{"openai", "/claude-compat@granted", issued.Raw, 404, "model_not_found"},
-		{"openai", "", claude.Raw, 403, ""},
-		{"anthropic", "", issued.Raw, 403, "permission_error"},
-		{"anthropic", "?limit=1", claude.Raw, 200, `"id":"claude-compat@granted"`},
-		{"anthropic", "/claude-compat%40granted", claude.Raw, 200, `"display_name":"chat/granted"`},
-		{"anthropic", "/chat%2Fgranted", claude.Raw, 200, `"id":"claude-compat@granted"`},
-		{"anthropic", "/claude-compat@private", claude.Raw, 404, "not_found_error"},
+		{"openai", "bearer", "", issued.Raw, 200, `"id":"chat/granted"`},
+		{"openai", "bearer", "/claude-compat@granted", issued.Raw, 404, "model_not_found"},
+		{"openai", "bearer", "", claude.Raw, 403, ""},
+		{"anthropic", "x-api-key", "", issued.Raw, 403, "permission_error"},
+		{"anthropic", "bearer", "?limit=1000", issued.Raw, 403, "permission_error"},
+		{"anthropic", "bearer", "?limit=1000", claude.Raw, 200, `"id":"claude-compat@granted"`},
+		{"anthropic", "x-api-key", "?limit=1", claude.Raw, 200, `"id":"claude-compat@granted"`},
+		{"anthropic", "x-api-key", "/claude-compat%40granted", claude.Raw, 200, `"display_name":"chat/granted"`},
+		{"anthropic", "x-api-key", "/chat%2Fgranted", claude.Raw, 200, `"id":"claude-compat@granted"`},
+		{"anthropic", "x-api-key", "/claude-compat@private", claude.Raw, 404, "not_found_error"},
 	} {
 		request, err := http.NewRequest(http.MethodGet, "http://"+application.Addresses()[tc.listener]+"/v1/models"+tc.path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tc.listener == "openai" {
+		if tc.auth == "bearer" {
+			if tc.listener == "anthropic" {
+				request.Header.Set("anthropic-version", "2023-06-01")
+			}
 			request.Header.Set("Authorization", "Bearer "+string(tc.key))
 		} else {
 			request.Header.Set("x-api-key", string(tc.key))

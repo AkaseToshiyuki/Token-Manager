@@ -259,11 +259,11 @@ rotate 要求 `{ "revision": 2, "overlap_seconds": 300 }`，返回新 resource �
 
 ### 7.2 Claude listener
 
-- 只接受一个非空 `x-api-key`，复用相同 principal 与 credential verifier；缺失、重复、格式错误、未知、过期或 revoked Key 统一返回 401 `authentication_error`；凭据有效但 Key 暂停返回 403 `permission_error`（与 OpenAI listener 的 `key_paused` 同义）。
-- 模型发现可省略 `anthropic-version`，Messages 和队列查询必须提供。提供时只接受一个值 `2023-06-01`，不符合要求返回 400 `invalid_request_error`。仅接受[客户端验收](CLIENT_ACCEPTANCE.md)列出的协商标记；不接受任意 beta 扩展。
+- 接受单个非空 `x-api-key` 或单个 `Authorization: Bearer <api-key>`，复用相同 principal 与 credential verifier；缺失、重复、格式错误、未知、过期或 revoked Key 统一返回 401 `authentication_error`；凭据有效但 Key 暂停返回 403 `permission_error`（与 OpenAI listener 的 `key_paused` 同义）。
+- 仅使用 `x-api-key` 的模型发现请求可省略 `anthropic-version`。提供时只接受一个值 `2023-06-01` 或 [`2026-10-21`](https://platform.claude.com/docs/en/api/migration-2026-10-21)，两个版本均限本文定义的公共子集，不符合要求返回 400 `invalid_request_error`。仅接受[客户端验收](CLIENT_ACCEPTANCE.md)列出的协商标记；不接受任意 beta 扩展。
 - 必须在 Key 鉴权、`claude` scope 和版本检查完成后才允许 Messages 适配器读取 body；scope 不符返回 403 `permission_error`。
-- 拒绝 `Authorization` 和查询参数凭据。仅接受下述模型查询参数和已支持的 `beta=true` 协商标记。
-- 管理 Cookie 与 OpenAI Authorization 不能替代 `x-api-key`。
+- 拒绝同时使用两种凭据或在查询参数中传入凭据。仅接受下述模型查询参数和已支持的 `beta=true` 协商标记。
+- 两种凭据格式均要求 `claude` scope。管理 Cookie 或只有 `openai` scope 的密钥均不能用于 Claude 接口。
 
 ### 7.3 Principal
 
@@ -331,7 +331,7 @@ Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。�
 
 ## 8.2 `POST /v1/messages` 首版兼容范围（工具扩展见 §8.3）
 
-Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`，并把纯文本 Messages 语义翻译到后端 OpenAI-compatible Chat Completions：
+Claude listener 的生成请求按 §7.2 核验版本和凭据，并把纯文本 Messages 语义翻译到后端 OpenAI-compatible Chat Completions：
 
 - strict JSON 最大 16 MiB；必需 `model`、1–1,000,000 的 `max_tokens` 和非空 `messages`。
 - `system` 只接受字符串；message 只接受 `user`、`assistant` 的字符串 `content`。文本 content blocks、图片、document、tool_use/tool_result、thinking、citations 和 beta 能力为规划，当前返回 400 而不静默降级。

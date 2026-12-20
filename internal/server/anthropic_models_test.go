@@ -131,3 +131,39 @@ func TestAnthropicModelsCredentialBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeBearerRequiresVersionAndScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, version string
+		auth          []string
+		scope         apikey.Scope
+		code          int
+	}{
+		{"desktop", "2023-06-01", []string{"Bearer fixture"}, apikey.ScopeClaude, 200},
+		{"sdk", "2026-10-21", []string{"Bearer fixture"}, apikey.ScopeClaude, 200},
+		{"wrong scope", "2026-10-21", []string{"Bearer fixture"}, apikey.ScopeOpenAI, 403},
+		{"version missing", "", []string{"Bearer fixture"}, apikey.ScopeClaude, 400},
+		{"unsupported version", "2020-01-01", []string{"Bearer fixture"}, apikey.ScopeClaude, 400},
+		{"multiple", "2026-10-21", []string{"Bearer fixture", "Bearer fixture"}, apikey.ScopeClaude, 401},
+		{"wrong scheme", "2023-06-01", []string{"Basic fixture"}, apikey.ScopeClaude, 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := &stubOpenAIAuthenticator{principal: apikey.Principal{Scopes: []apikey.Scope{tc.scope}}}
+			catalog := &stubOpenAIModelCatalog{}
+			h := NewAnthropicHandler(auth, catalog, nil)
+			r := httptest.NewRequest("GET", "/v1/models?limit=1000", nil)
+			if tc.version != "" {
+				r.Header.Set("anthropic-version", tc.version)
+			}
+			r.Header["Authorization"] = tc.auth
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.code || tc.code != 200 && catalog.calls != 0 {
+				t.Fatalf("response %d, catalog calls %d", w.Code, catalog.calls)
+			}
+			if tc.code == 200 && (catalog.calls != 1 || auth.calls != 1 || string(auth.raw) != "fixture") {
+				t.Error("wrong authentication")
+			}
+		})
+	}
+}
