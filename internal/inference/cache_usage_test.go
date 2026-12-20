@@ -49,7 +49,7 @@ func TestCacheUsageTranslation(t *testing.T) {
 			}
 			for _, stream := range []bool{false, true} {
 				w := httptest.NewRecorder()
-				obs, err := forwardClaudeResponse(w, upstream(stream), stream, "local", time.Now)
+				obs, err := claudeResponder{}.forwardClaudeResponse(w, upstream(stream), stream, "local", time.Now)
 				if err != nil || !obs.UsageObserved || obs.InputTokens != 7 || obs.OutputTokens != 2 {
 					t.Fatalf("messages metering: %+v %v", obs, err)
 				}

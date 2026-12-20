@@ -31,7 +31,7 @@ func BenchmarkHarnessRelay(b *testing.B) {
 				if protocol == "openai" {
 					obs, err = forwardChatSSE(sink, strings.NewReader(wire), true, "logical", time.Now)
 				} else {
-					obs, err = forwardClaudeSSE(sink, strings.NewReader(wire), "logical", time.Now)
+					obs, err = claudeResponder{}.forwardClaudeSSE(sink, strings.NewReader(wire), "logical", time.Now)
 				}
 				if err != nil || !obs.Completed || !obs.UsageObserved || obs.InputTokens != 17 || obs.OutputTokens != 64 {
 					b.Fatalf("relay observation=%+v err=%v", obs, err)

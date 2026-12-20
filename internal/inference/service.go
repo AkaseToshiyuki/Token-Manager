@@ -35,6 +35,7 @@ type Catalog interface {
 }
 
 type Options struct {
+	ClaudeWebSearchPort    uint16
 	Logger                 *slog.Logger
 	MetricsBackendIDs      []string
 	AdditionalAllowedCIDRs []netip.Prefix
@@ -47,6 +48,7 @@ type Options struct {
 }
 
 type Service struct {
+	claudeSearch      *localSearch
 	logger            *slog.Logger
 	metricsBackendIDs []string
 	catalog           Catalog
@@ -99,6 +101,7 @@ func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options)
 		limiter = quota.NewLimiter(nil)
 	}
 	return &Service{
+		claudeSearch:      newLocalSearch(options.ClaudeWebSearchPort),
 		logger:            options.Logger,
 		metricsBackendIDs: append([]string(nil), options.MetricsBackendIDs...),
 		catalog:           modelCatalog, broker: broker, inflight: NewInflightTracker(), additional: additional,

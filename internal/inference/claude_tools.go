@@ -16,6 +16,8 @@ func (c *cacheHint) valid() bool {
 }
 
 type claudeTool struct {
+	Type    string `json:"type,omitempty"`
+	MaxUses *int   `json:"max_uses,omitempty"`
 	// Chat Completions loads all declared function schemas eagerly.
 	DeferLoading bool            `json:"defer_loading,omitempty"`
 	Name         string          `json:"name"`
@@ -82,6 +84,15 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 		return errInvalidChatRequest
 	}
 	for _, t := range request.Tools {
+		if t.Type != "" && t.Type != "custom" || t.MaxUses != nil {
+			if !request.searchOnly() || t.Name != "web_search" || len(t.InputSchema) != 0 ||
+				t.Description != "" || t.Strict != nil || t.DeferLoading || !t.Cache.valid() ||
+				t.MaxUses != nil && *t.MaxUses < 1 || request.ToolChoice != nil && request.ToolChoice.Type == "none" {
+				return errInvalidChatRequest
+			}
+			out.Tools = append(out.Tools, webSearchFunction())
+			continue
+		}
 		if !object(t.InputSchema) || !t.Cache.valid() {
 			return errInvalidChatRequest
 		}

@@ -21,7 +21,7 @@ func TestHarnessFlushesToolBeforeNextUpstreamChunk(t *testing.T) {
 				if protocol == "chat" {
 					_, _ = forwardChatSSE(w, reader, false, "logical", time.Now)
 				} else {
-					_, _ = forwardClaudeSSE(w, reader, "logical", time.Now)
+					_, _ = claudeResponder{}.forwardClaudeSSE(w, reader, "logical", time.Now)
 				}
 			}))
 			defer relay.Close()
@@ -49,7 +49,7 @@ func TestParallelClaudeToolStreamBlocks(t *testing.T) {
 	const other = `{"id":"stream","choices":[{"delta":{"tool_calls":[{"index":1,"type":"function","id":"call_2","function":{"name":"read","arguments":"{\"k\":"}}]}}]}`
 	const middle = `{"id":"stream","choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"7}"}}]}}]}`
 	w := httptest.NewRecorder()
-	obs, err := forwardClaudeSSE(w, strings.NewReader(wire(toolHead, other, middle, toolTail, toolUsage, "[DONE]")), "logical", time.Now)
+	obs, err := claudeResponder{}.forwardClaudeSSE(w, strings.NewReader(wire(toolHead, other, middle, toolTail, toolUsage, "[DONE]")), "logical", time.Now)
 	if err != nil || !obs.Completed || !obs.UsageObserved || obs.InputTokens != 7 || obs.OutputTokens != 2 {
 		t.Fatalf("%+v %v", obs, err)
 	}
@@ -102,7 +102,7 @@ func TestParallelClaudeToolStreamBlocks(t *testing.T) {
 		wire(toolHead, strings.Replace(other, `"index":1`, `"index":128`, 1)),
 	} {
 		w = httptest.NewRecorder()
-		obs, err = forwardClaudeSSE(w, strings.NewReader(bad), "logical", time.Now)
+		obs, err = claudeResponder{}.forwardClaudeSSE(w, strings.NewReader(bad), "logical", time.Now)
 		if err == nil || obs.Completed || strings.Contains(w.Body.String(), "event: message_stop") {
 			t.Fatal("malformed tool stream completed")
 		}
@@ -111,7 +111,7 @@ func TestParallelClaudeToolStreamBlocks(t *testing.T) {
 func TestClaudeToolJSON(t *testing.T) {
 	w := httptest.NewRecorder()
 	raw := `{"id":"x","choices":[{"message":{"content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"f","arguments":"{\"k\":2}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":2}}`
-	obs, err := forwardClaudeJSON(w, strings.NewReader(raw), "logical", time.Now)
+	obs, err := claudeResponder{}.forwardClaudeJSON(w, strings.NewReader(raw), "logical", time.Now)
 	if err != nil || !obs.Completed || !strings.Contains(w.Body.String(), `"input":{"k":2}`) || !strings.Contains(w.Body.String(), `"stop_reason":"tool_use"`) {
 		t.Fatal("invalid Messages tool JSON", err)
 	}

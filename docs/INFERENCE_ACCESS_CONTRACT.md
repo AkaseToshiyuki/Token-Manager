@@ -336,7 +336,7 @@ Claude listener 的生成请求按 §7.2 核验版本和凭据，并把支持的
 - strict JSON 最大 16 MiB；必需 `model`、1–1,000,000 的 `max_tokens` 和非空 `messages`。
 - `system` 支持字符串或文本块。消息支持 `user`、`assistant`，支持文本、图片、工具调用和结果，详见 §8.3。桌面端可在普通消息之后插入纯文本 `system` 消息（包括末尾），保留原始顺序。首条系统指令仍使用顶层 `system`。工具调用与对应结果之间不能插入系统消息。
 - Claude Desktop 的 `thinking.type` 支持 adaptive、enabled、disabled，`output_config.effort` 支持 low、medium、high、xhigh、max。按实际目标的推理规则转换，显式关闭与正档位冲突返回 400。不会伪造 Claude 思考块、签名或精确的推理预算。
-- 客户端函数工具的 `defer_loading` 作为加载提示，Chat Completions 直接携带当前请求声明的函数定义。Claude 客户端的延迟加载占位符 `DeferredToolPlaceholder` 不可执行，仅在 `defer_loading:true` 时移除该占位符。工具结果里的 `tool_reference` 转为工具名称文本，不增加任何工具授权。服务端搜索工具及其他未支持的扩展字段返回 400。
+- 客户端函数工具可省略 `type` 或使用 `type: "custom"`。`defer_loading` 作为加载提示，Chat Completions 直接携带当前请求声明的函数定义。Claude 客户端的延迟加载占位符 `DeferredToolPlaceholder` 不可执行，仅在 `defer_loading:true` 时移除该占位符。工具结果里的 `tool_reference` 转为工具名称文本，不增加任何工具授权。其他未支持的扩展字段返回 400。
 - 支持 `stream`、`temperature`、`top_p`、最多四项非空 `stop_sequences` 和受限 `metadata.user_id`；`top_k`、service_tier、container、mcp_servers 等未知或不可可靠翻译的字段返回 400。
 - 请求翻译为上游 `/v1/chat/completions`：system 成为首条 system message，`max_tokens`、采样参数、stop 与 user id 做等义字段映射；真实物理 model id 只存在于受限上游请求。
 - 非流式响应映射为 `type: message`、`role: assistant`、单个 text content block、逻辑 model name、stop reason/sequence 与 input/output usage；只接受一个文本 choice。对外 `id` 使用上游 id 的单向摘要派生为 `msg_…`，不原样暴露上游标识。
@@ -344,13 +344,21 @@ Claude listener 的生成请求按 §7.2 核验版本和凭据，并把支持的
 - 与 OpenAI 代理复用实时双重 Catalog 检查、API Key priority 队列、容量租约、精确 Backend revision 凭据借用、SSRF/DNS rebinding 防护以及 派发后 10 分钟执行限时。
 - 错误使用 Claude `type: error` envelope；上游正文、header、物理模型、Backend 拓扑、Prompt 与响应正文不进入错误、普通日志或持久化。
 
+### Claude Desktop 联网搜索
+
+桌面端内置 WebSearch 另发仅声明 `web_search_20250305` 的子请求。网关只对这种单独请求提供适配，普通同名函数仍由客户端执行。模型决定是否搜索，单个子请求至多执行一次。只接受 auto、any 或点名 web_search，混用其他工具、域名限制、位置和其他不支持的选项直接拒绝。保留模型授权、调度、模型用量与计费。搜索服务自身费用不计入模型用量。
+
+在网关同一网络命名空间运行 [SearXNG](https://docs.searxng.org/dev/search_api.html)，在 SearXNG 的 `search.formats` 中启用 `json`，将其回环端口填入 `listeners.anthropic.web_search_port`（1024–65535）。默认 0 表示关闭，返回 400 `web_search_unavailable`。仅向固定回环服务 `http://127.0.0.1:<port>/search` POST 表单 `q=搜索词&format=json`，不带凭据、消息历史或客户端请求头，不使用代理、不跟随重定向。搜索词由模型生成，可能包含用户数据，启用前应确认服务的数据处理范围。最长 10 秒，最大响应 1 MiB。读取 results 中的 title、url 和 content，最多取 10 条。结果是外部数据，网关不会访问返回的链接。
+
+JSON 和 SSE 使用 `server_tool_use`、`web_search_tool_result` 和来源摘要，供桌面端的上层会话继续回答。服务不可用时在结果块返回 `unavailable`，不伪造搜索结果。此模式不支持 Anthropic 加密搜索历史回放、动态筛选或多次自主搜索。
+
 ### 8.3 Harness 工具互操作（实现验收契约）
 
-本节扩展上面的首版子集；工具由客户端执行，网关不执行工具、访问工具 URL 或代存会话。每一轮携带完整消息历史并重新走同一个鉴权、配额、模型授权与调度入口。
+除上节单独启用的 Claude Desktop 联网搜索外，工具由客户端执行。网关不访问工具提供的 URL 或代存会话。每一轮携带完整消息历史并重新走同一个鉴权、配额、模型授权与调度入口。
 
 - OpenAI Chat：接受字符串和纯文本块、developer 消息、`store:false`、函数定义、选择策略和并行选项。assistant 的 `tool_calls` 与 tool 消息中的 `tool_call_id` 保持关联；SSE 原样保留调用索引、ID 和参数分片，只重写逻辑模型及按客户端偏好隐藏 usage。拒绝 `store:true`。
 - Claude Messages：把字符串/文本块、客户端工具定义、`tool_use` 与紧随其后的 `tool_result` 翻译为同一 Chat 上游的原生字段；返回工具名、调用 ID 和对象参数。流式输出按 Messages 顺序发送块，用 `input_json_delta.partial_json` 输出参数，正常完结才发送 `message_stop`。上游并行分片必须按调用索引隔离，翻译时保证下游块依次关闭。
-- 常规请求受 16 MiB、深度和重复键检查限制。图片扩展见下节。音频、服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
+- 常规请求受 16 MiB、深度和重复键检查限制。图片扩展见下节。音频、其他服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
 - Chat 允许在 assistant 历史中回送兼容后端已有的字符串 `reasoning_content`（如 Qwen 工具轮）；它与消息同样只在请求内存中使用，不开启推理模式。Claude 客户端工具/块的有效 ephemeral cache hint 仅作为提示接受，不承诺缓存或缓存计费；错误工具结果映射为带 `Tool error: ` 前缀的文本。单轮最多 128 个函数/并行调用，Claude 工具流累计参数不超过 1 MiB；第一路分片即时发出，其余交错调用在第一路闭合后依次发出。
 - 参考：[OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)、[Claude 工具定义](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)、[Claude 流事件](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 

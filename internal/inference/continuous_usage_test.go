@@ -79,7 +79,7 @@ func TestStreamingProgressByProtocol(t *testing.T) {
 					t.Fatal("usage exposed")
 				}
 			case "messages":
-				obs, err = forwardClaudeSSE(w, b, "model", now, rec)
+				obs, err = claudeResponder{}.forwardClaudeSSE(w, b, "model", now, rec)
 			case "responses":
 				obs, err = forwardResponses(w, upstreamhttp.StreamingResponse{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: b}, "model", true, chatRequest{}, now, rec)
 			}

@@ -52,6 +52,7 @@ type ListenerConfig struct {
 
 type AnthropicListenerConfig struct {
 	ListenerConfig `yaml:",inline"`
+	WebSearchPort  uint16                `yaml:"web_search_port"`
 	ModelAliases   []AnthropicModelAlias `yaml:"model_aliases"`
 }
 
@@ -372,6 +373,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("logging.level %q must be debug, info, warn, or error", c.Logging.Level)
 	}
 
+	if port := c.Listeners.Anthropic.WebSearchPort; port > 0 && port < 1024 {
+		return errors.New("listeners.anthropic.web_search_port: expected 0 or 1024–65535")
+	}
 	if err := c.Listeners.Anthropic.validateAliases(); err != nil {
 		return err
 	}

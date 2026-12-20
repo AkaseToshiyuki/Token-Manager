@@ -384,3 +384,18 @@ func TestClaudeOnlyAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestAnthropicWebSearchPort(t *testing.T) {
+	cfg := Default()
+	if cfg.Listeners.Anthropic.WebSearchPort != 0 {
+		t.Fatal("search must default to disabled")
+	}
+	cfg.Listeners.Anthropic.WebSearchPort = 80
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "web_search_port") {
+		t.Fatal("privileged search port accepted", err)
+	}
+	cfg.Listeners.Anthropic.WebSearchPort = 8080
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

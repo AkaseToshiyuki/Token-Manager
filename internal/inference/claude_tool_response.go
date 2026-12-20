@@ -62,8 +62,15 @@ func (s *claudeStreamState) closeBlock() error {
 	return err
 }
 func (s *claudeStreamState) openTool(t *streamTool) error {
+	var block any = claudeUse{Type: "tool_use", ID: t.id, Name: t.name, Input: json.RawMessage("{}")}
+	if s.search != nil {
+		if t.name != "web_search" {
+			return errInvalidUpstreamResponse
+		}
+		block = serverSearchUse(t.id, json.RawMessage("{}"))
+	}
 	err := s.write("content_block_start", map[string]any{"type": "content_block_start", "index": s.blockIndex,
-		"content_block": claudeUse{Type: "tool_use", ID: t.id, Name: t.name, Input: json.RawMessage("{}")}})
+		"content_block": block})
 	if err == nil {
 		s.observation.delivered(s.now())
 	}

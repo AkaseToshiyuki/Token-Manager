@@ -37,7 +37,7 @@ type openAIClaudeDocument struct {
 	Usage   *upstreamUsage       `json:"usage"`
 }
 
-func forwardClaudeResponse(
+func (c claudeResponder) forwardClaudeResponse(
 	response http.ResponseWriter,
 	upstream upstreamhttp.StreamingResponse,
 	stream bool,
@@ -62,15 +62,15 @@ func forwardClaudeResponse(
 		if mediaType != "text/event-stream" {
 			return responseObservation{}, errInvalidUpstreamResponse
 		}
-		return forwardClaudeSSE(response, upstream.Body, logicalModel, now, track...)
+		return c.forwardClaudeSSE(response, upstream.Body, logicalModel, now, track...)
 	}
 	if mediaType != "application/json" {
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
-	return forwardClaudeJSON(response, upstream.Body, logicalModel, now, track...)
+	return c.forwardClaudeJSON(response, upstream.Body, logicalModel, now, track...)
 }
 
-func forwardClaudeJSON(
+func (c claudeResponder) forwardClaudeJSON(
 	response http.ResponseWriter,
 	body io.Reader,
 	logicalModel string,
@@ -104,11 +104,30 @@ func forwardClaudeJSON(
 	if document.Usage != nil {
 		usageCounts = document.Usage.counts(inputTokens).messagesUsage(inputTokens, outputTokens)
 	}
+	var usage any = usageCounts
+	if c.search != nil && stopReason == "tool_use" {
+		use, ok := content[len(content)-1].(claudeUse)
+		if !ok || use.Name != "web_search" {
+			return responseObservation{}, errInvalidUpstreamResponse
+		}
+		if len(content) > 1 {
+			if _, another := content[len(content)-2].(claudeUse); another {
+				return responseObservation{}, errInvalidUpstreamResponse
+			}
+		}
+		result := c.executeSearch(use.Name, use.Input)
+		content = append(content[:len(content)-1], serverSearchUse(use.ID, use.Input), result.block(use.ID))
+		if result.text != "" {
+			content = append(content, map[string]string{"type": "text", "text": result.text})
+		}
+		stopReason = "end_turn"
+		usage = c.searchUsage(usageCounts)
+	}
 	encoded, err := json.Marshal(map[string]any{
 		"id": claudeMessageID(document.ID), "type": "message", "role": "assistant",
 		"content": content,
 		"model":   logicalModel, "stop_reason": stopReason, "stop_sequence": nil,
-		"usage": usageCounts,
+		"usage": usage,
 	})
 	if err != nil {
 		return responseObservation{}, errInvalidUpstreamResponse
@@ -134,6 +153,7 @@ func forwardClaudeJSON(
 }
 
 type claudeStreamState struct {
+	claudeResponder
 	response      http.ResponseWriter
 	logicalModel  string
 	now           func() time.Time
@@ -150,7 +170,7 @@ type claudeStreamState struct {
 	argumentBytes int
 }
 
-func forwardClaudeSSE(
+func (c claudeResponder) forwardClaudeSSE(
 	response http.ResponseWriter,
 	body io.Reader,
 	logicalModel string,
@@ -161,7 +181,7 @@ func forwardClaudeSSE(
 	if len(track) > 0 {
 		progress = track[0]
 	}
-	state := &claudeStreamState{response: response, logicalModel: logicalModel, now: now, track: progress}
+	state := &claudeStreamState{claudeResponder: c, response: response, logicalModel: logicalModel, now: now, track: progress}
 	done := false
 	err := readDataEvents(body, func(data []byte) error {
 		if bytes.Equal(data, []byte("[DONE]")) {
@@ -295,7 +315,15 @@ func (state *claudeStreamState) finish() error {
 	if (stopReason == "tool_use") != (len(state.calls) > 0) {
 		return errInvalidUpstreamResponse
 	}
-	if len(state.calls) > 0 {
+	counts := state.prompt.messagesUsage(state.prompt.input, state.outputTokens)
+	var usage any = counts
+	if state.search != nil && len(state.calls) > 0 {
+		if err := state.finishSearch(); err != nil {
+			return err
+		}
+		stopReason = "end_turn"
+		usage = state.searchUsage(counts)
+	} else if len(state.calls) > 0 {
 		if err := state.finishTools(); err != nil {
 			return err
 		}
@@ -309,7 +337,7 @@ func (state *claudeStreamState) finish() error {
 	}
 	if err := state.write("message_delta", map[string]any{
 		"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
-		"usage": state.prompt.messagesUsage(state.prompt.input, state.outputTokens),
+		"usage": usage,
 	}); err != nil {
 		return err
 	}
@@ -320,7 +348,7 @@ func (s *claudeStreamState) ensureTextBlock() error {
 	if s.textOpened {
 		return nil
 	}
-	err := s.write("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]string{"type": "text", "text": ""}})
+	err := s.write("content_block_start", map[string]any{"type": "content_block_start", "index": s.blockIndex, "content_block": map[string]string{"type": "text", "text": ""}})
 	s.textOpened = err == nil
 	return err
 }

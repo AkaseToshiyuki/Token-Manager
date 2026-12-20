@@ -11,6 +11,15 @@ Messages 接受字面查询 `?beta=true` 和以下协商标记，每个最多一
 
 Claude Desktop 的 Gateway 使用 Anthropic 入口根地址。模型发现后须在桌面客户端发消息验证，连通性探测和自动标题请求都不含正式对话的完整参数。验收覆盖带 `thinking.type=adaptive`、`output_config.effort=medium`、`defer_loading` 和工具的流式请求。网关直接向模型提供本轮已声明的工具定义，客户端仍掌握工具执行权限。
 
+## Claude Desktop 工具专项（Linux 19.39161.4，内置客户端 2.1.353）
+
+- 工具发现：新建对话，先用 `ToolSearch` 加载工具，再调用它。验收要在下一轮看到对应 ID 的 `tool_result`，且客户端未重试后撤去工具。检查 `Glob` 时用临时目录中的已知文件，检查技能时只列出名称。
+- 联网搜索：按[网关搜索配置](INFERENCE_ACCESS_CONTRACT.md#claude-desktop-联网搜索)启用本地 SearXNG 并重启网关。在 Claude 标签页要求搜索一次并返回首条来源。检查单独的 `web_search_20250305` 请求、结果块与最终回答。没有搜索服务时应返回 `web_search_unavailable`。也可在设备上按[官方指引](https://claude.com/docs/third-party/claude-desktop/web-tools)配置独立的搜索 MCP 服务。
+- 网页抓取：Claude 标签页由桌面端访问网页。按需在桌面端托管设置加入 `"coworkEgressAllowedHosts": ["go.dev"]`，重启后测试该域名和未放行域名。重定向目标也须获准。Code 标签页使用独立策略。
+- 上下文：模型详情的 `max_input_tokens` 来自逻辑模型的上下文长度。对于未识别的别名，按[官方窗口规则](https://claude.com/docs/third-party/claude-desktop/gateway-context-window)核对客户端实际窗口。不能仅依据模型发现结果推断自动压缩阈值。
+
+专项实测在隔离桌面和候选网关上进行。工具发现、技能列表、文件查找及网页抓取使用受控模型应答。网页搜索使用真实 DeepSeek-Flash 和固定的本地搜索结果，验证了流式工具调用及结果续轮。公网搜索质量和生产环境配置另行验收。
+
 ## Claude Code 2.1.258（Linux x86-64，实测）
 
 按 [Claude Code 网关说明](https://code.claude.com/docs/en/llm-gateway)将 `ANTHROPIC_BASE_URL` 设为 TokenManager **Claude listener 的根 URL**（不追加 `/v1`），`ANTHROPIC_API_KEY` 使用有逻辑模型授权的 Claude API Key；不要用管理面 Cookie。CLI 的 `--model` 选择该逻辑模型。该版本在普通 Messages 模式下仍发送协商标签；以 `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`、`CLAUDE_CODE_DISABLE_THINKING=1`、`DISABLE_INTERLEAVED_THINKING=1`、`MAX_THINKING_TOKENS=0`、`CLAUDE_CODE_EFFORT_LEVEL=unset` 关闭未实现的扩展功能。测试仅开启 Read，生产端的工具权限由客户端/管理员自己指定。
