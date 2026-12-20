@@ -71,7 +71,12 @@ func validateClaudeRequest(request claudeRequest) error {
 		len(request.Messages) == 0 || len(request.Messages) > maximumMessages {
 		return errInvalidChatRequest
 	}
-	for _, message := range request.Messages {
+	for i, message := range request.Messages {
+		// Desktop appends tool instructions after a user turn. Keep these
+		// separate from the initial system prompt and in their original order.
+		if i > 0 && message.Role == "system" {
+			continue
+		}
 		if message.Role != "user" && message.Role != "assistant" || message.Content == nil {
 			return errInvalidChatRequest
 		}

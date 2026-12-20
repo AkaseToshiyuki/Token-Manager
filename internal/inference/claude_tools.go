@@ -85,6 +85,9 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 		if !object(t.InputSchema) || !t.Cache.valid() {
 			return errInvalidChatRequest
 		}
+		if t.DeferLoading && t.Name == "DeferredToolPlaceholder" {
+			continue
+		}
 		out.Tools = append(out.Tools, chatTool{"function", functionDefinition{t.Name, t.Description, t.InputSchema, t.Strict}})
 	}
 	if c := request.ToolChoice; c != nil {
@@ -117,6 +120,14 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 		out.Messages = append(out.Messages, chatMessage{Role: "system", Content: jsonString(s)})
 	}
 	for _, m := range request.Messages {
+		if m.Role == "system" {
+			text, ok := claudeTextValue(m.Content)
+			if !ok || strings.TrimSpace(text) == "" {
+				return errInvalidChatRequest
+			}
+			out.Messages = append(out.Messages, chatMessage{Role: "system", Content: jsonString(text)})
+			continue
+		}
 		if len(m.Content) == 0 {
 			return errInvalidChatRequest
 		}

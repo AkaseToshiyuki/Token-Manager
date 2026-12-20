@@ -129,3 +129,35 @@ func TestClaudeToolReferenceResult(t *testing.T) {
 		t.Fatal("invalid tool search history")
 	}
 }
+
+func TestClaudeDesktopToolDiscovery(t *testing.T) {
+	const body = `{"model":"m","max_tokens":32000,"system":"setup","messages":[
+ {"role":"user","content":[{"type":"text","text":"x"}]},
+ {"role":"system","content":"catalog"},
+ {"role":"assistant","content":[{"type":"tool_use","name":"ToolSearch","id":"t1","input":{"query":"select:lookup"}}]},
+ {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"tool_reference","tool_name":"lookup"}]}]}],
+ "tools":[{"name":"ToolSearch","input_schema":{}},{"name":"DeferredToolPlaceholder","defer_loading":true,"input_schema":{}},{"name":"lookup","input_schema":{},"defer_loading":true}]}`
+	read := func(s string) (claudeRequest, error) {
+		r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(s))
+		r.Header.Set("Content-Type", "application/json")
+		p, _, _, e := readClaudeRequest(r)
+		return p, e
+	}
+	p, err := read(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := p.translated
+	if len(c.Tools) != 2 || c.Tools[1].Function.Name != "lookup" || len(c.Messages) != 5 || c.Messages[2].Role != "system" || c.Messages[4].ToolCallID != "t1" {
+		t.Fatal("lost tool context or placeholder leaked")
+	}
+	for _, s := range []string{
+		strings.Replace(body, `"catalog"`, `[{"type":"tool_use","name":"x","id":"i","input":{}}]`, 1),
+		strings.Replace(body, `"catalog"`, `""`, 1),
+		strings.Replace(body, `{"role":"user","content":[{"type":"tool_result"`, `{"role":"system","content":"x"},{"role":"user","content":[{"type":"tool_result"`, 1),
+	} {
+		if _, err := read(s); err == nil {
+			t.Fatal("accepted invalid system turn")
+		}
+	}
+}
