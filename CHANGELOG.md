@@ -1,5 +1,10 @@
 # 发行记录
 
+## 0.2.18
+
+- Anthropic 入口增加模型列表、详情和分页。默认将 `claude-compat@xulab-flash` 映射到 `DeepSeek-Flash`，可通过 `listeners.anthropic.model_aliases` 调整。OpenAI 入口保持原名。
+- Claude 请求支持单独使用 x-api-key 或带版本头的 Bearer 凭据。别名和原名共用逻辑模型授权、调度与计量。
+
 ## 0.2.17
 
 - 修复 DSH 长工具历史中的 XML、HTML 在请求重写后触发 500 的问题。Chat、Messages 和 Responses 统一接收最多 16 MiB 的请求体，保留媒体数量和输出上限。
