@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/config"
 )
 
 const supportedAnthropicVersion = "2023-06-01"
@@ -22,14 +23,19 @@ type anthropicPrincipalKey struct{}
 // first request-body read.
 func NewAnthropicHandler(
 	authenticator InferenceAuthenticator,
-	messageHandlers ...AnthropicMessageHandler,
+	models InferenceModelCatalog,
+	messages AnthropicMessageHandler,
+	aliases ...config.AnthropicModelAlias,
 ) http.Handler {
-	var messages AnthropicMessageHandler
-	if len(messageHandlers) > 0 {
-		messages = messageHandlers[0]
-	}
 	mux := http.NewServeMux()
 	registerMetrics(mux, authenticator, apikey.ScopeClaude, messages)
+	byName, byID := map[string]string{}, map[string]string{}
+	for _, a := range aliases {
+		byName[a.Model], byID[a.ID] = a.ID, a.Model
+	}
+	discovery := requireAnthropicAccess(authenticator, anthropicModelHandler(models, byName), true)
+	mux.Handle("GET /v1/models", discovery)
+	mux.Handle("GET /v1/models/{name...}", discovery)
 	mux.Handle("GET /v1/queue", requireAnthropicPrincipal(authenticator, queueHandler(messages, "claude", anthropicPrincipalKey{})))
 	mux.Handle("POST /v1/messages", requireAnthropicPrincipal(authenticator, http.HandlerFunc(
 		func(response http.ResponseWriter, request *http.Request) {
@@ -42,21 +48,39 @@ func NewAnthropicHandler(
 				writeAnthropicError(response, request, http.StatusNotImplemented, "not_implemented_error", "Claude-compatible Messages is not implemented yet.")
 				return
 			}
+			if len(byID) > 0 {
+				request = request.WithContext(context.WithValue(request.Context(), anthropicAliasKey{}, byID))
+			}
 			messages.ServeMessage(response, request, principal)
 		},
 	)))
 	return mux
 }
 
+type anthropicAliasKey struct{}
+
+// AnthropicLogicalModel resolves only the aliases installed by the Messages listener.
+func AnthropicLogicalModel(ctx context.Context, name string) string {
+	aliases, _ := ctx.Value(anthropicAliasKey{}).(map[string]string)
+	if model, ok := aliases[name]; ok {
+		return model
+	}
+	return name
+}
+
 func requireAnthropicPrincipal(authenticator InferenceAuthenticator, next http.Handler) http.Handler {
+	return requireAnthropicAccess(authenticator, next, false)
+}
+
+func requireAnthropicAccess(authenticator InferenceAuthenticator, next http.Handler, discovery bool) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.URL.RawQuery != "" && request.URL.RawQuery != "beta=true" || len(request.Header.Values("Authorization")) != 0 ||
+		if (!discovery && request.URL.RawQuery != "" && request.URL.RawQuery != "beta=true") || len(request.Header.Values("Authorization")) != 0 ||
 			!validAnthropicBetas(request.Header.Values("anthropic-beta")) {
 			writeAnthropicError(response, request, http.StatusBadRequest, "invalid_request_error", "The request headers are invalid or unsupported.")
 			return
 		}
 		versions := request.Header.Values("anthropic-version")
-		if len(versions) != 1 || versions[0] != supportedAnthropicVersion {
+		if !(discovery && len(versions) == 0) && (len(versions) != 1 || versions[0] != supportedAnthropicVersion) {
 			writeAnthropicError(response, request, http.StatusBadRequest, "invalid_request_error", "The anthropic-version header is missing or unsupported.")
 			return
 		}
@@ -88,7 +112,7 @@ func requireAnthropicPrincipal(authenticator InferenceAuthenticator, next http.H
 		}
 		ctx := context.WithValue(request.Context(), anthropicPrincipalKey{}, principal)
 		ctx = context.WithValue(ctx, queueAuthKey{}, authenticator)
-		if request.URL.RawQuery != "" || len(request.Header.Values("anthropic-beta")) != 0 {
+		if !discovery && (request.URL.RawQuery != "" || len(request.Header.Values("anthropic-beta")) != 0) {
 			// SDK negotiation markers are not permission to forward beta
 			// payloads; inference still validates the ordinary Messages subset.
 			request = request.Clone(ctx)

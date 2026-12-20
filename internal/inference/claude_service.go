@@ -7,6 +7,7 @@ import (
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
+	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
@@ -28,6 +29,9 @@ func (service *Service) ServeMessage(
 		return
 	}
 	defer clear(raw)
+	publicName := parsed.Model
+	parsed.Model = server.AnthropicLogicalModel(request.Context(), publicName)
+	parsed.translated.Model = parsed.Model
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedClaudeTokens(parsed, len(raw)), acceptedAt,
 		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream, parsed.translated.usesTools(), &parsed.translated, sessionAffinity(request, principal.APIKeyID, parsed.translated),
@@ -36,8 +40,8 @@ func (service *Service) ServeMessage(
 			c.translated.continuousUsage = t.Provider == catalog.ProviderVLLM
 			return rewriteClaudeRequest(c, t.UpstreamModelID)
 		},
-		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time, track *InflightRecord) (responseObservation, error) {
-			return forwardClaudeResponse(response, upstream, parsed.Stream, logicalModel, now, track)
+		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, _ string, now func() time.Time, track *InflightRecord) (responseObservation, error) {
+			return forwardClaudeResponse(response, upstream, parsed.Stream, publicName, now, track)
 		},
 		writeClaudeInferenceError,
 	)

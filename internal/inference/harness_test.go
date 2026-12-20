@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/config"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 )
@@ -33,6 +35,16 @@ func (fixtureAuth) Authenticate(_ context.Context, key []byte) (apikey.Principal
 	}
 	return apikey.Principal{APIKeyID: "key-1", Revision: 1, Scopes: []apikey.Scope{apikey.ScopeOpenAI, apikey.ScopeClaude}, ModelGrants: []string{"logical-1"}}, nil
 }
+
+type harnessModels struct{}
+
+func (harnessModels) ListRoutableLogicalModels(_ context.Context, grants []string) ([]catalog.RoutableLogicalModel, error) {
+	if len(grants) != 1 || grants[0] != "logical-1" {
+		return nil, nil
+	}
+	return []catalog.RoutableLogicalModel{{Name: "logical/chat", ContextLength: 4096}}, nil
+}
+
 func harnessFixture(t *testing.T) string {
 	t.Helper()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +98,7 @@ func harnessFixture(t *testing.T) string {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/v1/chat/completions", server.NewOpenAIHandler(fixtureAuth{}, nil, service))
-	mux.Handle("/v1/messages", server.NewAnthropicHandler(fixtureAuth{}, service))
+	mux.Handle("/", server.NewAnthropicHandler(fixtureAuth{}, harnessModels{}, service, config.AnthropicModelAlias{ID: "claude-compat@fixture", Model: "logical/chat"}))
 	gw := httptest.NewServer(mux)
 	t.Cleanup(gw.Close)
 	return gw.URL

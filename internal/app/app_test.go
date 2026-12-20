@@ -85,8 +85,29 @@ func TestAppStartsThreeListenersAndServesProbes(t *testing.T) {
 	}
 }
 
-func TestOpenAIModelsListenerUsesAPIKeyACLAndLiveCatalog(t *testing.T) {
-	cfg := testConfig(t)
+func TestModelsListenersUseAPIKeyACLAndLiveCatalog(t *testing.T) {
+	for _, layout := range []string{"separate", "shared"} {
+		t.Run(layout, func(t *testing.T) {
+			cfg := testConfig(t)
+			if layout == "shared" {
+				l, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Listeners.OpenAI.Address = l.Addr().String()
+				cfg.Listeners.Anthropic.Address = l.Addr().String()
+				l.Close()
+			}
+			cfg.Listeners.Anthropic.ModelAliases = []config.AnthropicModelAlias{
+				{ID: "claude-compat@granted", Model: "chat/granted"},
+				{ID: "claude-compat@private", Model: "chat/not-granted"},
+			}
+			testModelListeners(t, cfg)
+		})
+	}
+}
+
+func testModelListeners(t *testing.T, cfg config.Config) {
 	application, err := New(context.Background(), cfg, discardLogger())
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -145,28 +166,53 @@ func TestOpenAIModelsListenerUsesAPIKeyACLAndLiveCatalog(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	request, err := http.NewRequest(http.MethodGet, "http://"+application.Addresses()["openai"]+"/v1/models", nil)
+	claude, err := application.apiKeys.Create(context.Background(), apikey.CreateInput{
+		Name: "claude-client", Priority: 3, Scopes: []apikey.Scope{apikey.ScopeClaude}, ModelGrants: []string{granted.ID},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("Authorization", "Bearer "+string(issued.Raw))
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("GET /v1/models: %v", err)
-	}
-	defer response.Body.Close()
-	contents, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(contents), `"id":"chat/granted"`) {
-		t.Fatalf("models response = %d %s", response.StatusCode, contents)
-	}
-	for _, forbidden := range []string{"chat/not-granted", "private-upstream-model", "integration-vllm", "localhost:8800", granted.ID} {
-		if strings.Contains(string(contents), forbidden) {
-			t.Fatalf("models response leaked %q: %s", forbidden, contents)
+	defer apikey.Clear(claude.Raw)
+	for _, tc := range []struct {
+		listener, path string
+		key            []byte
+		status         int
+		want           string
+	}{
+		{"openai", "", issued.Raw, 200, `"id":"chat/granted"`},
+		{"openai", "/claude-compat@granted", issued.Raw, 404, "model_not_found"},
+		{"openai", "", claude.Raw, 403, ""},
+		{"anthropic", "", issued.Raw, 403, "permission_error"},
+		{"anthropic", "?limit=1", claude.Raw, 200, `"id":"claude-compat@granted"`},
+		{"anthropic", "/claude-compat%40granted", claude.Raw, 200, `"display_name":"chat/granted"`},
+		{"anthropic", "/chat%2Fgranted", claude.Raw, 200, `"id":"claude-compat@granted"`},
+		{"anthropic", "/claude-compat@private", claude.Raw, 404, "not_found_error"},
+	} {
+		request, err := http.NewRequest(http.MethodGet, "http://"+application.Addresses()[tc.listener]+"/v1/models"+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.listener == "openai" {
+			request.Header.Set("Authorization", "Bearer "+string(tc.key))
+		} else {
+			request.Header.Set("x-api-key", string(tc.key))
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contents, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != tc.status || !strings.Contains(string(contents), tc.want) {
+			t.Fatalf("%s models%s: %d %s %v", tc.listener, tc.path, response.StatusCode, contents, err)
+		}
+		for _, forbidden := range []string{"chat/not-granted", "claude-compat@private", "private-upstream-model", "integration-vllm", "localhost:8800", granted.ID} {
+			if strings.Contains(string(contents), forbidden) {
+				t.Fatalf("models response leaked %q", forbidden)
+			}
 		}
 	}
+
 }
 
 func TestAppRejectsRemoteAdminBindingEvenWithSecureCookie(t *testing.T) {

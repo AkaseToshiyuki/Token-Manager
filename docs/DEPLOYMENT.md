@@ -96,4 +96,18 @@ sudo cat /opt/tokenmanager/data/setup-token
 - 升级前保留二进制、配置、数据库、WAL/SHM 和 master key 的一致备份。migration 自动前进，自动回滚仍为规划。
 - systemd、手工脚本和应用日志都不得打印 setup token、完整 API Key、Prompt、响应正文或凭据。
 
-OpenAI 和 Claude 可设置为相同的固定监听地址与端口。共享端口按 /v1/messages、/v1/chat/completions、/v1/responses、/v1/models、/v1/stats 分流，分别检查协议凭据和 scope。管理端口保持独立。端口 0 分别分配临时端口。
+OpenAI 和 Claude 可设置为相同的固定监听地址与端口。共享端口按 /v1/messages、/v1/chat/completions、/v1/responses、/v1/models、/v1/stats 分流，分别检查协议凭据和 scope。共享端口收到 `/v1/models` 列表或详情请求时，有 `x-api-key` 或 `anthropic-version` 则走 Claude 鉴权，否则走 OpenAI 鉴权。混用两种凭据会被拒绝。管理端口保持独立。端口 0 分别分配临时端口。
+
+### Claude 端口的模型映射
+
+在 `listeners.anthropic` 下配置 `model_aliases`，重启网关生效。省略时使用下列默认值，显式列表整体替换默认值，`model_aliases: []` 恢复原名。每个逻辑模型只配置一个别名。仅对当前 Key 可访问且可路由的模型生效。
+
+```yaml
+listeners:
+  anthropic:
+    model_aliases:
+      - id: claude-compat@xulab-flash
+        model: DeepSeek-Flash
+```
+
+反向代理需放行 `GET /v1/models`、`GET /v1/models/{id}` 和 `POST /v1/messages`。桌面端选 Gateway，填 Claude 根地址，不追加 `/v1`，鉴权选 `x-api-key`。兼容别名指向原逻辑模型，列表的显示名仍标明真实模型。不要按原生 Claude 型号推断窗口、思考或工具能力。客户端的模型发现和实际会话需分别验证。

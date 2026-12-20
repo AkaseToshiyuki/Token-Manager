@@ -65,7 +65,7 @@ func TestQueueStreamingHTTP(t *testing.T) {
 			a := &queueAuth{}
 			var handler http.Handler = server.NewOpenAIHandler(a, nil, svc)
 			if tc.path == "/v1/messages" {
-				handler = server.NewAnthropicHandler(a, svc)
+				handler = server.NewAnthropicHandler(a, nil, svc)
 			}
 			gw := httptest.NewServer(handler)
 			defer gw.Close()

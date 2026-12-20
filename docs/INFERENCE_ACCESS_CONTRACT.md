@@ -260,9 +260,9 @@ rotate 要求 `{ "revision": 2, "overlap_seconds": 300 }`，返回新 resource �
 ### 7.2 Claude listener
 
 - 只接受一个非空 `x-api-key`，复用相同 principal 与 credential verifier；缺失、重复、格式错误、未知、过期或 revoked Key 统一返回 401 `authentication_error`；凭据有效但 Key 暂停返回 403 `permission_error`（与 OpenAI listener 的 `key_paused` 同义）。
-- 只接受一个值为 `2023-06-01` 的 `anthropic-version`；缺失、重复或其他版本返回 400 `invalid_request_error`。仅接受[客户端验收](CLIENT_ACCEPTANCE.md)列出的协商标记；不接受任意 beta 扩展。
+- 模型发现可省略 `anthropic-version`，Messages 和队列查询必须提供。提供时只接受一个值 `2023-06-01`，不符合要求返回 400 `invalid_request_error`。仅接受[客户端验收](CLIENT_ACCEPTANCE.md)列出的协商标记；不接受任意 beta 扩展。
 - 必须在 Key 鉴权、`claude` scope 和版本检查完成后才允许 Messages 适配器读取 body；scope 不符返回 403 `permission_error`。
-- query 参数和 `Authorization` header 均拒绝；它们不能作为替代凭据，也不能与 `x-api-key` 混用。
+- 拒绝 `Authorization` 和查询参数凭据。仅接受下述模型查询参数和已支持的 `beta=true` 协商标记。
 - 管理 Cookie 与 OpenAI Authorization 不能替代 `x-api-key`。
 
 ### 7.3 Principal
@@ -293,6 +293,17 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 - 排序按 LogicalModel name 的 byte 升序，响应 `Cache-Control: no-store`。
 
 单模型查询沿用列表的鉴权、可路由快照和公开字段，按逻辑模型名精确匹配。名称中的斜杠可直接传入或编码为 `%2F`。未授权、目标不可用或名称不存在均返回 404 `model_not_found`。
+
+### Claude 模型发现
+
+Claude listener 提供 Anthropic [模型列表](https://platform.claude.com/docs/en/api/models/list)与[详情](https://platform.claude.com/docs/en/api/models/retrieve)，路径同上。使用 `x-api-key`、`claude` scope 和当前 Key 的模型授权，复用可路由快照。查询只读取目录，不调度、不访问上游、不扣推理用量。
+
+- `data` 按逻辑模型创建时间倒序、同时间名称升序排列。支持 `limit`（默认 20，范围 1–1000）、互斥的 `after_id` 与 `before_id`，以及 `lifecycle[]` 过滤。当前目录只发布 `active` 模型。游标使用列表中的公开 ID。无效查询或不可见游标统一返回 400。
+- 列表含 `first_id`、`last_id` 与 `has_more`。空页为 `data: []`，两端 ID 为 null。详情对不可见和不存在的模型统一返回 404 `not_found_error`。
+- 每项 `display_name` 使用真实逻辑模型名，`id` 优先使用 Claude 专属映射，未配置时沿用原名，`created_at` 为逻辑模型创建时间。可信运行窗口映射为 `max_input_tokens`，窗口未知时为 null。未确认的输出上限与原生 Claude 能力为 null。
+- [Claude Desktop 的 Gateway 模式](https://claude.com/docs/third-party/claude-desktop/gateway#models)还会筛选 Claude 模型 ID。接口返回的 DeepSeek 等非 Claude 模型可能被客户端过滤。兼容别名只表示协议入口，不声明原生 Claude 能力。
+
+`listeners.anthropic.model_aliases` 仅影响 Claude 协议。默认将 `DeepSeek-Flash` 映射到 `claude-compat@xulab-flash`，`@` 不属于逻辑模型名字符集，确保别名和真实名称不冲突。列表仅列出授权可用模型，每个模型一项。详情与 Messages 同时接受原名和别名。Messages 先将别名还原为逻辑名，再进行授权、会话亲和、调度、计量和计费。JSON 和流式回复回显请求中的模型名。OpenAI API 不解析这些别名。
 
 同名无权限与不存在模型在后续生成端点统一返回 404。模型在鉴权后、调度前被禁用时，运行时必须再次读取可路由快照并返回可重试的 503，而不是使用过期目标。
 

@@ -356,3 +356,31 @@ func TestAdditionalAllowedPrefixesLimitAndCopy(t *testing.T) {
 }
 
 func noEnvironment(string) (string, bool) { return "", false }
+
+func TestClaudeOnlyAliases(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{"[]", 0},
+		{"[{id: 'claude-compat@other', model: 'group/chat'}]", 1},
+		{"[{id: 'ordinary', model: 'chat'}]", -1},
+		{"[{id: 'claude-compat@a', model: 'a..b'}]", -1},
+		{"[{id: 'claude-compat@a', model: 'claude-compat@b'}]", -1},
+		{"[{id: 'claude-compat@a', model: 'a'}, {id: 'claude-compat@a', model: 'b'}]", -1},
+		{"[{id: 'claude-compat@a', model: 'a'}, {id: 'claude-compat@b', model: 'a'}]", -1},
+	} {
+		file := filepath.Join(t.TempDir(), "config.yml")
+		if err := os.WriteFile(file, []byte("listeners:\n  anthropic:\n    model_aliases: "+tc.value+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := load(file, noEnvironment)
+		if tc.want < 0 {
+			if err == nil {
+				t.Errorf("accepted %s", tc.value)
+			}
+		} else if err != nil || len(cfg.Listeners.Anthropic.ModelAliases) != tc.want || cfg.Listeners.Anthropic.Address != "127.0.0.1:9092" {
+			t.Errorf("aliases %s: %+v %v", tc.value, cfg.Listeners.Anthropic, err)
+		}
+	}
+}

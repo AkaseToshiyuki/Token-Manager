@@ -14,6 +14,10 @@ listeners:
   anthropic:
     enabled: true
     address: 127.0.0.1:9092
+    # Claude 专用协议别名。设为 [] 可关闭映射。
+    model_aliases:
+      - id: claude-compat@xulab-flash
+        model: DeepSeek-Flash
 
 server:
   read_header_timeout: 5s

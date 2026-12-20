@@ -195,7 +195,7 @@ func runCodingCLI(t *testing.T, client, binary, wrapper string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			gw := &http.Server{Handler: server.NewAnthropicHandler(fixtureAuth{}, svc)}
+			gw := &http.Server{Handler: server.NewAnthropicHandler(fixtureAuth{}, nil, svc)}
 			if client != "claude" {
 				gw.Handler = server.NewOpenAIHandler(fixtureAuth{}, nil, svc)
 			}
