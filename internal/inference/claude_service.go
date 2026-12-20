@@ -1,11 +1,11 @@
 package inference
 
 import (
-	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"net/http"
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
@@ -36,9 +36,7 @@ func (service *Service) ServeMessage(
 		response, request, principal, parsed.Model, estimatedWork, estimatedClaudeTokens(parsed, len(raw)), acceptedAt,
 		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream, parsed.translated.usesTools(), &parsed.translated, sessionAffinity(request, principal.APIKeyID, parsed.translated),
 		func(t catalog.DispatchTarget) ([]byte, error) {
-			c := parsed
-			c.translated.continuousUsage = t.Provider == catalog.ProviderVLLM
-			return rewriteClaudeRequest(c, t.UpstreamModelID)
+			return rewriteThinkingChat(parsed.translated, t, "")
 		},
 		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, _ string, now func() time.Time, track *InflightRecord) (responseObservation, error) {
 			return forwardClaudeResponse(response, upstream, parsed.Stream, publicName, now, track)

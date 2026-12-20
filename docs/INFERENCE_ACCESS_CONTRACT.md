@@ -331,10 +331,12 @@ Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。�
 
 ## 8.2 `POST /v1/messages` 首版兼容范围（工具扩展见 §8.3）
 
-Claude listener 的生成请求按 §7.2 核验版本和凭据，并把纯文本 Messages 语义翻译到后端 OpenAI-compatible Chat Completions：
+Claude listener 的生成请求按 §7.2 核验版本和凭据，并把支持的 Messages 内容翻译到后端 OpenAI-compatible Chat Completions：
 
 - strict JSON 最大 16 MiB；必需 `model`、1–1,000,000 的 `max_tokens` 和非空 `messages`。
-- `system` 只接受字符串；message 只接受 `user`、`assistant` 的字符串 `content`。文本 content blocks、图片、document、tool_use/tool_result、thinking、citations 和 beta 能力为规划，当前返回 400 而不静默降级。
+- `system` 支持字符串或文本块。消息支持 `user`、`assistant`，支持文本、图片、工具调用和结果，详见 §8.3。
+- Claude Desktop 的 `thinking.type` 支持 adaptive、enabled、disabled，`output_config.effort` 支持 low、medium、high、xhigh、max。按实际目标的推理规则转换，显式关闭与正档位冲突返回 400。不会伪造 Claude 思考块、签名或精确的推理预算。
+- 客户端函数工具的 `defer_loading` 作为加载提示，Chat Completions 直接携带当前请求声明的函数定义。工具结果里的 `tool_reference` 转为工具名称文本，不增加任何工具授权。服务端搜索工具及其他未支持的扩展字段返回 400。
 - 支持 `stream`、`temperature`、`top_p`、最多四项非空 `stop_sequences` 和受限 `metadata.user_id`；`top_k`、service_tier、container、mcp_servers 等未知或不可可靠翻译的字段返回 400。
 - 请求翻译为上游 `/v1/chat/completions`：system 成为首条 system message，`max_tokens`、采样参数、stop 与 user id 做等义字段映射；真实物理 model id 只存在于受限上游请求。
 - 非流式响应映射为 `type: message`、`role: assistant`、单个 text content block、逻辑 model name、stop reason/sequence 与 input/output usage；只接受一个文本 choice。对外 `id` 使用上游 id 的单向摘要派生为 `msg_…`，不原样暴露上游标识。

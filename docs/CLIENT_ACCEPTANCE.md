@@ -4,7 +4,12 @@
 
 Claude Code 的本地网关配置使用 Anthropic Messages、`ANTHROPIC_BASE_URL` 和 Claude scope 的 API Key；其专有功能不在本次验收范围。OpenCode、Cline、Aider 分开记录具体版本、所选适配器和实际覆盖；未安装、未运行、或仅查阅文档的客户端不标为已验证。
 
-Messages 可接受客户端发出的字面查询 `?beta=true`，及普通编码对话携带的三个协商标签：`claude-code-20250219`、`mid-conversation-system-2026-04-07`、`effort-2025-11-24`。这些标记只用于协商，不原样转发上游，也不放宽正文校验；不支持的显式功能（如 thinking、output_config、对话内 system role）、其他 beta 标签、重复标签或其他查询仍应拒绝。
+Messages 接受字面查询 `?beta=true` 和以下协商标记，每个最多一次。网关消费标记，转发前仍校验正文。其他标记、其他查询和混合凭据均拒绝。
+
+- `claude-code-20250219`、`mid-conversation-system-2026-04-07`、`effort-2025-11-24`
+- `interleaved-thinking-2025-05-14`、`tool-search-tool-2025-10-19`
+
+Claude Desktop 的 Gateway 使用 Anthropic 入口根地址。模型发现后须在桌面客户端发消息验证，连通性探测和自动标题请求都不含正式对话的完整参数。验收覆盖带 `thinking.type=adaptive`、`output_config.effort=medium`、`defer_loading` 和工具的流式请求。网关直接向模型提供本轮已声明的工具定义，客户端仍掌握工具执行权限。
 
 ## Claude Code 2.1.258（Linux x86-64，实测）
 

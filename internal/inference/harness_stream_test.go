@@ -139,7 +139,7 @@ func TestClaudeRequiredToolOptionsAndErrorResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := rewriteClaudeRequest(parsed, "physical")
+	raw, err := rewriteChatUpstreamRequest(parsed.translated, "physical")
 	if err != nil {
 		t.Fatal(err)
 	}

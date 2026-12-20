@@ -135,14 +135,15 @@ func validAnthropicBetas(values []string) bool {
 	if len(values) == 0 {
 		return true
 	}
-	if len(values) != 1 || len(values[0]) > 128 {
+	if len(values) != 1 || len(values[0]) > 256 {
 		return false
 	}
 	seen := map[string]bool{}
 	for _, item := range strings.Split(values[0], ",") {
 		item = strings.TrimSpace(item)
 		switch item {
-		case "claude-code-20250219", "mid-conversation-system-2026-04-07", "effort-2025-11-24":
+		case "claude-code-20250219", "mid-conversation-system-2026-04-07", "effort-2025-11-24",
+			"interleaved-thinking-2025-05-14", "tool-search-tool-2025-10-19":
 		default:
 			return false
 		}
