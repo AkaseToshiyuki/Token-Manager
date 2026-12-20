@@ -1,5 +1,9 @@
 # 发行记录
 
+## 0.2.19
+
+- 修复 Claude Desktop 发现模型后发送消息返回 400 的问题。支持交错思考和工具搜索协商标记，转换自适应思考、推理档位和延迟加载的函数工具。
+
 ## 0.2.18
 
 - Anthropic 入口增加模型列表、详情和分页。默认将 `claude-compat@xulab-flash` 映射到 `DeepSeek-Flash`，可通过 `listeners.anthropic.model_aliases` 调整。OpenAI 入口保持原名。
