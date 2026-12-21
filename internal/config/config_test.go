@@ -399,3 +399,20 @@ func TestAnthropicWebSearchPort(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAnthropicSearchDependencyOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("listeners:\n  anthropic:\n    web_search_port: 9011\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"18888", "0", "80", "invalid", "65536"} {
+		c, err := load(path, func(k string) (string, bool) { return v, k == "TOKENMANAGER_ANTHROPIC_WEB_SEARCH_PORT" })
+		if v == "0" || v == "18888" {
+			if err != nil || strconv.Itoa(int(c.Listeners.Anthropic.WebSearchPort)) != v {
+				t.Fatalf("override %s: %v", v, err)
+			}
+		} else if err == nil {
+			t.Fatalf("bad port accepted: %s", v)
+		}
+	}
+}

@@ -111,3 +111,25 @@ listeners:
 ```
 
 反向代理需放行 `GET /v1/models`、`GET /v1/models/{id}` 和 `POST /v1/messages`。桌面端选 Gateway，填 Claude 根地址，不追加 `/v1`，鉴权选 `x-api-key` 或默认 Bearer。使用 Bearer 时必须保留 `anthropic-version` 头。共享端口缺少该头的 Bearer 模型查询属于 OpenAI。兼容别名指向原逻辑模型，列表的显示名仍标明真实模型。不要按原生 Claude 型号推断窗口、思考或工具能力。客户端的模型发现和实际会话需分别验证。
+
+### 将 SearXNG 作为 Claude Desktop 搜索依赖安装
+
+适用于 Linux x86_64、glibc 2.28 及以上、systemd 249 及以上。先以普通用户在构建机准备离线目录，需要 curl、tar、sha256sum、uv。脚本校验 SearXNG 源码、独立 CPython 和 Python 包的哈希。将 `bin/searxng` 与网关二进制及 scripts 一同交付，服务器无需 Docker、uv 或系统 Python 包。
+
+```bash
+make build
+make searxng
+sudo scripts/install.sh --skip-build --systemd yes --with-searxng
+```
+
+已安装 TokenManager 0.2.20 及以上且有自定义服务单元时，可单独运行 `sudo scripts/install-searxng.sh /opt/tokenmanager`，确认搜索可用后重启 tokenmanager。安装器使用独立的 tokenmanager-searxng.service 和 tokenmanager.service.d/60-searxng.conf。后者通过 `TOKENMANAGER_ANTHROPIC_WEB_SEARCH_PORT=18888` 覆盖 YAML 的 `listeners.anthropic.web_search_port`，不改动原配置。网关启动时尝试启动搜索，搜索故障不影响普通对话。省略安装选项保留现有状态。
+
+搜索只监听 `127.0.0.1:18888`。本机其他进程也可调用这个回环端口。启用前确认查询可以发给 360 搜索和 Yandex。请求仅包含模型生成的查询词，可能含用户数据。不要将端口映射到公网。使用 `/opt/tokenmanager/searxng-settings.yml` 选择引擎，安装器保留已有文件。更改后重启 tokenmanager-searxng。通过以下方式验收，实际搜索应返回 JSON 结果。
+
+```bash
+systemctl is-active tokenmanager-searxng tokenmanager
+curl -fsS http://127.0.0.1:18888/healthz
+curl -fsS http://127.0.0.1:18888/search -d 'format=json' --data-urlencode 'q=Go release history site:go.dev'
+```
+
+停用时移走专用的 60-searxng.conf，确认 YAML 没有另行启用搜索，执行 `systemctl daemon-reload`、`systemctl restart tokenmanager`、`systemctl disable --now tokenmanager-searxng`。升级前保留旧的离线目录、搜索设置、服务单元和网关备份。SearXNG 使用 AGPL-3.0，离线目录包含其源码和许可证。

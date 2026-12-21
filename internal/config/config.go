@@ -228,6 +228,14 @@ func applyEnvironment(cfg *Config, lookup envLookup) error {
 		}
 	}
 
+	const searchPort = "TOKENMANAGER_ANTHROPIC_WEB_SEARCH_PORT"
+	if value, ok := lookup(searchPort); ok {
+		port, err := strconv.ParseUint(value, 10, 16)
+		if err != nil {
+			return fmt.Errorf("parse %s: expected a port number", searchPort)
+		}
+		cfg.Listeners.Anthropic.WebSearchPort = uint16(port)
+	}
 	boolOverrides := []struct {
 		name   string
 		target *bool

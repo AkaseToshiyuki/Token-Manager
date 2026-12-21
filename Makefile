@@ -15,7 +15,7 @@ GO_PACKAGES := ./cmd/... ./internal/... ./migrations
 # Scoped serialization: deps must finish before consumers under make -j ci.
 .NOTPARALLEL: ci
 
-.PHONY: help deps dev fmt fmt-check lint test test-go test-web test-install test-race \
+.PHONY: help searxng deps dev fmt fmt-check lint test test-go test-web test-install test-race \
 	go-check web-install web-check web-build web-embed build check ci clean
 
 help: ## 显示可用命令
@@ -90,6 +90,9 @@ web-embed: web-build ## 准备供 Go embed 使用的管理面板资源
 	rm -rf -- internal/webui/dist
 	mkdir -p internal/webui/dist
 	cp -R -- $(WEB_DIR)/dist/. internal/webui/dist/
+
+searxng: ## 生成 Claude 联网搜索离线依赖
+	./scripts/prepare-searxng.sh
 
 build: web-embed ## 构建包含管理面板资源的 TokenManager 二进制
 	mkdir -p $(BIN_DIR)
