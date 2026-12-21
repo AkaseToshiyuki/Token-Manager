@@ -167,13 +167,15 @@ func TestLongTranslatedTextPreservesMarkup(t *testing.T) {
 
 func TestSizeErrorAfterQueueHeartbeat(t *testing.T) {
 	for _, endpoint := range []metering.Endpoint{metering.EndpointChatCompletions, metering.EndpointMessages, metering.EndpointResponses} {
-		w := httptest.NewRecorder()
-		w.WriteHeader(http.StatusOK)
-		q := queueWriter{ResponseWriter: w, committed: true}
-		q.fail(endpoint, "request_too_large", "shorten input")
-		body := w.Body.String()
-		if !strings.Contains(body, "request_too_large") || strings.Contains(body, "server_error") || strings.Contains(body, "api_error") || strings.Contains(body, "[DONE]") {
-			t.Fatalf("unexpected error frame for %s", endpoint)
+		for _, code := range []string{"request_too_large", "image_limit_exceeded"} {
+			w := httptest.NewRecorder()
+			w.WriteHeader(http.StatusOK)
+			q := queueWriter{ResponseWriter: w, committed: true}
+			q.fail(endpoint, code, "shorten input")
+			body := w.Body.String()
+			if !strings.Contains(body, code) || !strings.Contains(body, "shorten input") || strings.Contains(body, "server_error") || strings.Contains(body, "api_error") || strings.Contains(body, "[DONE]") {
+				t.Fatalf("unexpected %s error frame for %s", code, endpoint)
+			}
 		}
 	}
 }

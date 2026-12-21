@@ -10,6 +10,7 @@ import (
 )
 
 type TargetPolicy struct {
+	// Deprecated: retained for round trips of existing policies. Only the backend enforces image counts.
 	MaxImages    int             `json:"max_images,omitempty"`
 	MaxVideos    int             `json:"max_videos,omitempty"`
 	Tags         []string        `json:"tags,omitempty"`

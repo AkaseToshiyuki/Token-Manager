@@ -203,6 +203,9 @@ func (service *Service) proxyInference(
 			return
 		}
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
+		if code == "image_limit_exceeded" {
+			message += " This request contains " + strconv.Itoa(chat.media.imageCount) + " images including history."
+		}
 		if queue.committed {
 			queue.fail(endpoint, code, message)
 			return
@@ -573,8 +576,6 @@ func (service *Service) writeDispatchError(
 	writeError protocolErrorWriter,
 ) {
 	switch {
-	case errors.Is(err, catalog.ErrImageLimit):
-		writeError(response, request, 400, "image_limit_exceeded", "Image count exceeds the per-request limit for eligible targets.")
 	case errors.Is(err, catalog.ErrVideoLimit):
 		writeError(response, request, 400, "video_limit_exceeded", "Video count exceeds the per-request limit for eligible targets.")
 	case errors.Is(err, catalog.ErrVideoUnavailable):

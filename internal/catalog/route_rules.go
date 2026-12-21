@@ -121,43 +121,32 @@ func (model DispatchModel) ResolveRules(input RouteRequest) (DispatchModel, int,
 		if len(eligible) == 0 {
 			return model, i + 1, ErrLogicalModelUnavailable
 		}
-		return model.withMediaLimits(input, i+1)
+		return model.withVideoLimit(input.VideoCount, i+1)
 	}
-	return model.withMediaLimits(input, 0)
+	return model.withVideoLimit(input.VideoCount, 0)
 }
 
-// Apply the matched route's limits before scheduling, including on lease refresh.
-func (model DispatchModel) withMediaLimits(input RouteRequest, rule int) (DispatchModel, int, error) {
-	if input.ImageCount == 0 && input.VideoCount == 0 {
+// Only video counts constrain routing. The inference engine owns image limits.
+func (model DispatchModel) withVideoLimit(count, rule int) (DispatchModel, int, error) {
+	if count == 0 {
 		return model, rule, nil
 	}
 	var eligible []DispatchTarget
-	var acceptsImageCount bool
 	for _, t := range model.Targets {
 		var policy TargetPolicy
 		if t.PolicyJSON != "" && json.Unmarshal([]byte(t.PolicyJSON), &policy) != nil {
 			continue
 		}
-		if policy.MaxImages == 0 {
-			policy.MaxImages = 16
-		}
 		if policy.MaxVideos == 0 {
 			policy.MaxVideos = 1
 		}
-		if input.ImageCount > policy.MaxImages {
-			continue
-		}
-		acceptsImageCount = true
-		if input.VideoCount <= policy.MaxVideos {
+		if count <= policy.MaxVideos {
 			eligible = append(eligible, t)
 		}
 	}
 	model.Targets = eligible
 	if len(eligible) > 0 {
 		return model, rule, nil
-	}
-	if !acceptsImageCount {
-		return model, rule, ErrImageLimit
 	}
 	return model, rule, ErrVideoLimit
 }

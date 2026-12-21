@@ -364,7 +364,7 @@ JSON 和 SSE 使用 `server_tool_use`、`web_search_tool_result` 和来源摘要
 
 #### OpenAI Chat 图片输入
 
-Chat Completions 的 user 消息可混排文本、内联 `image_url`（PNG、JPEG、WebP、GIF）和 `video_url`（base64 MP4）。保持原顺序。整包最多 16 MiB；仅接受内联媒体。按每条请求的全部历史统计图像和视频数。目标须明确支持所需的每种能力（`vision`、`video`），路由目标的显式声明优先于模型发现。目标策略 `max_images`、`max_videos` 为每请求上限，省略时分别为 16、1。超限在派发前返回 400。媒体正文不入日志或账本，最终 Token 用量使用上游计量。
+Chat Completions 的 user 消息可混排文本、内联 `image_url`（PNG、JPEG、WebP、GIF）和 `video_url`（base64 MP4）。保持原顺序。整包最多 16 MiB；仅接受内联媒体。按每条请求的全部历史统计图像和视频数。目标须明确支持所需的每种能力（`vision`、`video`），路由目标的显式声明优先于模型发现。图片数量上限由后端决定，路由器不按张数筛选或删图。旧策略字段 `max_images` 仅保留读写兼容。视频仍按目标策略 `max_videos` 检查，省略时为 1。Chat、Responses 和 Messages 收到可识别的图片数量超限错误时，保留上游 400 或 422，返回 `image_limit_exceeded`、实际发送的图片数及后端明确给出的上限，不推测上限或回显原始错误。已开始排队推流的请求使用现有流内错误事件。媒体正文不入日志或账本，最终 Token 用量使用上游计量。
 
 上游结构化的上下文超限、输出预算超限、媒体参数错误等可识别输入错误返回 4xx 和固定的脱敏原因。凭据错误、目标配置错误与无法归因的拒绝保留网关错误语义。
 
