@@ -18,7 +18,9 @@ Claude Desktop 的 Gateway 使用 Anthropic 入口根地址。模型发现后须
 - 网页抓取：Claude 标签页由桌面端访问网页。按需在桌面端托管设置加入 `"coworkEgressAllowedHosts": ["go.dev"]`，重启后测试该域名和未放行域名。重定向目标也须获准。Code 标签页使用独立策略。
 - 上下文：模型详情的 `max_input_tokens` 来自逻辑模型的上下文长度。对于未识别的别名，按[官方窗口规则](https://claude.com/docs/third-party/claude-desktop/gateway-context-window)核对客户端实际窗口。不能仅依据模型发现结果推断自动压缩阈值。
 
-专项实测在隔离桌面和候选网关上进行。工具发现、技能列表、文件查找及网页抓取使用受控模型应答。网页搜索使用真实 DeepSeek-Flash 和固定的本地搜索结果，验证了流式工具调用及结果续轮。公网搜索质量和生产环境配置另行验收。
+本地专项测试用受控模型应答验证了工具发现、技能列表、文件查找及网页抓取。
+
+0.2.20 部署验收另用隔离的官方桌面客户端，通过公网 HTTPS 入口访问 DeepSeek-Flash 和[集成安装的 SearXNG](DEPLOYMENT.md#将-searxng-作为-claude-desktop-搜索依赖安装)。WebSearch 返回了真实网页来源，同一会话用 WebFetch 读取首条结果，返回的版本和日期与来源一致。含客户端辅助调用在内，8 次 Claude 请求均为 HTTP 200，均只派发一次。测试设备单独放行了目标域名，其他设备的网页抓取仍受各自策略约束。
 
 ## Claude Code 2.1.258（Linux x86-64，实测）
 
