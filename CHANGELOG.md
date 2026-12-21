@@ -1,5 +1,10 @@
 # 发行记录
 
+## 0.2.22
+
+- Chat Completions、Responses 和 Claude Messages 的请求体上限从 16 MiB 提高到 256 MiB，包含历史与 Base64 编码的媒体。协议转换后最多 257 MiB。
+- 图片张数仍由后端决定。请求体超限时返回 HTTP 413 和 `request_too_large`，并标明对应阶段的大小限制。
+
 ## 0.2.21
 
 - 图片张数由推理后端决定。路由保留视觉能力检查，旧的 `max_images` 配置不再拦截请求。
