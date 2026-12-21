@@ -1,10 +1,10 @@
 # TokenManager
 
-本工作树版本：**0.2.4**。[OpenCode 接入](docs/CLIENT_ACCEPTANCE.md#opencode-与本地-glm-路由) · [ZCode 接入](docs/HARNESS_INTEROP.md#zcode-与本地-glm-路由)。使用 `tokenmanager --version` 检查已安装版本；变更见 [CHANGELOG.md](CHANGELOG.md)。见[七客户端、五后端的验收矩阵与部署门禁](docs/MAINSTREAM_INTEROP.md)及 [DSH 窗口更新步骤](docs/DSH_CONTEXT_WINDOW.md)。
+本工作树版本：**0.2.20**。[OpenCode 接入](docs/CLIENT_ACCEPTANCE.md#opencode-与本地-glm-路由) · [ZCode 接入](docs/HARNESS_INTEROP.md#zcode-与本地-glm-路由)。使用 `tokenmanager --version` 检查已安装版本；变更见 [CHANGELOG.md](CHANGELOG.md)。见[七客户端、五后端的验收矩阵与部署门禁](docs/MAINSTREAM_INTEROP.md)及 [DSH 窗口更新步骤](docs/DSH_CONTEXT_WINDOW.md)。
 
 TokenManager 是一个面向 llama.cpp、vLLM、SGLang 和通用 OpenAI-compatible 推理服务的本地模型网关。它负责后端模型发现、健康监测、请求排队、负载路由、协议适配、API Key 鉴权、用量统计、计费与告警。
 
-> 当前状态：工程可构建和本地安装运行，已提供安全的首次 Owner、多个加密后端、provider/模型发现、证据化能力元数据、主动健康监测与熔断、逻辑路由池管理、可按需查看的 API Key、OpenAI/Claude 文本与客户端函数调用 JSON/SSE、0–10 严格优先队列、API Key 并发/RPM/TPM/日月 Token 限额、预测完成时间负载选择与实时压力快照 Web、可信 usage/性能统计 Web、版本化定价与 Key 绑定 Web、实时账本、幂等内部账单/CSV，以及可持久恢复的后端 incident、加密 SMTP 配置、异步重试邮件与告警 Web。服务端工具/多模态、能力手工覆盖、上游引擎指标、队列公平扩展和预计算聚合仍是规划。
+> 当前状态：工程可构建和本地安装运行，已提供安全的首次 Owner、多个加密后端、provider/模型发现、证据化能力元数据、主动健康监测与熔断、逻辑路由池管理、可按需查看的 API Key、OpenAI/Claude 文本与客户端函数调用 JSON/SSE、0–10 严格优先队列、API Key 并发/RPM/TPM/日月 Token 限额、预测完成时间负载选择与实时压力快照 Web、可信 usage/性能统计 Web、版本化定价与 Key 绑定 Web、实时账本、幂等内部账单/CSV，以及可持久恢复的后端 incident、加密 SMTP 配置、异步重试邮件与告警 Web。[Claude Desktop 联网搜索](docs/DEPLOYMENT.md#将-searxng-作为-claude-desktop-搜索依赖安装)可选安装。其他服务端工具、能力手工覆盖、上游引擎指标、队列公平扩展和预计算聚合仍是规划。
 
 ## V1 目标
 
