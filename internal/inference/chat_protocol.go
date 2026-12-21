@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	maximumRequestBytes     = 16 << 20
+	maximumRequestBytes     = upstreamhttp.MaxClientInferenceBodyBytes
 	maximumMessages         = 1024
 	maximumMessageNameBytes = 64
 	maximumStopSequences    = 4
@@ -118,10 +118,14 @@ func readInferenceBody(request *http.Request) ([]byte, error) {
 	if request.ContentLength > maximumRequestBytes {
 		return nil, &requestSizeError{"content_length", request.ContentLength, maximumRequestBytes}
 	}
-	raw, err := io.ReadAll(io.LimitReader(request.Body, maximumRequestBytes+1))
-	if len(raw) > maximumRequestBytes {
+	return readBoundedInferenceBody(request.Body, maximumRequestBytes)
+}
+
+func readBoundedInferenceBody(body io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if int64(len(raw)) > limit {
 		clear(raw)
-		return nil, &requestSizeError{"read", int64(len(raw)), maximumRequestBytes}
+		return nil, &requestSizeError{"read", int64(len(raw)), limit}
 	}
 	if err != nil || len(raw) == 0 {
 		clear(raw)
@@ -273,10 +277,14 @@ func rewriteChatModel(request chatRequest, upstreamModel string) ([]byte, error)
 	}
 	request.PromptCacheKey = ""
 	request.Model = upstreamModel
+	return encodeChatBody(request, upstreamhttp.MaxInferenceBodyBytes)
+}
+
+func encodeChatBody(request chatRequest, limit int) ([]byte, error) {
 	encoded, err := marshalUpstreamJSON(request)
-	if len(encoded) > upstreamhttp.MaxInferenceBodyBytes {
+	if len(encoded) > limit {
 		clear(encoded)
-		return nil, &requestSizeError{"rewrite", int64(len(encoded)), upstreamhttp.MaxInferenceBodyBytes}
+		return nil, &requestSizeError{"rewrite", int64(len(encoded)), int64(limit)}
 	}
 	if err != nil || len(encoded) == 0 {
 		clear(encoded)

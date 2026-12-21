@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,7 +17,18 @@ import (
 )
 
 func TestImageLimitOwnedByBackend(t *testing.T) {
-	url := visionPNG(t, 8)
+	testImageHistory(t, visionPNG(t, 8), false)
+}
+
+func TestLargeImageHistory(t *testing.T) {
+	if os.Getenv("TOKENMANAGER_TEST_LARGE_BODIES") != "1" {
+		t.Skip("set TOKENMANAGER_TEST_LARGE_BODIES=1 for full-size multi-image forwarding")
+	}
+	testImageHistory(t, visionPNG(t, 440), true)
+}
+
+func testImageHistory(t *testing.T, url string, large bool) {
+	t.Helper()
 	chatPart := imageBlock(url)
 	responsePart := fmt.Sprintf(`{"type":"input_image","image_url":%q}`, url)
 	claudePart := fmt.Sprintf(`{"type":"image","source":{"type":"base64","media_type":"image/png","data":%q}}`, strings.SplitN(url, ",", 2)[1])
@@ -32,10 +44,16 @@ func TestImageLimitOwnedByBackend(t *testing.T) {
 		{"responses", responsePart, 257, 256},
 		{"claude", claudePart, 257, 256},
 	} {
+		if large && (tc.count < 256 || tc.limit != 256) {
+			continue
+		}
 		t.Run(fmt.Sprintf("%s_%d_of_%d", tc.name, tc.count, tc.limit), func(t *testing.T) {
 			var calls atomic.Int32
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
+				if large && r.ContentLength < 255<<20 {
+					t.Errorf("translated history only %d bytes", r.ContentLength)
+				}
 				var req chatRequest
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					t.Error(err)
@@ -88,6 +106,14 @@ func TestImageLimitOwnedByBackend(t *testing.T) {
 				serve = svc.ServeResponses
 			case "claude":
 				serve = svc.ServeMessage
+			}
+			if large {
+				// Pad an existing history turn to reach exactly 256 MiB on the wire.
+				padding := (256 << 20) - len(body)
+				body = strings.Replace(body, `"content":"ok"`, `"content":"ok`+strings.Repeat("x", padding)+`"`, 1)
+				if len(body) != 256<<20 {
+					t.Fatalf("size=%d", len(body))
+				}
 			}
 			req := httptest.NewRequest("POST", "/", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")

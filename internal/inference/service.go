@@ -123,9 +123,10 @@ func (service *Service) sizeFailure(r *http.Request, size *requestSizeError) (in
 	if service.logger != nil {
 		service.logger.WarnContext(r.Context(), "inference request too large", "request_id", server.RequestID(r.Context()), "stage", size.stage, "bytes", size.size, "limit_bytes", size.limit)
 	}
-	message := "The request exceeds the 16 MiB limit."
+	limit := strconv.FormatInt(size.limit>>20, 10) + " MiB"
+	message := "The request exceeds the " + limit + " limit."
 	if size.stage == "rewrite" {
-		message = "The translated request exceeds the 17 MiB limit. Shorten the conversation or tool results."
+		message = "The translated request exceeds the " + limit + " limit. Shorten the conversation or tool results."
 	}
 	return http.StatusRequestEntityTooLarge, "request_too_large", message
 }
@@ -150,7 +151,7 @@ func (service *Service) ServeChat(
 		writeChatError(response, status, code, message)
 		return
 	}
-	defer clear(raw)
+	clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedChatTokens(parsed, len(raw)), acceptedAt,
 		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(), &parsed, sessionAffinity(request, principal.APIKeyID, parsed),

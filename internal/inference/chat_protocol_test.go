@@ -2,6 +2,7 @@ package inference
 
 import (
 	"bytes"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -84,8 +85,8 @@ func TestReadChatRequestRejectsUnsupportedOrAmbiguousShapes(t *testing.T) {
 }
 
 func TestReadChatRequestEnforcesBodyLimitAndWorkCap(t *testing.T) {
-	large := strings.Repeat("x", maximumRequestBytes+1)
-	request := httptest.NewRequest("POST", "http://tokenmanager.test/v1/chat/completions", strings.NewReader(large))
+	request := httptest.NewRequest("POST", "http://tokenmanager.test/v1/chat/completions", http.NoBody)
+	request.ContentLength = maximumRequestBytes + 1
 	request.Header.Set("Content-Type", "application/json")
 	if _, _, _, err := readChatRequest(request); err == nil {
 		t.Fatal("oversized request was accepted")

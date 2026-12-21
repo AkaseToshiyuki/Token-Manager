@@ -28,7 +28,7 @@ func (service *Service) ServeMessage(
 		writeClaudeInferenceError(response, request, status, code, message)
 		return
 	}
-	defer clear(raw)
+	clear(raw)
 	var responder claudeResponder
 	if parsed.searchOnly() {
 		if service.claudeSearch == nil {

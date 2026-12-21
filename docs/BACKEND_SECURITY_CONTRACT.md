@@ -143,7 +143,7 @@ DNS 解析和连接必须同时执行策略，不能只在保存时检查：
 推理代理复用 3.1–3.4 节的 canonical origin、逐连接 DNS/IP 校验、禁用环境代理、系统 CA、禁止重定向和凭据边界，但与短时 ProbeClient 使用独立 Transport/连接池：
 
 - 首个实现只允许代码内固定的 `POST /v1/chat/completions`，不接受 query、fragment 或调用方提供的任意 header/path。
-- 客户端 JSON 请求体为 1 字节至 16 MiB，上游重写后最多 17 MiB；协议层先完成 strict JSON 校验和 model 重写，再把 byte slice 借给传输层。
+- 客户端 JSON 请求体为 1 字节至 256 MiB，上游重写后最多 257 MiB；协议层先完成 strict JSON 校验和 model 重写，再把 byte slice 借给传输层。
 - 调用方 context 必须带未来 deadline，且剩余时间不超过 10 分钟；取消或 deadline 必须关闭上游请求与响应体。
 - DNS、connect、TLS 上限继续分别为 2/2/3 秒；推理专用 response header 上限为 10 分钟，实际仍受调用方更早 deadline 限制。
 - 响应体不在传输层缓存，只在回调生命周期内借用 `io.Reader`；协议层负责 JSON/SSE 单事件边界、总响应上限和脱敏 model 重写。
