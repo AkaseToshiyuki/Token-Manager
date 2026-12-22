@@ -5122,15 +5122,21 @@ select:focus-visible {
   padding: 0;
   border: 0;
 }
-.billing-key-filter,
-.billing-key-summary {
+.billing-key-filter {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 0.65rem;
-  margin: 1rem 0;
+  font-size: 14px;
+  color: var(--muted);
 }
 .billing-key-filter select {
+  padding: 8px 28px 8px 12px;
+  color: var(--ink);
+  background: var(--paper);
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  width: 260px;
   max-width: 100%;
 }
 .key-card__meta dd {

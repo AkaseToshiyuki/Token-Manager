@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/auth"
 	"github.com/AkaseToshiyuki/TokenManager/internal/billing"
@@ -139,6 +140,7 @@ func (handler *handler) registerPricingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/admin/v1/pricing-plans/{id}", handler.deletePricingPlan)
 	mux.HandleFunc("POST /api/admin/v1/pricing-plans/{id}/versions", handler.createPricingVersion)
 	mux.HandleFunc("GET /api/admin/v1/pricing-assignments", handler.listPricingAssignments)
+	mux.HandleFunc("GET /api/admin/v1/billing-insights", handler.billingInsights)
 	mux.HandleFunc("GET /api/admin/v1/billing-subjects", handler.listBillingSubjects)
 	mux.HandleFunc("POST /api/admin/v1/api-keys/{id}/pricing", handler.setPricingAssignment)
 	mux.HandleFunc("GET /api/admin/v1/money-budgets/{key}/{currency}", handler.moneyBudget)
@@ -152,6 +154,7 @@ func (handler *handler) registerPricingRoutes(mux *http.ServeMux) {
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-plans/{id}", "GET, PATCH, DELETE", http.MethodGet, http.MethodPatch, http.MethodDelete)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-plans/{id}/versions", "POST", http.MethodPost)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/pricing-assignments", "GET", http.MethodGet)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/billing-insights", "GET", http.MethodGet)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/billing-subjects", "GET", http.MethodGet)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/api-keys/{id}/pricing", "POST", http.MethodPost)
 	registerBackendMethodFallbacks(mux, "/api/admin/v1/invoices", "GET, POST", http.MethodGet, http.MethodPost)
@@ -467,4 +470,23 @@ func (h *handler) moneyBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, b)
+}
+
+func (handler *handler) billingInsights(w http.ResponseWriter, r *http.Request) {
+	if _, err := handler.authorizeOwnerRead(r); err != nil {
+		handler.writeAPIKeyAuthError(w, err)
+		return
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q) != 1 || len(q["api_key_id"]) != 1 {
+		handler.writePricingError(w, billing.ErrInvalidInput)
+		return
+	}
+	report, err := handler.billing.Insights(r.Context(), q.Get("api_key_id"))
+	if err != nil {
+		handler.writePricingError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, report)
 }

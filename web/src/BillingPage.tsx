@@ -1,6 +1,4 @@
 import {
-  getUsageReport,
-  type UsageMetrics,
   type APIKeyResource,
   type BillingSubject,
   type Invoice,
@@ -28,6 +26,7 @@ import {
 import { decimalMicros, formatNanoRate, parseNanoRate } from './money';
 import { type FormEvent, Fragment, useCallback, useMemo, useState } from 'react';
 import { usePagePolling, withSignal } from './pagePolling';
+import BillingInsights from './BillingInsights';
 import InvoiceAdjustmentEditor from './InvoiceAdjustmentEditor';
 import MoneyBudgetEditor from './MoneyBudgetEditor';
 import {
@@ -330,28 +329,7 @@ export default function BillingPage() {
   const [detailKey, setDetailKey] = useState(
     () => new URLSearchParams(window.location.hash.split('?')[1]).get('key') ?? '',
   );
-  const [detail, setDetail] = useState<UsageMetrics | null>(null),
-    [detailError, setDetailError] = useState('');
-  usePagePolling(
-    async (signal) => {
-      const to = Date.now();
-      try {
-        const report = await getUsageReport(
-          { from: to - 86400000, to, bucket: 'hour', api_key_id: detailKey },
-          undefined,
-          signal,
-        );
-        if (!signal.aborted) {
-          setDetail(report.summary);
-          setDetailError('');
-        }
-      } catch (err) {
-        if (!signal.aborted) setDetailError(adminErrorMessage(err));
-      }
-    },
-    detailKey,
-    Boolean(detailKey),
-  );
+  const [refreshID, setRefreshID] = useState(0);
   const [invoices, setInvoices] = useState<Invoice[] | null>(null);
   const [editing, setEditing] = useState<PricingPlan | null | undefined>(undefined);
   const [renamingPlan, setRenamingPlan] = useState('');
@@ -361,7 +339,7 @@ export default function BillingPage() {
   const [loading, setLoading] = useState(true);
   const [savingKey, setSavingKey] = useState('');
   const now = Date.now();
-  const [invoiceKey, setInvoiceKey] = useState('');
+  const [invoiceKey, setInvoiceKey] = useState(detailKey);
   const [invoiceCurrency, setInvoiceCurrency] = useState('CNY');
   const [periodStart, setPeriodStart] = useState(localInput(now - 30 * 24 * 60 * 60_000));
   const [periodEnd, setPeriodEnd] = useState(localInput(now - 60_000));
@@ -698,7 +676,10 @@ export default function BillingPage() {
           <button
             className="button button--secondary"
             type="button"
-            onClick={refreshPage}
+            onClick={() => {
+              refreshPage();
+              setRefreshID((v) => v + 1);
+            }}
             disabled={loading}
           >
             <RefreshCw size={16} />
@@ -720,6 +701,31 @@ export default function BillingPage() {
           {error}
         </div>
       )}
+      <label className="billing-key-filter">
+        账单筛选{' '}
+        <select
+          aria-label="账单筛选"
+          value={detailKey}
+          onChange={(e) => {
+            const id = e.target.value;
+            setDetailKey(id);
+            if (id) setInvoiceKey(id);
+            window.history.replaceState(
+              null,
+              '',
+              '#/billing' + (id ? '?key=' + encodeURIComponent(id) : ''),
+            );
+          }}
+        >
+          <option value="">全部 Key</option>
+          {billingSubjects?.map((k) => (
+            <option key={k.id} value={k.id}>
+              {k.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {detailKey && <BillingInsights key={detailKey} keyID={detailKey} refreshID={refreshID} />}
       {editing !== undefined && models && plans && (
         <PricingEditor
           key={editing?.id ?? 'new'}
@@ -884,45 +890,6 @@ export default function BillingPage() {
             {generating ? '生成中…' : '生成账单'}
           </button>
         </form>
-        <label className="billing-key-filter">
-          账单筛选{' '}
-          <select
-            aria-label="账单筛选"
-            value={detailKey}
-            onChange={(e) => {
-              setDetail(null);
-              setDetailError('');
-              setDetailKey(e.target.value);
-            }}
-          >
-            <option value="">全部 Key</option>
-            {billingSubjects?.map((k) => (
-              <option key={k.id} value={k.id}>
-                {k.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        {detailKey && (
-          <div className="billing-key-summary" aria-label="Key 近 24 小时用量">
-            <strong>近 24 小时</strong>
-            {detailError ? (
-              <span role="alert">{detailError}</span>
-            ) : detail ? (
-              <>
-                <span>
-                  计量 {detail.metered_requests.toLocaleString()} / 总{' '}
-                  {detail.requests.toLocaleString()} 请求
-                </span>
-                <span>成功 {detail.succeeded.toLocaleString()}</span>
-                <span>输入 {detail.input_tokens.toLocaleString()} Token</span>
-                <span>输出 {detail.output_tokens.toLocaleString()} Token</span>
-              </>
-            ) : (
-              <span>读取中…</span>
-            )}
-          </div>
-        )}
         <div className="management-table-wrap">
           <table className="management-table">
             <thead>

@@ -2584,3 +2584,58 @@ export async function keyPrefixSettings(
     return invalidAPIKeyResponse();
   return body as unknown as PrefixSettings;
 }
+
+export interface BillingHour {
+  hour: number;
+  window_days: 1 | 30 | 112;
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  currency: string;
+  input_micros: string;
+  output_micros: string;
+}
+
+export interface BillingReport {
+  from: number;
+  to: number;
+  requests_24h: number;
+  metered_24h: number;
+  succeeded_24h: number;
+  hours: BillingHour[];
+}
+
+export async function getBillingInsights(key: string, signal: AbortSignal): Promise<BillingReport> {
+  const body = await request(
+    '/api/admin/v1/billing-insights?api_key_id=' + encodeURIComponent(key),
+    { method: 'GET', cache: 'no-store', signal },
+  );
+  if (
+    !isRecord(body) ||
+    !nonnegativeInteger(body.from) ||
+    !nonnegativeInteger(body.to) ||
+    body.to <= body.from ||
+    body.to - body.from > 112 * 86400000 ||
+    ![body.requests_24h, body.succeeded_24h, body.metered_24h].every(nonnegativeInteger) ||
+    !Array.isArray(body.hours) ||
+    !body.hours.every(
+      (row: unknown) =>
+        isRecord(row) &&
+        nonnegativeInteger(row.hour) &&
+        row.hour % 3600000 === 0 &&
+        [1, 30, 112].includes(Number(row.window_days)) &&
+        typeof row.window_days === 'number' &&
+        [row.requests, row.input_tokens, row.output_tokens, row.cached_input_tokens].every(
+          nonnegativeInteger,
+        ) &&
+        typeof row.currency === 'string' &&
+        /^(?:[A-Z]{3})?$/.test(row.currency) &&
+        [row.input_micros, row.output_micros].every(
+          (n) => typeof n === 'string' && /^\d{1,19}$/.test(n),
+        ),
+    )
+  )
+    return invalidUsageResponse();
+  return body as unknown as BillingReport;
+}
