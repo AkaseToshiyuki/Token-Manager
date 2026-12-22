@@ -252,3 +252,43 @@ func TestPerformanceSharedTargetSessions(t *testing.T) {
 	}
 	t.Fatal("missing backend")
 }
+
+func TestPerformanceCacheHitWeightedByInput(t *testing.T) {
+	f := newUsageHTTPFixture(t)
+	defer f.database.Close()
+	db := f.database.DB()
+	// Existing request has five uncached tokens. Add fifteen fully cached
+	// tokens in another request, so the fraction is 75%, not 50%.
+	for _, stmt := range []string{
+		`INSERT INTO logical_requests(id,api_key_id,api_key_revision,protocol,endpoint,logical_model_id,priority,status,
+ accepted_at,queued_at,completed_at,http_status,attempt_count,input_tokens,output_tokens,total_tokens,usage_source,usage_accuracy,finalization_digest)
+ SELECT 'hit',api_key_id,api_key_revision,protocol,endpoint,logical_model_id,priority,status,
+ accepted_at,queued_at,completed_at,http_status,0,15,0,15,usage_source,usage_accuracy,zeroblob(32) FROM logical_requests`,
+		`INSERT INTO usage_records(request_id,api_key_id,logical_model_id,backend_id,physical_model_id,input_tokens,output_tokens,total_tokens,cached_input_tokens,source,accuracy,recorded_at)
+ SELECT 'hit',api_key_id,logical_model_id,backend_id,physical_model_id,15,0,15,15,source,accuracy,recorded_at FROM usage_records`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo, err := catalog.NewRepository(db, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewPerformanceMonitor(repo, scheduler.NewBroker(), nil)
+	a, err := m.collect(t.Context(), f.now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.collect(t.Context(), f.now.Add(61*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	series := performanceSeries([]*performanceFrame{&a, &b})
+	for _, r := range series.Resources {
+		h := r.History.CacheHit
+		if h[0] == nil || *h[0] != 75 || h[1] != nil {
+			t.Fatal("invalid cache series", r.ID, h)
+		}
+	}
+}
