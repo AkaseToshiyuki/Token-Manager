@@ -138,7 +138,7 @@ export default function UserBilling({
 }) {
   const billingSubjects = subjects.filter((k) => k.status === 'active' || k.last_usage_at);
 
-  const [invoiceKey, setInvoiceKey] = useState(() => {
+  const [selected, setInvoiceKey] = useState(() => {
     const link = new URLSearchParams(window.location.hash.split('?')[1]).get('key');
     if (link) return billingSubjects.some((k) => k.id === link) ? link : '';
     const active = billingSubjects.filter((k) => k.status === 'active');
@@ -149,6 +149,7 @@ export default function UserBilling({
       )?.id ?? ''
     );
   });
+  const invoiceKey = billingSubjects.some((k) => k.id === selected) ? selected : '';
   const [currency, setCurrency] = useState<string | null>(null);
   const invoiceCurrency = currency ?? assignments.get(invoiceKey)?.currency ?? 'CNY';
   const [periodStart, setPeriodStart] = useState(() => localInput(Date.now() - 30 * 86400000));
@@ -162,7 +163,7 @@ export default function UserBilling({
   }, []);
   useEffect(() => {
     clearPreview();
-  }, [refreshID, invoiceCurrency]);
+  }, [refreshID, invoiceCurrency, invoiceKey]);
   function clearPreview() {
     pending.current?.abort();
     setResult(null);

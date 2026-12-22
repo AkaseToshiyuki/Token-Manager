@@ -170,7 +170,7 @@ function UsageChart({ report }: { report: UsageReport }) {
       <div className="usage-chart-scroll" tabIndex={0} role="region" aria-label="用量趋势">
         <div
           className="usage-chart"
-          style={{ minWidth: report.series.length * 8 }}
+          style={{ minWidth: Math.max(report.series.length * 8, showDate ? 460 : 320) }}
           role="group"
           aria-label="所选时间窗口的 Token 用量柱状图"
         >

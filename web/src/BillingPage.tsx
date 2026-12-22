@@ -202,10 +202,7 @@ function PricingEditor({
               value={cachedRate}
               onChange={(event) => setCachedRate(event.target.value)}
             />
-            <small className="form-hint">
-              缓存命中输入价的折扣范围：留空表示命中部分按输入价计价（无折扣）；填 0
-              表示缓存命中免费；最多 3 位小数。
-            </small>
+            <small className="form-hint">填 0 免费，最多 3 位小数。 </small>
           </label>
         </div>
         <label className="management-check">
@@ -387,11 +384,7 @@ export default function BillingPage() {
   };
 
   const removePlan = async (plan: PricingPlan) => {
-    if (
-      !window.confirm(
-        `确定删除价格方案「${plan.name}」？该操作不可恢复；若存在历史版本与账单引用，服务端会拒绝并提示改用归档。`,
-      )
-    ) {
+    if (!window.confirm(`确定删除价格方案「${plan.name}」？删除后无法恢复。`)) {
       return;
     }
     setPlanBusy(plan.id);
@@ -601,7 +594,7 @@ export default function BillingPage() {
         ) : activePlans.length === 0 && archivedPlans.length === 0 ? (
           <p className="management-empty">尚未创建价格方案。</p>
         ) : activePlans.length === 0 ? (
-          <p className="management-empty">没有生效中的价格方案；已归档方案见下方。</p>
+          <p className="management-empty">暂无生效方案</p>
         ) : (
           <div className="management-cards">{activePlans.map((plan) => planCard(plan, false))}</div>
         )}
@@ -613,9 +606,6 @@ export default function BillingPage() {
               <h2>已归档方案</h2>
             </div>
           </div>
-          <p className="management-empty">
-            归档方案保留历史版本与账单可核对性，不能创建新版本或被新指派；恢复时如与生效方案重名会被拒绝。
-          </p>
           <div className="management-cards">
             {archivedPlans.map((plan) => planCard(plan, true))}
           </div>

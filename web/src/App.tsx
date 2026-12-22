@@ -1,3 +1,4 @@
+import { useTheme } from './theme';
 import { RefreshSeconds, refreshChoices, useRefreshPreference } from './pagePolling';
 // appVersion 仅作为离线/旧后端的回退显示来源；实际显示优先取后端
 // server-info（见 ServerVersionProvider），web/package.json 不再是 UI 版本数据源。
@@ -16,6 +17,8 @@ import {
   LogIn,
   LogOut,
   Menu,
+  Moon,
+  Sun,
   RefreshCw,
   Route,
   Server,
@@ -298,6 +301,7 @@ function Sidebar({
 }
 
 function Header({
+  appearance,
   page,
   health,
   checkedAt,
@@ -309,6 +313,7 @@ function Header({
   seconds,
   onSeconds,
 }: {
+  appearance: ReturnType<typeof useTheme>;
   page: PageId;
   health: HealthState;
   checkedAt: Date | null;
@@ -321,6 +326,7 @@ function Header({
   onSeconds: (n: number) => void;
 }) {
   const displayVersion = useDisplayVersion();
+  const mode = appearance.theme === 'dark' ? '切换到浅色模式' : '切换到深色模式';
   const title =
     page === 'overview'
       ? '运行总览'
@@ -344,6 +350,15 @@ function Header({
         </div>
       </div>
       <div className="topbar__actions">
+        <button
+          className="icon-button theme-toggle"
+          type="button"
+          aria-label={mode}
+          title={mode}
+          onClick={appearance.toggle}
+        >
+          {appearance.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+        </button>
         <label className="refresh-choice">
           <RefreshCw size={14} aria-hidden="true" />
           <select
@@ -742,6 +757,7 @@ export default function App() {
 }
 
 function AppShell() {
+  const appearance = useTheme();
   const page = useHashPage();
   const preference = useRefreshPreference();
   const [auth, setAuth] = useState<AuthState>({ status: 'loading' });
@@ -944,6 +960,7 @@ function AppShell() {
       />
       <div className="app-main">
         <Header
+          appearance={appearance}
           seconds={preference.seconds}
           onSeconds={preference.change}
           page={activePage}
