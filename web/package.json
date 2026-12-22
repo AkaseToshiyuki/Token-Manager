@@ -1,7 +1,7 @@
 {
   "name": "tokenmanager-web",
   "private": true,
-  "version": "0.2.22",
+  "version": "0.2.23",
   "type": "module",
   "engines": {
     "node": ">=18.18.0",
