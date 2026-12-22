@@ -33,6 +33,7 @@ const pressure = {
   inflight: 1,
   times: [overview.generated_at - 1000, overview.generated_at],
   waiting_history: [2, 3],
+  failovers: [{ route_id: 'r', from: 'a', to: 'b', state: 'succeeded', at: overview.generated_at }],
   inflight_history: [0, 1],
   resources: [
     {
@@ -58,6 +59,9 @@ const pressure = {
     {
       kind: 'backend',
       id: 'b',
+      slots: 12,
+      sessions: 9,
+      cache_hit_pct: 81.25,
       input_tokens: 0,
       output_tokens: 0,
       history: {
@@ -135,6 +139,11 @@ describe('live overview', () => {
     expect(await screen.findByText('1 个待处理告警')).toBeTruthy();
     expect(screen.getAllByText('本地路由').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('空闲后端')).toBeTruthy();
+    expect(screen.getByText('a → 空闲后端')).toBeTruthy();
+    expect(screen.getByText('已切换')).toBeTruthy();
+    expect(screen.getByText('81.3%')).toBeTruthy();
+    expect(screen.getByText('0 / 12')).toBeTruthy();
+    expect(screen.getByText('绑定会话').parentElement?.textContent).toContain('9');
     expect(screen.getAllByRole('img', { name: '输入 Token/分最近一分钟趋势' })).toHaveLength(2);
     expect(within(screen.getByRole('region', { name: '性能监测' })).getByText('31')).toBeTruthy();
     expect(screen.getAllByText('12.5 tok/s').length).toBeGreaterThanOrEqual(1);

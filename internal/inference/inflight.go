@@ -12,11 +12,12 @@ import (
 // 响应正文或凭据。所有方法都可以在 nil 接收者上调用：测试里直接以
 // 结构体字面量构造 Service 时，在途观测自动退化为空操作。
 type InflightTracker struct {
-	mu       sync.Mutex
-	next     uint64
-	records  map[string]*InflightRecord
-	outputMu sync.Mutex
-	output   [100]outputBucket
+	mu        sync.Mutex
+	next      uint64
+	failovers []*FailoverStatus
+	records   map[string]*InflightRecord
+	outputMu  sync.Mutex
+	output    [100]outputBucket
 }
 
 // InflightRecord 是单个在途请求的可变进度快照。计数字段由各协议的流式
@@ -249,4 +250,56 @@ func (tracker *InflightTracker) OutputRates(now time.Time) map[OutputResource]fl
 		}
 	}
 	return rates
+}
+
+// FailoverStatus is an owner-only projection without request or session identifiers.
+type FailoverStatus struct {
+	RouteID string `json:"route_id"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	State   string `json:"state"`
+	At      int64  `json:"at"`
+}
+
+func (tracker *InflightTracker) startFailover(route, from string, now time.Time) *FailoverStatus {
+	if tracker == nil {
+		return nil
+	}
+	event := &FailoverStatus{RouteID: route, From: from, State: "waiting", At: now.UnixMilli()}
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	if len(tracker.failovers) == 32 {
+		copy(tracker.failovers, tracker.failovers[1:])
+		tracker.failovers = tracker.failovers[:31]
+	}
+	tracker.failovers = append(tracker.failovers, event)
+	return event
+}
+
+func (tracker *InflightTracker) updateFailover(event *FailoverStatus, to, state string, now time.Time) {
+	if event == nil {
+		return
+	}
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	if to != "" {
+		event.To = to
+	}
+	event.State, event.At = state, now.UnixMilli()
+}
+
+func (tracker *InflightTracker) Failovers(now time.Time) []FailoverStatus {
+	out := []FailoverStatus{}
+	if tracker == nil {
+		return out
+	}
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	for i := len(tracker.failovers) - 1; i >= 0; i-- {
+		event := tracker.failovers[i]
+		if event.State == "waiting" || event.State == "switching" || event.At > now.Add(-time.Minute).UnixMilli() {
+			out = append(out, *event)
+		}
+	}
+	return out
 }

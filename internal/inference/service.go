@@ -291,6 +291,7 @@ func (service *Service) proxyInference(
 	var operationErr error
 	defer func() { meterSession.finalize(request, forwarded, operationErr, service.now()) }()
 	failedBackend := ""
+	var switchEvent *FailoverStatus
 	for {
 		waitCtx := ctx
 		if failedBackend != "" {
@@ -374,6 +375,9 @@ func (service *Service) proxyInference(
 			track.mu.Unlock()
 		}
 		track.ObserveTarget(target.BackendID)
+		if switchEvent != nil {
+			service.inflight.updateFailover(switchEvent, target.BackendID, "switching", service.now())
+		}
 		upstreamBody, err := buildBody(target)
 		if err != nil {
 			lease.Release()
@@ -497,6 +501,16 @@ func (service *Service) proxyInference(
 		if canSwitch && attemptStarted && retryable && ctx.Err() == nil && !forwarded.UsageObserved && !errors.Is(operationErr, errClientWrite) {
 			service.inflight.Finish(track.ID())
 			failedBackend = target.BackendID
+			switchEvent = service.inflight.startFailover(dispatch.ID, failedBackend, service.now())
+			defer func() {
+				status := "failed"
+				if operationErr == nil && forwarded.Completed {
+					status = "succeeded"
+				} else if request.Context().Err() != nil {
+					status = "canceled"
+				}
+				service.inflight.updateFailover(switchEvent, "", status, service.now())
+			}()
 			if meterSession != nil {
 				meterSession.previous = &metering.RetryAttempt{ID: meterSession.attemptID, CompletedAt: service.now(), ErrorCode: meteringErrorCode(operationErr, false), UpstreamStatus: meterSession.upstreamStatus}
 			}

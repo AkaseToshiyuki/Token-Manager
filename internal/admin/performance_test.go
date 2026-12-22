@@ -216,3 +216,39 @@ func TestPerformanceMonitorRunConcurrentWithReaders(t *testing.T) {
 		}
 	}
 }
+
+func TestPerformanceSharedTargetSessions(t *testing.T) {
+	f := newUsageHTTPFixture(t)
+	defer f.database.Close()
+	db := f.database.DB()
+	repo, err := catalog.NewRepository(db, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := scheduler.NewBroker()
+	for _, id := range []string{"logical-usage", "second"} {
+		lease, err := broker.AcquireForSession(t.Context(), []scheduler.Candidate{{LogicalModelID: id, LogicalModelRevision: 1, TargetID: "physical-usage", BackendID: "backend-usage", BackendRevision: 1, Weight: 100, MaxConcurrency: 1, AutoConcurrency: true}}, 1, 1, "key", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == "second" {
+			defer lease.Release()
+		} else {
+			lease.Release()
+		}
+	}
+	m := NewPerformanceMonitor(repo, broker, nil)
+	frame, err := m.collect(t.Context(), f.now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range frame.Resources {
+		if r.Kind == "backend" {
+			if r.Sessions != 2 || r.Inflight != 1 || r.CacheHit == nil || *r.CacheHit != 0 {
+				t.Fatalf("%+v", r)
+			}
+			return
+		}
+	}
+	t.Fatal("missing backend")
+}

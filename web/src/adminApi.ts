@@ -2277,6 +2277,13 @@ export type PerformanceMetric =
   | 'output_tokens';
 export type MetricHistory = (number | null)[];
 export interface PerformanceSnapshot {
+  failovers?: {
+    route_id: string;
+    from: string;
+    to: string;
+    state: 'waiting' | 'switching' | 'succeeded' | 'failed' | 'canceled';
+    at: number;
+  }[];
   generated_at: number;
   waiting: number;
   inflight: number;
@@ -2292,7 +2299,11 @@ export interface PerformanceSnapshot {
     inflight: number;
     input_tokens: number;
     output_tokens: number;
-    history: Record<PerformanceMetric, MetricHistory> & { output_tps_total?: MetricHistory };
+    sessions?: number;
+    slots?: number;
+    cache_hit_pct?: number | null;
+    history: Record<PerformanceMetric, MetricHistory> &
+      Partial<Record<'output_tps_total' | 'sessions' | 'cache_hit_pct', MetricHistory>>;
     output_tps_total?: number | null;
     ttft_ms: number | null;
     output_tps: number | null;
@@ -2326,6 +2337,18 @@ export async function getPerformance(signal: AbortSignal): Promise<PerformanceSn
     !validSeries(body.inflight_history, false) ||
     !nonnegativeInteger(body.waiting) ||
     !nonnegativeInteger(body.inflight) ||
+    (body.failovers !== undefined &&
+      (!Array.isArray(body.failovers) ||
+        !body.failovers.every(
+          (e) =>
+            isRecord(e) &&
+            typeof e.route_id === 'string' &&
+            typeof e.from === 'string' &&
+            typeof e.to === 'string' &&
+            nonnegativeInteger(e.at) &&
+            typeof e.state === 'string' &&
+            ['waiting', 'switching', 'succeeded', 'failed', 'canceled'].includes(e.state),
+        ))) ||
     !Array.isArray(body.resources) ||
     !body.resources.every(
       (v) =>
@@ -2345,7 +2368,14 @@ export async function getPerformance(signal: AbortSignal): Promise<PerformanceSn
         }).every((series) => validSeries(series)) &&
         nonnegativeInteger(v.rpm) &&
         nonnegativeInteger(v.inflight) &&
-        (v.history.output_tps_total === undefined || validSeries(v.history.output_tps_total)) &&
+        [v.history.output_tps_total, v.history.cache_hit_pct, v.history.sessions].every(
+          (series) => series === undefined || validSeries(series),
+        ) &&
+        [v.slots, v.sessions].every((n) => n === undefined || nonnegativeInteger(n)) &&
+        (v.cache_hit_pct == null ||
+          (typeof v.cache_hit_pct === 'number' &&
+            v.cache_hit_pct >= 0 &&
+            v.cache_hit_pct <= 100)) &&
         [v.ttft_ms, v.output_tps, v.output_tps_total ?? null].every(
           (n) => n === null || (typeof n === 'number' && Number.isFinite(n) && n >= 0),
         ),

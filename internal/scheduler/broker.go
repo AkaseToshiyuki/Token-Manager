@@ -191,6 +191,7 @@ type Observation struct {
 
 // TargetSnapshot is a safe process-local metrics projection.
 type TargetSnapshot struct {
+	BoundSessions int // Shared across generations and routes of the same physical target.
 	Candidate     Candidate
 	Inflight      int
 	InflightWork  float64
@@ -625,11 +626,12 @@ func (broker *Broker) Snapshot() []TargetSnapshot {
 		return []TargetSnapshot{}
 	}
 	broker.mu.Lock()
+	broker.sessions.lookup("", broker.now()) // expire idle sessions even without new traffic
 	result := make([]TargetSnapshot, 0, len(broker.states))
 	for _, states := range broker.states {
 		for _, state := range states {
 			result = append(result, TargetSnapshot{
-				Candidate: state.candidate, Inflight: state.inflight, InflightWork: state.inflightWork,
+				BoundSessions: broker.sessions.byTarget[state.candidate.TargetID], Candidate: state.candidate, Inflight: state.inflight, InflightWork: state.inflightWork,
 				Samples: state.samples, EWMATTFT: durationSeconds(state.ewmaTTFT),
 				EWMAOutputTPS: state.ewmaOutputTPS, ErrorPenalty: durationSeconds(state.errorPenalty),
 			})

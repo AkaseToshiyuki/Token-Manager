@@ -80,6 +80,10 @@ func TestFailoverStreamProtocols(t *testing.T) {
 				req.Header.Set("X-Session-ID", "same-session")
 				w := httptest.NewRecorder()
 				serve(w, req, key)
+				events := svc.Inflight().Failovers(time.Now())
+				if len(events) != 1 || events[0].State != "succeeded" || events[0].To != "backend-2" || events[0].From == "" {
+					t.Fatal(events)
+				}
 				out := w.Body.String()
 				if w.Code != 200 || strings.Contains(out, "discard-me") || !strings.Contains(out, tc.done) || strings.Contains(out, "response.failed") || len(meter.attempts) != turn+2 {
 					t.Fatalf("turn=%d status=%d attempts=%d invalid stream or binding", turn, w.Code, len(meter.attempts))
@@ -213,6 +217,9 @@ func TestFailoverWait(t *testing.T) {
 				t.Fatal("missing alternate queue")
 			}
 			assertInflightEmpty(t, svc)
+			if events := svc.Inflight().Failovers(time.Now()); len(events) != 1 || events[0].State != "waiting" || events[0].To != "" {
+				t.Fatal(events)
+			}
 			switch mode {
 			case "resume":
 				held.Release()
@@ -227,6 +234,10 @@ func TestFailoverWait(t *testing.T) {
 				t.Fatal(err)
 			}
 			gw.Close()
+			events := svc.Inflight().Failovers(time.Now())
+			if len(events) != 1 || events[0].State != map[string]string{"resume": "succeeded", "cancel": "canceled", "timeout": "failed", "revoked": "failed"}[mode] || len(svc.Inflight().Failovers(time.Now().Add(time.Minute))) != 0 {
+				t.Fatal(events)
+			}
 			want := map[string]string{"resume": "[DONE]", "revoked": "queue_access_changed", "timeout": "queue_timeout"}[mode]
 			if !strings.Contains(string(body), want) || len(svc.broker.Waiters()) != 0 || len(meter.requests) != 1 || len(meter.finals) != 1 {
 				t.Fatal("alternate queue lifecycle")
