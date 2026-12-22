@@ -13,13 +13,21 @@ const row = {
   cached_input_tokens: 40,
   output_tokens: 20,
   currency: 'CNY',
+  cached_input_micros: '25000',
   input_micros: '100000',
   output_micros: '300000',
 };
 const hours = [
   row,
   { ...row, window_days: 30, currency: 'USD' },
-  { ...row, hour: to - 1800000, currency: '', input_micros: '0', output_micros: '0' },
+  {
+    ...row,
+    hour: to - 1800000,
+    currency: '',
+    cached_input_micros: '0',
+    input_micros: '0',
+    output_micros: '0',
+  },
   { ...row, hour: from, window_days: 112 },
 ];
 afterEach(() => {
@@ -64,7 +72,7 @@ it('loads only the selected key, keeps rolling edges and currencies separate, an
   expect(requests).toEqual(['/api/admin/v1/billing-insights?api_key_id=first']);
   expect(within(today).getByText('160')).toBeTruthy();
   expect(within(today).getByText('CNY 0.40')).toBeTruthy();
-  expect(within(today).getByText('1 笔未计价')).toBeTruthy();
+  expect(document.body.textContent).not.toContain('未计价');
   expect(today.textContent).not.toContain('USD');
   const month = screen.getByRole('article', { name: '近 30 天' });
   expect(within(month).getByText('240')).toBeTruthy();
@@ -72,7 +80,10 @@ it('loads only the selected key, keeps rolling edges and currencies separate, an
   const cell = screen.getByRole('button', { name: '2026-12-21 · 160 Token' });
   await user.hover(cell);
   const tip = screen.getByRole('tooltip');
-  expect(tip.textContent).toContain('其中缓存 80');
+  expect(tip.textContent).toContain('输入命中 80');
+  expect(tip.textContent).toContain('输入未命中 40');
+  expect(tip.textContent).toContain('命中金额 0.025');
+  expect(tip.textContent).toContain('未命中金额 0.075');
   expect(tip.textContent).toContain('CNY 0.40');
   expect(tip.textContent).toContain('USD 0.40');
   await user.unhover(cell);
@@ -87,6 +98,13 @@ it('loads only the selected key, keeps rolling edges and currencies separate, an
   expect(plots[0].children).toHaveLength(24);
   expect(plots[0].children[8].querySelector('i')?.style.height).toBe('25%');
   expect(plots[1].children[8].querySelector('i')?.style.height).toBe('75%');
+  expect(plots[0].children[8].querySelector<HTMLElement>('.stack-hit')?.style.height).toBe('50%');
+  expect(plots[1].children[8].querySelector<HTMLElement>('.stack-miss')?.style.height).toBe(
+    '18.75%',
+  );
+  await user.click(screen.getByRole('button', { name: '输入命中' }));
+  await user.click(screen.getByRole('button', { name: '输入未命中' }));
+  expect(plots[1].children[8].querySelector('i')?.style.height).toBe('100%');
   await user.click(screen.getByRole('button', { name: '返回近 24 小时' }));
   await user.selectOptions(filter, 'second');
   await screen.findByText('暂无用量', { selector: 'p' });

@@ -55,6 +55,7 @@ function report(url?: string) {
           failed: 0,
           metered_requests: 1,
           input_tokens: 5,
+          cached_input_tokens: 3,
           output_tokens: 2,
           total_tokens: 7,
           exact_tokens: 7,
@@ -195,7 +196,15 @@ describe('usage analytics page', () => {
     expect(screen.getByText('24.5 tok/s', { selector: '.metric-card__copy strong' })).toBeTruthy();
     expect(screen.getByText('Agent Team', { selector: '.usage-table strong' })).toBeTruthy();
     expect(screen.getByText('chat/default', { selector: '.usage-table strong' })).toBeTruthy();
-    expect(screen.getAllByText('Local vLLM', { selector: '.usage-table strong' })).toHaveLength(1);
+    expect(screen.queryByText('后端推理压力')).toBeNull();
+    const bar = document.querySelector('.usage-chart__bar')!;
+    expect(bar.querySelectorAll('i')).toHaveLength(3);
+    const user = userEvent.setup();
+    await user.hover(bar);
+    expect(screen.getByRole('tooltip').textContent).toContain('输入命中 3');
+    expect(screen.getByRole('tooltip').textContent).toContain('输入未命中 2');
+    await user.click(screen.getByRole('button', { name: '输入命中' }));
+    expect(bar.querySelectorAll('i')).toHaveLength(2);
     expect(document.body.textContent).not.toContain('private-inference.internal');
     expect(document.body.textContent).not.toContain('bearer');
     expect(window.localStorage.length).toBe(0);
@@ -208,7 +217,6 @@ describe('usage analytics page', () => {
     expect(initialUsage?.init?.cache).toBe('no-store');
     expect(initialUsage?.init?.credentials).toBe('same-origin');
 
-    const user = userEvent.setup();
     await user.selectOptions(screen.getByLabelText('后端筛选'), 'backend-1');
     await waitFor(() =>
       expect(requests.some(({ url }) => url.endsWith('&bucket=hour&backend_id=backend-1'))).toBe(

@@ -1,5 +1,6 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
-import { createPortal } from 'react-dom';
+import { memo, useMemo, useRef, useState, type SyntheticEvent } from 'react';
+import { ChartTooltip, TokenLegend, TokenStack } from './TokenStack';
+import { useTokenStack } from './useTokenStack';
 import {
   adminErrorMessage,
   getBillingInsights,
@@ -20,9 +21,9 @@ function amount(v: bigint) {
   const digits = v.toString().padStart(7, '0');
   return number.format(BigInt(digits.slice(0, -6))) + '.' + digits.slice(-6).replace(/0{1,4}$/, '');
 }
-type Fee = { input: bigint; output: bigint };
+type Fee = { cached: bigint; input: bigint; output: bigint };
 function empty() {
-  return { input: 0, output: 0, cached: 0, requests: 0, unpriced: 0, fees: new Map<string, Fee>() };
+  return { input: 0, output: 0, cached: 0, requests: 0, fees: new Map<string, Fee>() };
 }
 type Totals = ReturnType<typeof empty>;
 function add(t: Totals, h: BillingHour) {
@@ -31,10 +32,10 @@ function add(t: Totals, h: BillingHour) {
   t.cached += h.cached_input_tokens;
   t.requests += h.requests;
   if (!h.currency) {
-    t.unpriced += h.requests;
     return;
   }
-  const fee = t.fees.get(h.currency) ?? { input: 0n, output: 0n };
+  const fee = t.fees.get(h.currency) ?? { cached: 0n, input: 0n, output: 0n };
+  fee.cached += BigInt(h.cached_input_micros);
   fee.input += BigInt(h.input_micros);
   fee.output += BigInt(h.output_micros);
   t.fees.set(h.currency, fee);
@@ -79,7 +80,7 @@ function Summary({ label, t }: { label: string; t: Totals }) {
             {code} {amount(fee.input + fee.output)}
           </b>
         ))}
-        {t.unpriced > 0 && <small>{count(t.unpriced)} 笔未计价</small>}
+
         {!t.requests && '暂无用量'}
       </div>
     </article>
@@ -88,46 +89,18 @@ function Summary({ label, t }: { label: string; t: Totals }) {
 
 type Tip = { anchor: HTMLElement; label: string; t: Totals };
 function Details({ tip }: { tip: Tip }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const box = ref.current!;
-    function place() {
-      const r = tip.anchor.getBoundingClientRect();
-      const top = r.top - box.offsetHeight - 10;
-      box.style.left =
-        Math.max(
-          8,
-          Math.min(
-            r.left + r.width / 2 - box.offsetWidth / 2,
-            window.innerWidth - box.offsetWidth - 8,
-          ),
-        ) + 'px';
-      box.style.top =
-        Math.max(
-          8,
-          top > 8 ? top : Math.min(r.bottom + 10, window.innerHeight - box.offsetHeight - 8),
-        ) + 'px';
-    }
-    place();
-    window.addEventListener('scroll', place, true);
-    window.addEventListener('resize', place);
-    return () => {
-      window.removeEventListener('scroll', place, true);
-      window.removeEventListener('resize', place);
-    };
-  }, [tip]);
   const { label, t } = tip;
-  return createPortal(
-    <div ref={ref} role="tooltip" id="bill-details" className="bill-tip">
+  return (
+    <ChartTooltip anchor={tip.anchor} id="bill-details">
       <strong>{label}</strong>
       <div>
         计量请求 <b>{count(t.requests)}</b>
       </div>
       <div>
-        输入 Token <b>{count(t.input)}</b>
+        输入命中 <b>{count(t.cached)}</b>
       </div>
       <div>
-        其中缓存 <b>{count(t.cached)}</b>
+        输入未命中 <b>{count(t.input - t.cached)}</b>
       </div>
       <div>
         输出 Token <b>{count(t.output)}</b>
@@ -138,7 +111,10 @@ function Details({ tip }: { tip: Tip }) {
       {[...t.fees].map(([code, f]) => (
         <section key={code}>
           <div>
-            输入金额 <b>{amount(f.input)}</b>
+            命中金额 <b>{amount(f.cached)}</b>
+          </div>
+          <div>
+            未命中金额 <b>{amount(f.input - f.cached)}</b>
           </div>
           <div>
             输出金额 <b>{amount(f.output)}</b>
@@ -151,13 +127,7 @@ function Details({ tip }: { tip: Tip }) {
           </div>
         </section>
       ))}
-      {t.unpriced > 0 && (
-        <div>
-          未计价 <b>{count(t.unpriced)} 笔</b>
-        </div>
-      )}
-    </div>,
-    document.body,
+    </ChartTooltip>
   );
 }
 
@@ -193,13 +163,16 @@ function Dashboard({ report }: { report: BillingReport }) {
   }
   const peak = Math.max(1, ...days.map(weight));
   const level = (t: Totals) => Math.ceil(Math.sqrt(weight(t) / peak) * 4);
+  const { visible, change, peak: stackPeak } = useTokenStack();
   const series = [
-    { label: 'Token', values: hours.map((t) => [t.input, t.output]) },
+    { label: 'Token', values: hours.map((t) => [t.cached, t.input - t.cached, t.output]) },
     ...currencies.map((code) => ({
       label: code,
       values: hours.map((t) => {
         const f = t.fees.get(code);
-        return [Number(f?.input ?? 0n) / 1e6, Number(f?.output ?? 0n) / 1e6];
+        return f
+          ? [Number(f.cached) / 1e6, Number(f.input - f.cached) / 1e6, Number(f.output) / 1e6]
+          : [0, 0, 0];
       }),
     })),
   ];
@@ -273,10 +246,7 @@ function Dashboard({ report }: { report: BillingReport }) {
       <article className="panel bill-charts">
         <header>
           <h3>每小时用量与金额</h3>
-          <span className="bill-split">
-            <span>输入</span>
-            <span>输出</span>
-          </span>
+          <TokenLegend visible={visible} change={change} />
           {selected !== null ? (
             <>
               <b>{date(selected)}</b>
@@ -289,7 +259,7 @@ function Dashboard({ report }: { report: BillingReport }) {
           )}
         </header>
         {series.map(({ label, values }, index) => {
-          const max = Math.max(...values.map(([input, output]) => input + output));
+          const max = stackPeak(values);
           return (
             <div className="bill-plot" key={index}>
               <div className="bill-scale">
@@ -305,7 +275,7 @@ function Dashboard({ report }: { report: BillingReport }) {
                 <span>0</span>
               </div>
               <div className="bill-columns">
-                {values.map(([input, output], i) => {
+                {values.map((row, i) => {
                   const ms = start + i * hour;
                   const from = selected === null ? Math.max(ms, report.to - day) : ms;
                   const to = selected === null ? Math.min(ms + hour, report.to) : ms + hour;
@@ -318,8 +288,7 @@ function Dashboard({ report }: { report: BillingReport }) {
                       {...inspect(title, hours[i])}
                       className={tip?.label === title ? 'active' : ''}
                     >
-                      <i style={{ height: (max ? (100 * output) / max : 0) + '%' }} />
-                      <i style={{ height: (max ? (100 * input) / max : 0) + '%' }} />
+                      <TokenStack values={row} visible={visible} max={max} />{' '}
                       {index === series.length - 1 && <small>{clock(ms).slice(0, 2)}</small>}
                     </div>
                   );
@@ -328,7 +297,7 @@ function Dashboard({ report }: { report: BillingReport }) {
             </div>
           );
         })}
-        {currencies.length === 0 && <p>{hours.some((h) => h.requests) ? '未计价' : '暂无用量'}</p>}
+        {!hours.some((h) => h.requests) && <p>暂无用量</p>}
       </article>
       <div className="bill-counts">
         近 24 小时 · 请求 {count(report.requests_24h)} · 成功 {count(report.succeeded_24h)} · 已计量{' '}

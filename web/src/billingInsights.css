@@ -183,54 +183,10 @@
 .bill-columns > div.active {
   background: var(--green-soft);
 }
-.bill-columns i {
-  display: block;
-  background: var(--input-bar);
-  width: min(68%, 32px);
-  pointer-events: none;
-}
-.bill-columns i:first-child {
-  background: var(--output-bar);
-  border-radius: 3px 3px 0 0;
-}
 .bill-columns small {
   position: absolute;
   top: calc(100% + 5px);
   font-size: 11px;
-}
-.bill-tip {
-  position: fixed;
-  pointer-events: none;
-  z-index: 1200;
-  border-radius: 10px;
-  padding: 14px 16px;
-  background: #202b30;
-  color: #cdd9df;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  width: min(264px, calc(100vw - 16px));
-  box-shadow: 0 8px 25px #13222533;
-}
-.bill-tip strong {
-  display: block;
-  margin-bottom: 6px;
-  font-size: 14px;
-  color: white;
-}
-.bill-tip div {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  line-height: 1.85;
-}
-.bill-tip b {
-  color: white;
-  overflow-wrap: anywhere;
-}
-.bill-tip section {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid #ffffff35;
 }
 @container (max-width: 780px) {
   .bill-top {

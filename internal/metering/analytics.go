@@ -37,6 +37,7 @@ type UsageMetrics struct {
 	Failed            int64  `json:"failed"`
 	Canceled          int64  `json:"canceled"`
 	MeteredRequests   int64  `json:"metered_requests"`
+	CachedInputTokens int64  `json:"cached_input_tokens"`
 	InputTokens       int64  `json:"input_tokens"`
 	OutputTokens      int64  `json:"output_tokens"`
 	TotalTokens       int64  `json:"total_tokens"`

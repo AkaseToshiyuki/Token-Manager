@@ -3393,33 +3393,62 @@ select:focus-visible {
   font-size: 15px;
 }
 
-.usage-legend {
+.token-legend {
   display: flex;
-  gap: 12px;
-  color: var(--muted);
-  font-size: 11px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
-
-.usage-legend span {
+.token-legend button {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 13px;
+  padding: 6px;
 }
-
-.usage-legend i {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
+.token-legend button:hover,
+.usage-chart__bar:is(:hover, :focus-visible) {
+  background: var(--green-soft);
 }
-
-.usage-legend__input {
-  background: #3f8260;
+.token-legend button[aria-pressed='false'] {
+  text-decoration: line-through;
+  color: var(--muted);
 }
-
-.usage-legend__output {
-  background: #8ebea0;
+.token-legend button[aria-pressed='false'] i {
+  opacity: 0.3;
 }
-
+.token-legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.stack-hit {
+  background: #288978;
+}
+.stack-miss {
+  background: #6395e6;
+}
+.stack-out {
+  background: #ef9e41;
+}
+.usage-chart__bar i,
+.bill-columns i {
+  display: block;
+  min-height: 1px;
+  width: min(72%, 36px);
+  pointer-events: none;
+}
+.usage-chart__bar i:first-child,
+.bill-columns i:first-child {
+  border-radius: 3px 3px 0 0;
+}
+.usage-chart-panel .panel__heading {
+  flex-wrap: wrap;
+}
 .usage-chart-panel {
   min-width: 0;
 }
@@ -3436,7 +3465,7 @@ select:focus-visible {
   margin-top: 20px;
   padding-top: 8px;
   border-bottom: 1px solid var(--line);
-  background-image: linear-gradient(to bottom, #e8ece9 1px, transparent 1px);
+  background-image: linear-gradient(to bottom, var(--line-soft) 1px, transparent 1px);
   background-size: 100% 25%;
 }
 
@@ -3451,26 +3480,11 @@ select:focus-visible {
 
 .usage-chart__bar {
   display: flex;
-  min-width: 2px;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 1px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  cursor: crosshair;
 }
-
-.usage-chart__bar span {
-  width: min(46%, 12px);
-  min-width: 1px;
-  border-radius: 2px 2px 0 0;
-}
-
-.usage-chart__input {
-  background: #3f8260;
-}
-
-.usage-chart__output {
-  background: #8ebea0;
-}
-
 .usage-chart__column small {
   overflow: visible;
   color: var(--muted-2);
@@ -5651,4 +5665,39 @@ select:focus-visible {
   .user-billing .invoice-form label:nth-child(n + 3) {
     grid-column: 1/-1;
   }
+}
+
+.bill-tip {
+  position: fixed;
+  pointer-events: none;
+  z-index: 1200;
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: #202b30;
+  color: #cdd9df;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  width: min(264px, calc(100vw - 16px));
+  box-shadow: 0 8px 25px #13222533;
+}
+.bill-tip strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 14px;
+  color: white;
+}
+.bill-tip div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  line-height: 1.85;
+}
+.bill-tip b {
+  color: white;
+  overflow-wrap: anywhere;
+}
+.bill-tip section {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #ffffff35;
 }

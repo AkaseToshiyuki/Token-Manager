@@ -346,7 +346,7 @@ func TestInvoiceCarriesCacheBreakdown(t *testing.T) {
 			t.Fatal(report, err)
 		}
 		h := report.Hours[0]
-		if h.WindowDays != check.window || h.Currency != "CNY" || h.Requests != 2 || h.Input != 110 || h.Output != 2 || h.Cached != 80 || h.InputAmount != 32 || h.OutputAmount != 4 || h.Hour != pricedAt/3600000*3600000 {
+		if h.WindowDays != check.window || h.Currency != "CNY" || h.Requests != 2 || h.Input != 110 || h.Output != 2 || h.Cached != 80 || h.CachedAmount != 6 || h.InputAmount != 32 || h.OutputAmount != 4 || h.Hour != pricedAt/3600000*3600000 {
 			t.Fatalf("bad bucket %+v", h)
 		}
 	}

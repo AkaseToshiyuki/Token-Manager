@@ -17,6 +17,7 @@ type BillingHour struct {
 	Input        int64  `json:"input_tokens"`
 	Output       int64  `json:"output_tokens"`
 	Cached       int64  `json:"cached_input_tokens"`
+	CachedAmount int64  `json:"cached_input_micros,string"`
 	InputAmount  int64  `json:"input_micros,string"`
 	OutputAmount int64  `json:"output_micros,string"`
 }
@@ -54,7 +55,7 @@ func (r *Repository) Insights(ctx context.Context, key string) (Insights, error)
  SELECT u.recorded_at/3600000*3600000,
  CASE WHEN u.recorded_at>=?1 THEN 1 WHEN u.recorded_at>=?2 THEN 30 ELSE 112 END,
  coalesce(b.currency,''),count(*),sum(u.input_tokens),sum(u.output_tokens),sum(u.cached_input_tokens),
- coalesce(sum(b.input_amount),0),coalesce(sum(b.output_amount),0)
+ coalesce(sum(b.cached_input_amount),0),coalesce(sum(b.input_amount),0),coalesce(sum(b.output_amount),0)
  FROM usage_records u LEFT JOIN billing_ledger b ON b.request_id=u.request_id AND b.api_key_id=u.api_key_id
  WHERE u.api_key_id=?3 AND u.recorded_at>=?4 AND u.recorded_at<?5
  GROUP BY 1,2,3 ORDER BY 1,2,3`, since, now.Add(-30*24*time.Hour).UnixMilli(), key, report.From, report.To)
@@ -64,7 +65,7 @@ func (r *Repository) Insights(ctx context.Context, key string) (Insights, error)
 	defer rows.Close()
 	for rows.Next() {
 		var hour BillingHour
-		if err := rows.Scan(&hour.Hour, &hour.WindowDays, &hour.Currency, &hour.Requests, &hour.Input, &hour.Output, &hour.Cached, &hour.InputAmount, &hour.OutputAmount); err != nil {
+		if err := rows.Scan(&hour.Hour, &hour.WindowDays, &hour.Currency, &hour.Requests, &hour.Input, &hour.Output, &hour.Cached, &hour.CachedAmount, &hour.InputAmount, &hour.OutputAmount); err != nil {
 			return Insights{}, err
 		}
 		report.Hours = append(report.Hours, hour)

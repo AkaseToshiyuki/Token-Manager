@@ -282,6 +282,7 @@ export interface IssuedAPIKey {
 export type UsageBucket = 'minute' | 'hour' | 'day';
 
 export interface UsageMetrics {
+  cached_input_tokens?: number;
   requests: number;
   succeeded: number;
   failed: number;
@@ -992,6 +993,7 @@ function parseUsageMetrics(body: unknown): UsageMetrics {
     body.canceled,
     body.metered_requests,
     body.input_tokens,
+    body.cached_input_tokens ?? 0,
     body.output_tokens,
     body.total_tokens,
     body.exact_tokens,
@@ -1003,6 +1005,7 @@ function parseUsageMetrics(body: unknown): UsageMetrics {
     integers.some((value) => !Number.isSafeInteger(value) || (value as number) < 0) ||
     (body.succeeded as number) + (body.failed as number) + (body.canceled as number) >
       (body.requests as number) ||
+    ((body.cached_input_tokens ?? 0) as number) > (body.input_tokens as number) ||
     (body.metered_requests as number) > (body.requests as number) ||
     (body.input_tokens as number) + (body.output_tokens as number) !==
       (body.total_tokens as number) ||
@@ -2625,6 +2628,7 @@ export interface BillingHour {
   output_tokens: number;
   cached_input_tokens: number;
   currency: string;
+  cached_input_micros: string;
   input_micros: string;
   output_micros: string;
 }
@@ -2663,9 +2667,11 @@ export async function getBillingInsights(key: string, signal: AbortSignal): Prom
         ) &&
         typeof row.currency === 'string' &&
         /^(?:[A-Z]{3})?$/.test(row.currency) &&
-        [row.input_micros, row.output_micros].every(
+        Number(row.cached_input_tokens) <= Number(row.input_tokens) &&
+        [row.input_micros, row.cached_input_micros, row.output_micros].every(
           (n) => typeof n === 'string' && /^\d{1,19}$/.test(n),
-        ),
+        ) &&
+        BigInt(String(row.cached_input_micros)) <= BigInt(String(row.input_micros)),
     )
   )
     return invalidUsageResponse();

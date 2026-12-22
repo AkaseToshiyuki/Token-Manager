@@ -1,3 +1,5 @@
+import { ChartTooltip, TokenLegend, TokenStack } from './TokenStack';
+import { useTokenStack } from './useTokenStack';
 import { usePagePolling, withSignal } from './pagePolling';
 import {
   Activity,
@@ -7,7 +9,6 @@ import {
   KeyRound,
   RefreshCw,
   Route,
-  Server,
   ShieldCheck,
   Zap,
   type LucideIcon,
@@ -137,7 +138,15 @@ function UsageSummary({ metrics }: { metrics: UsageMetrics }) {
 }
 
 function UsageChart({ report }: { report: UsageReport }) {
-  const maximum = Math.max(1, ...report.series.map((item) => item.total_tokens));
+  const { visible, change, peak } = useTokenStack();
+  const rows = report.series.map((item) => [
+    item.cached_input_tokens ?? 0,
+    item.input_tokens - (item.cached_input_tokens ?? 0),
+    item.output_tokens,
+  ]);
+  const maximum = peak(rows);
+  const [tip, setTip] = useState<{ at: number; anchor: HTMLElement } | null>(null);
+  const hovered = tip && report.series.find((row) => row.start_at === tip.at);
   const showDate = report.bucket === 'day' || report.to - report.from > 24 * 60 * 60_000;
   const dateFormatter = useMemo(
     () =>
@@ -156,36 +165,37 @@ function UsageChart({ report }: { report: UsageReport }) {
         <div>
           <h2 id="usage-chart-title">输入与输出 Token</h2>
         </div>
-        <div className="usage-legend" aria-label="图例">
-          <span>
-            <i className="usage-legend__input" />
-            输入
-          </span>
-          <span>
-            <i className="usage-legend__output" />
-            输出
-          </span>
-        </div>
+        <TokenLegend visible={visible} change={change} />
       </div>
       <div className="usage-chart-scroll" tabIndex={0} role="region" aria-label="用量趋势">
         <div
           className="usage-chart"
           style={{ minWidth: report.series.length * 8 }}
-          role="img"
+          role="group"
           aria-label="所选时间窗口的 Token 用量柱状图"
         >
           {report.series.map((item, index) => {
-            const inputHeight = (item.input_tokens / maximum) * 100;
-            const outputHeight = (item.output_tokens / maximum) * 100;
+            const label = dateFormatter.format(new Date(item.start_at));
+            const show = (event: React.SyntheticEvent<HTMLElement>) =>
+              setTip({ at: item.start_at, anchor: event.currentTarget });
             return (
               <div className="usage-chart__column" key={item.start_at}>
                 <div
                   className="usage-chart__bar"
-                  title={`${dateFormatter.format(new Date(item.start_at))}：${item.input_tokens} 输入，${item.output_tokens} 输出，${item.requests} 请求`}
+                  role="img"
+                  tabIndex={0}
+                  aria-label={label + ' · ' + item.total_tokens + ' Token'}
+                  aria-describedby={hovered === item ? 'usage-details' : undefined}
+                  onMouseEnter={show}
+                  onFocus={show}
+                  onMouseLeave={() => setTip(null)}
+                  onBlur={() => setTip(null)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setTip(null);
+                  }}
                 >
-                  <span className="usage-chart__input" style={{ height: `${inputHeight}%` }} />
-                  <span className="usage-chart__output" style={{ height: `${outputHeight}%` }} />
-                </div>
+                  <TokenStack values={rows[index]} visible={visible} max={maximum} />
+                </div>{' '}
                 <small>
                   {index % labelEvery === 0 ? dateFormatter.format(new Date(item.start_at)) : ''}
                 </small>
@@ -194,6 +204,27 @@ function UsageChart({ report }: { report: UsageReport }) {
           })}
         </div>
       </div>
+      {tip && hovered && (
+        <ChartTooltip anchor={tip.anchor} id="usage-details">
+          <strong>{new Date(tip.at).toLocaleString('zh-CN')}</strong>
+          <div>
+            输入命中 <b>{(hovered.cached_input_tokens ?? 0).toLocaleString()}</b>
+          </div>
+          <div>
+            输入未命中{' '}
+            <b>{(hovered.input_tokens - (hovered.cached_input_tokens ?? 0)).toLocaleString()}</b>
+          </div>
+          <div>
+            输出 <b>{hovered.output_tokens.toLocaleString()}</b>
+          </div>
+          <div>
+            合计 Token <b>{hovered.total_tokens.toLocaleString()}</b>
+          </div>
+          <div>
+            请求 <b>{hovered.requests.toLocaleString()}</b>
+          </div>
+        </ChartTooltip>
+      )}
       <details className="usage-bucket-details">
         <summary>查看时间桶数据</summary>
         <div className="usage-table-wrap">
@@ -201,7 +232,8 @@ function UsageChart({ report }: { report: UsageReport }) {
             <thead>
               <tr>
                 <th scope="col">桶起点（本地时间）</th>
-                <th scope="col">输入 Token</th>
+                <th scope="col">输入命中</th>
+                <th scope="col">输入未命中</th>
                 <th scope="col">输出 Token</th>
                 <th scope="col">请求</th>
               </tr>
@@ -210,7 +242,8 @@ function UsageChart({ report }: { report: UsageReport }) {
               {report.series.map((item) => (
                 <tr key={item.start_at}>
                   <th scope="row">{new Date(item.start_at).toLocaleString('zh-CN')}</th>
-                  <td>{item.input_tokens}</td>
+                  <td>{item.cached_input_tokens ?? 0}</td>
+                  <td>{item.input_tokens - (item.cached_input_tokens ?? 0)}</td>
                   <td>{item.output_tokens}</td>
                   <td>{item.requests}</td>
                 </tr>
@@ -227,12 +260,10 @@ function DimensionTable({
   title,
   icon: Icon,
   items,
-  requestLabel = '请求',
 }: {
   title: string;
   icon: LucideIcon;
   items: UsageDimension[];
-  requestLabel?: string;
 }) {
   return (
     <section className="panel usage-dimension">
@@ -252,7 +283,7 @@ function DimensionTable({
             <thead>
               <tr>
                 <th>名称</th>
-                <th>{requestLabel}</th>
+                <th>请求</th>
                 <th>Token</th>
                 <th>已结束请求成功率</th>
                 <th>TTFT</th>
@@ -528,12 +559,6 @@ export default function UsagePage() {
           <div className="usage-dimensions">
             <DimensionTable title="API Key 用量" icon={KeyRound} items={report.by_api_key} />
             <DimensionTable title="逻辑模型用量" icon={Route} items={report.by_logical_model} />
-            <DimensionTable
-              title="后端推理压力"
-              icon={Server}
-              items={report.by_backend}
-              requestLabel="Attempt"
-            />
           </div>
         </>
       ) : null}
