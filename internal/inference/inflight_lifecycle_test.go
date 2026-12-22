@@ -143,8 +143,7 @@ func TestInflightLifecycleResponsesSuccess(t *testing.T) {
 	assertInflightEmpty(t, service)
 }
 
-// 上游 5xx 后换目标重试：旧 attempt 不新开记录（复用同一 track），
-// 成功或最终失败后都只剩一次注销。
+// 上游 5xx 后重新申请备用目标，完成后不保留任何在途记录。
 func TestInflightLifecycleRetryThenSuccess(t *testing.T) {
 	var mu sync.Mutex
 	requests := 0
@@ -351,7 +350,7 @@ func TestInflightLifecycleCatalogRejectNeverRegisters(t *testing.T) {
 }
 
 // 队列饱和路径的结构性排除证据：注册点唯一且位于租约取得之后
-// （service.go proxyInference 内 track == nil 分支），queue_full /
+// （service.go proxyInference 取得租约后），queue_full /
 // queue_timeout / 目录错误全部在其之前 return。此处补一条直接证据：
 // 目标饱和时请求进入队列等待，取消后 tracker 为空。
 func TestInflightLifecycleSaturatedTargetCancelNeverRegisters(t *testing.T) {

@@ -123,7 +123,10 @@ func forwardChatJSON(
 	track ...*InflightRecord,
 ) (responseObservation, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maximumJSONResponseBytes+1))
-	if err != nil || len(raw) == 0 || len(raw) > maximumJSONResponseBytes {
+	if len(raw) == 0 {
+		return responseObservation{}, errEmptyUpstream
+	}
+	if err != nil || len(raw) > maximumJSONResponseBytes {
 		return responseObservation{}, errInvalidUpstreamResponse
 	}
 	defer clear(raw)

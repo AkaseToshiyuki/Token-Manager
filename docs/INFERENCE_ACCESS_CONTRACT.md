@@ -23,7 +23,7 @@ Claude 文本 SSE：上游只在末尾提供输入 usage 时，终态 `message_d
 以下能力仍为规划，不能因为本切片保存了配置就宣称已经执行：
 
 - Claude/OpenAI 的服务端工具、多模态块、推理模式控制等扩展能力；已实现的客户端工具子集见 §8.3。
-- 等待老化、同级 per-Key DRR、上游引擎压力端点采集与透明重试；Key 基础限额执行已实现。
+- 等待老化、同级 per-Key DRR、上游引擎压力端点采集；Key 基础限额执行已实现。
 - Token 预计算聚合/用量 CSV、金额额度和 adjustment；价格、实时账本、内部账单 API/Web/CSV 与邮件告警已实现。
 - 基于 capability 条件的路由；证据化能力元数据发现已实现。
 
@@ -326,7 +326,7 @@ Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。�
 - 当前容量租约饱和后进入最多 4096 个 waiter、累计 estimated work 不超过 1,048,576 的进程内中央队列，使用 API Key priority 0–10（数字越小越优先，同级按 Key 轮次，同 Key FIFO）；任一队列上限触发时返回 429 和 `Retry-After: 1`，排队超时且尚未发送流头时返回 504。
 - 选定目标后以精确 Backend revision 借用凭据并重写请求 `model` 为真实上游 id；响应 JSON/SSE 中的 `model` 必须重写回稳定 LogicalModel name。
 - JSON 响应最大 16 MiB；SSE 单事件最大 1 MiB、总流最大 64 MiB，派发后执行限时 10 分钟，排队单独计时。
-- 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；首个 SSE 事件之后发生错误只终止流，不拼接 JSON 错误，也不透明重试。
+- 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；已发送模型事件后不透明重试。仅收到空开场标记时可以切换一次合格后端，排队保活不影响切换。详见架构文档第 13 节。
 - 当前切片不保存 Prompt 或响应正文。可信上游精确 usage 和请求/attempt 时间已经落库；per-Key 基础限额已在入队前执行，tokenizer/估算来源、透明故障改投、等待老化和同级 per-Key DRR 仍为规划。
 
 ## 8.2 `POST /v1/messages` 首版兼容范围（工具扩展见 §8.3）
