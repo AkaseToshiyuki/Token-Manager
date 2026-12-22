@@ -187,11 +187,41 @@ func TestInvoiceAPIWaitsAndExportsSettledAmount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const previewPath = "/api/admin/v1/invoice-preview"
+	assertErrorCode(t, serve(t, f.handler, http.MethodPost, previewPath, body, headers), 401, "unauthorized")
+	noCSRF := map[string]string{"Content-Type": "application/json", "Origin": "http://tokenmanager.test", "Sec-Fetch-Site": "same-origin"}
+	assertErrorCode(t, serve(t, f.handler, http.MethodPost, previewPath, body, noCSRF, f.session), 403, "csrf_invalid")
+	preview := func(wantInvoices int) {
+		t.Helper()
+		resp := serve(t, f.handler, http.MethodPost, previewPath, body, headers, f.session, f.csrf)
+		var envelope struct {
+			Preview billing.Invoice
+			CSV     string
+		}
+		if resp.Code != 200 || resp.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(resp.Body.Bytes(), &envelope) != nil {
+			t.Fatalf("preview status %d", resp.Code)
+		}
+		v := envelope.Preview
+		if v.ID != "" || v.Status != "preview" || v.TotalAmount != 9 || v.RequestCount != 1 || len(v.Lines) != 1 || v.TotalTokens != 7 {
+			t.Fatalf("unexpected preview %+v", v)
+		}
+		rows, err := csv.NewReader(strings.NewReader(envelope.CSV)).ReadAll()
+		if err != nil || len(rows) != 2 || rows[1][0] != "" || rows[1][25] != "0.000009" {
+			t.Fatal("invalid preview CSV")
+		}
+		var invoices, items, charges int
+		if err := db.QueryRow("SELECT (SELECT count(*) FROM invoices),(SELECT count(*) FROM invoice_items),(SELECT count(*) FROM billing_ledger)").Scan(&invoices, &items, &charges); err != nil || invoices != wantInvoices || items != wantInvoices || charges != 1 {
+			t.Fatal("preview mutated billing state", err)
+		}
+	}
+	preview(0)
+	preview(0)
 	res := issue()
 	var invoice billing.Invoice
 	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &invoice) != nil || invoice.TotalAmount != 9 {
 		t.Fatalf("invoice %d: %s", res.Code, res.Body)
 	}
+	preview(1)
 	export := serve(t, f.handler, http.MethodGet, "/api/admin/v1/invoices/"+invoice.ID+"/csv", "", nil, f.session)
 	rows, err := csv.NewReader(export.Body).ReadAll()
 	if err != nil || export.Code != 200 || len(rows) != 2 || len(rows[1]) != len(rows[0]) {

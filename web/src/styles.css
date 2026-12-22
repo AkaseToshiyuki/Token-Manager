@@ -5122,23 +5122,6 @@ select:focus-visible {
   padding: 0;
   border: 0;
 }
-.billing-key-filter {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.65rem;
-  font-size: 14px;
-  color: var(--muted);
-}
-.billing-key-filter select {
-  padding: 8px 28px 8px 12px;
-  color: var(--ink);
-  background: var(--paper);
-  border-radius: 7px;
-  border: 1px solid var(--line);
-  width: 260px;
-  max-width: 100%;
-}
 .key-card__meta dd {
   overflow-wrap: anywhere;
 }
@@ -5217,18 +5200,6 @@ select:focus-visible {
   color: var(--muted-2);
   font-size: 10.5px;
   font-weight: normal;
-}
-
-.invoice-row--empty td {
-  background: #fff8f1;
-}
-
-.invoice-empty-flag {
-  color: #a3541a;
-}
-
-.invoice-lines-row > td {
-  background: #f7f9f7;
 }
 
 .invoice-lines {
@@ -5618,6 +5589,66 @@ select:focus-visible {
     grid-column: auto;
   }
   .perf-metrics--backend > .perf-trend:last-child {
+    grid-column: 1/-1;
+  }
+}
+
+.user-billing {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  container-type: inline-size;
+}
+.user-billing > .panel {
+  min-width: 0;
+}
+.user-billing .invoice-form {
+  grid-template-columns: minmax(145px, 1.5fr) 85px repeat(2, minmax(185px, 1fr)) auto;
+  margin: 12px 0 0;
+}
+.user-billing .form-field,
+.user-billing .form-field :is(select, input) {
+  min-width: 0;
+  width: 100%;
+}
+.bill-preview {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.bill-preview header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.bill-preview header small {
+  display: block;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.bill-preview header strong {
+  font-variant-numeric: tabular-nums;
+}
+.bill-preview .management-table-wrap {
+  margin-top: 14px;
+}
+@container (max-width:850px) {
+  .user-billing .invoice-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .user-billing .invoice-form .button {
+    grid-column: 1/-1;
+  }
+}
+@container (max-width:455px) {
+  .user-billing .invoice-form {
+    grid-template-columns: minmax(0, 1fr) 75px;
+  }
+  .user-billing .invoice-form label:nth-child(n + 3) {
     grid-column: 1/-1;
   }
 }

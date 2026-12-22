@@ -45,16 +45,21 @@ it('loads only the selected key, keeps rolling edges and currencies separate, an
     }
     return Response.json({
       items: url.endsWith('/billing-subjects')
-        ? ['first', 'second'].map((id) => ({ id, name: id, prefix: 'demo', status: 'active' }))
+        ? ['second', 'first'].map((id) => ({
+            id,
+            last_usage_at: id === 'first' ? to : from,
+            name: id,
+            prefix: 'demo',
+            status: 'active',
+          }))
         : [],
     });
   });
   const user = userEvent.setup();
   render(<BillingPage />);
-  const filter = screen.getByLabelText('账单筛选');
+  const filter = await screen.findByLabelText('账单筛选');
   await within(filter).findByText('second');
-  expect(requests).toHaveLength(0);
-  await user.selectOptions(filter, 'first');
+  expect((filter as HTMLSelectElement).value).toBe('first');
   const today = await screen.findByRole('article', { name: '近 24 小时' });
   expect(requests).toEqual(['/api/admin/v1/billing-insights?api_key_id=first']);
   expect(within(today).getByText('160')).toBeTruthy();
@@ -87,6 +92,5 @@ it('loads only the selected key, keeps rolling edges and currencies separate, an
   await screen.findByText('暂无用量', { selector: 'p' });
   expect(screen.queryByText('USD 0.40')).toBeNull();
   expect(screen.queryByText('CNY 0.40')).toBeNull();
-  await user.selectOptions(filter, '');
-  expect(screen.queryByRole('region', { name: '用户账单分析' })).toBeNull();
+  expect(requests).toHaveLength(2);
 });

@@ -1190,7 +1190,13 @@ function parseInvoiceLine(body: unknown): InvoiceLine {
   };
 }
 
-function parseInvoice(body: unknown): Invoice {
+type Preview = Omit<Invoice, 'status'> & { status: 'preview' };
+function parseInvoice(body: unknown): Invoice;
+function parseInvoice(body: unknown, status: 'preview'): Preview;
+function parseInvoice(
+  body: unknown,
+  status: 'preview' | 'finalized' = 'finalized',
+): Invoice | Preview {
   if (
     !isRecord(body) ||
     typeof body.id !== 'string' ||
@@ -1198,7 +1204,7 @@ function parseInvoice(body: unknown): Invoice {
     typeof body.api_key_name !== 'string' ||
     typeof body.api_key_prefix !== 'string' ||
     typeof body.currency !== 'string' ||
-    body.status !== 'finalized' ||
+    body.status !== status ||
     !nonnegativeInteger(body.period_start) ||
     !nonnegativeInteger(body.period_end) ||
     !nonnegativeInteger(body.request_count) ||
@@ -1617,6 +1623,7 @@ export async function purgeAPIKey(id: string, fetcher?: Fetcher): Promise<void> 
 }
 
 export interface BillingSubject {
+  last_usage_at?: number;
   id: string;
   name: string;
   prefix: string;
@@ -1633,6 +1640,7 @@ export async function listBillingSubjects(fetcher?: Fetcher): Promise<BillingSub
   return body.items.map((item: unknown) => {
     if (
       !isRecord(item) ||
+      (item.last_usage_at !== undefined && !nonnegativeInteger(item.last_usage_at)) ||
       typeof item.id !== 'string' ||
       !item.id ||
       typeof item.name !== 'string' ||
@@ -1947,7 +1955,31 @@ export async function listInvoices(fetcher?: Fetcher): Promise<Invoice[]> {
     fetcher,
   );
   if (!isRecord(body) || !Array.isArray(body.items)) return invalidBillingResponse();
-  return body.items.map(parseInvoice);
+  return body.items.map((item) => parseInvoice(item));
+}
+
+export async function previewInvoice(
+  input: { api_key_id: string; currency: string; period_start: number; period_end: number },
+  signal: AbortSignal,
+) {
+  const data = await request('/api/admin/v1/invoice-preview', {
+    method: 'POST',
+    headers: mutationHeaders(),
+    body: JSON.stringify(input),
+    cache: 'no-store',
+    signal,
+  });
+  if (!isRecord(data) || typeof data.csv !== 'string') return invalidBillingResponse();
+  const invoice = parseInvoice(data.preview, 'preview');
+  if (
+    invoice.id !== '' ||
+    invoice.api_key_id !== input.api_key_id ||
+    invoice.currency !== input.currency ||
+    invoice.period_start !== input.period_start ||
+    invoice.period_end !== input.period_end
+  )
+    return invalidBillingResponse();
+  return { invoice, csv: data.csv };
 }
 
 export async function generateInvoice(

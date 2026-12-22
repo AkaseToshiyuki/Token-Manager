@@ -145,6 +145,8 @@ func (handler *handler) registerPricingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/v1/api-keys/{id}/pricing", handler.setPricingAssignment)
 	mux.HandleFunc("GET /api/admin/v1/money-budgets/{key}/{currency}", handler.moneyBudget)
 	mux.HandleFunc("PUT /api/admin/v1/money-budgets/{key}/{currency}", handler.moneyBudget)
+	mux.HandleFunc("POST /api/admin/v1/invoice-preview", handler.previewInvoice)
+	registerBackendMethodFallbacks(mux, "/api/admin/v1/invoice-preview", "POST", http.MethodPost)
 	mux.HandleFunc("GET /api/admin/v1/invoices", handler.listInvoices)
 	mux.HandleFunc("POST /api/admin/v1/invoices", handler.generateInvoice)
 	mux.HandleFunc("POST /api/admin/v1/invoices/{id}/adjustments", handler.adjustInvoice)
