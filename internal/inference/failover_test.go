@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
 	"github.com/AkaseToshiyuki/TokenManager/internal/server"
@@ -278,6 +279,41 @@ func TestFailoverOpeningLimits(t *testing.T) {
 			})
 			if got != tc.count || tc.empty && !errors.Is(err, errEmptyUpstream) || !tc.empty && err != nil {
 				t.Fatalf("got %d, err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestFailoverOnContinuation(t *testing.T) {
+	for _, reason := range []string{"unavailable", "selection-rule"} {
+		t.Run(reason, func(t *testing.T) {
+			svc, meter, c := failoverFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, sseChatResponse())
+			}, alternateOK(t))
+			key := apikey.Principal{APIKeyID: "key-1", Revision: 1, ModelGrants: []string{"logical-1"}}
+			expected := 0
+			for turn := 0; turn < 3; turn++ {
+				if turn == 1 {
+					if reason == "unavailable" {
+						c.dispatch.Targets = c.dispatch.Targets[1:]
+						expected = 1
+					} else {
+						c.dispatch.Rules = []catalog.RouteRule{{TargetIDs: []string{"physical-2"}}}
+					}
+				}
+				req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(replayHistory))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Session-ID", "same-session")
+				w := httptest.NewRecorder()
+				svc.ServeChat(w, req, key)
+				events := svc.Inflight().Failovers(time.Now())
+				if w.Code != 200 || len(meter.attempts) != turn+1 || len(events) != expected {
+					t.Fatalf("turn %d: %d, %+v", turn, w.Code, events)
+				}
+				if expected == 1 && (events[0].From != "backend-1" || events[0].To != "backend-2" || events[0].State != "succeeded") {
+					t.Fatal(events)
+				}
 			}
 		})
 	}

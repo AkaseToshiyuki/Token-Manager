@@ -222,11 +222,13 @@ func (service *Service) proxyInference(
 		caps = append(caps, "tool_calling")
 	}
 	projected := false
+	var liveTargets []catalog.DispatchTarget
 	resolve := func(initial bool) (catalog.DispatchModel, error) {
 		model, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
 		if err != nil {
 			return model, err
 		}
+		liveTargets = model.Targets
 		// A queue refresh must not send projected history to a different family.
 		if projected && !deepSeekHistoryPool(model) {
 			return model, catalog.ErrVisionUnavailable
@@ -292,6 +294,20 @@ func (service *Service) proxyInference(
 	defer func() { meterSession.finalize(request, forwarded, operationErr, service.now()) }()
 	failedBackend := ""
 	var switchEvent *FailoverStatus
+	finishSwitch := func() {
+		if switchEvent == nil {
+			return
+		}
+		status := "failed"
+		if operationErr == nil && forwarded.Completed {
+			status = "succeeded"
+		} else if request.Context().Err() != nil {
+			status = "canceled"
+		}
+		service.inflight.updateFailover(switchEvent, "", status, service.now())
+	}
+
+	defer finishSwitch()
 	for {
 		waitCtx := ctx
 		if failedBackend != "" {
@@ -375,6 +391,12 @@ func (service *Service) proxyInference(
 			track.mu.Unlock()
 		}
 		track.ObserveTarget(target.BackendID)
+		if from := lease.PreviousBackend(); switchEvent == nil && from != "" && from != target.BackendID &&
+			!slices.ContainsFunc(liveTargets, func(t catalog.DispatchTarget) bool { return t.BackendID == from }) {
+			// The old backend was already unavailable before this turn. A request
+			// filtered only by media, tools or policy is not a failover.
+			switchEvent = service.inflight.startFailover(dispatch.ID, from, service.now())
+		}
 		if switchEvent != nil {
 			service.inflight.updateFailover(switchEvent, target.BackendID, "switching", service.now())
 		}
@@ -501,16 +523,8 @@ func (service *Service) proxyInference(
 		if canSwitch && attemptStarted && retryable && ctx.Err() == nil && !forwarded.UsageObserved && !errors.Is(operationErr, errClientWrite) {
 			service.inflight.Finish(track.ID())
 			failedBackend = target.BackendID
+			finishSwitch()
 			switchEvent = service.inflight.startFailover(dispatch.ID, failedBackend, service.now())
-			defer func() {
-				status := "failed"
-				if operationErr == nil && forwarded.Completed {
-					status = "succeeded"
-				} else if request.Context().Err() != nil {
-					status = "canceled"
-				}
-				service.inflight.updateFailover(switchEvent, "", status, service.now())
-			}()
 			if meterSession != nil {
 				meterSession.previous = &metering.RetryAttempt{ID: meterSession.attemptID, CompletedAt: service.now(), ErrorCode: meteringErrorCode(operationErr, false), UpstreamStatus: meterSession.upstreamStatus}
 			}
