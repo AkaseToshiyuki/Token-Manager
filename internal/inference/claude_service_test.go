@@ -9,7 +9,11 @@ import (
 	"testing"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
+	"github.com/AkaseToshiyuki/TokenManager/internal/config"
+	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
 	"github.com/AkaseToshiyuki/TokenManager/internal/scheduler"
+	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 )
 
 func TestServiceProxiesClaudeJSONThroughSharedDispatch(t *testing.T) {
@@ -132,4 +136,112 @@ func serveClaudeMessage(service *Service, principal apikey.Principal, body strin
 	response := httptest.NewRecorder()
 	service.ServeMessage(response, request, principal)
 	return response
+}
+
+func TestClaudeAliasDispatchAndMetering(t *testing.T) {
+	const alias = "claude-compat@xulab-flash"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Model  string
+			Stream bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Model != "physical/model" {
+			t.Error("upstream model mismatch")
+		}
+		if in.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, wire(answer, toolUsage, "[DONE]"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"x","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":2}}`)
+	}))
+	defer up.Close()
+	routes := inferenceCatalogForURL(up.URL)
+	routes.dispatch.Name = "DeepSeek-Flash"
+	meter := &fakeMeter{}
+	service, err := NewService(routes, scheduler.NewBroker(), Options{Meter: meter})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := server.NewAnthropicHandler(fixtureAuth{}, nil, service, config.Default().Listeners.Anthropic.ModelAliases...)
+	for _, name := range []string{alias, "DeepSeek-Flash"} {
+		for _, stream := range []string{"true", "false"} {
+			r := httptest.NewRequest("POST", "/v1/messages?beta=true", strings.NewReader(`{"model":"`+name+`","max_tokens":128,"stream":`+stream+`,"messages":[{"role":"user","content":"fixture"}]}`))
+			r.Header.Set("Content-Type", "application/json")
+			if stream == "true" {
+				r.Header.Set("Authorization", "Bearer fixture")
+				r.Header.Set("anthropic-version", "2026-10-21")
+			} else {
+				r.Header.Set("x-api-key", "fixture")
+				r.Header.Set("anthropic-version", "2023-06-01")
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 200 || !strings.Contains(w.Body.String(), `"model":"`+name+`"`) || strings.Contains(w.Body.String(), "physical/model") {
+				t.Fatalf("alias response %d %s", w.Code, w.Body)
+			}
+			routes.mu.Lock()
+			if routes.model != "DeepSeek-Flash" || len(routes.grants) != 1 || routes.grants[0] != "logical-1" {
+				t.Error("wrong model or ACL")
+			}
+			routes.mu.Unlock()
+		}
+	}
+	meter.mu.Lock()
+	defer meter.mu.Unlock()
+	if len(meter.requests) != 4 || len(meter.finals) != 4 {
+		t.Fatal("unexpected metering count")
+	}
+	for i, r := range meter.requests {
+		usage := meter.finals[i].Usage
+		if r.Protocol != metering.ProtocolClaude || r.LogicalModelID != "logical-1" || r.APIKeyID != "key-1" || usage == nil || usage.InputTokens != 7 || usage.OutputTokens != 2 {
+			t.Error("alias changed accounting")
+		}
+	}
+}
+
+func TestClaudeDesktopMessages(t *testing.T) {
+	const model = "DeepSeek-V4.1-Flash-1214"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got chatRequest
+		d := json.NewDecoder(r.Body)
+		d.DisallowUnknownFields()
+		if err := d.Decode(&got); err != nil {
+			t.Errorf("upstream request: %v", err)
+			return
+		}
+		if got.Model != model || !got.Stream || len(got.Tools) != 1 || got.Tools[0].Function.Name != "lookup" || r.Header.Get("anthropic-beta") != "" || r.URL.RawQuery != "" {
+			t.Error("incorrect target, function schema or negotiation")
+		}
+		if got.Template == nil || got.Template.Thinking == nil || !*got.Template.Thinking || got.Template.Effort == nil || *got.Template.Effort != 50 || got.ReasoningEffort != "" || got.ClientThinking != nil {
+			t.Error("expected DeepSeek medium effort")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, wire(answer, toolUsage, "[DONE]"))
+	}))
+	defer up.Close()
+	routes := inferenceCatalogForURL(up.URL)
+	routes.dispatch.Name = "DeepSeek-Flash"
+	routes.dispatch.Targets[0].Provider = catalog.ProviderVLLM
+	routes.dispatch.Targets[0].UpstreamModelID = model
+	svc, err := NewService(routes, scheduler.NewBroker(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := server.NewAnthropicHandler(fixtureAuth{}, nil, svc, config.Default().Listeners.Anthropic.ModelAliases...)
+	r := httptest.NewRequest("POST", "/v1/messages?beta=true", strings.NewReader(`{
+ "model":"claude-compat@xulab-flash","stream":true,"max_tokens":32000,
+ "thinking":{"type":"adaptive"},"output_config":{"effort":"medium"},
+ "tools":[{"name":"lookup","input_schema":{"type":"object"},"defer_loading":true}],
+ "messages":[{"role":"user","content":[{"type":"text","text":"fixture","cache_control":{"type":"ephemeral"}}]}]}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Authorization", "Bearer fixture")
+	r.Header.Set("anthropic-version", "2023-06-01")
+	r.Header.Set("anthropic-beta", "claude-code-20250219,interleaved-thinking-2025-05-14,tool-search-tool-2025-10-19,effort-2025-11-24")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "message_stop") {
+		t.Fatalf("desktop stream: %d %s", w.Code, w.Body)
+	}
 }

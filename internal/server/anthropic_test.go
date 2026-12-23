@@ -36,14 +36,14 @@ func TestAnthropicMessagesAuthenticatesVersionScopeAndPrincipal(t *testing.T) {
 	messages := &stubAnthropicMessageHandler{}
 	request := validAnthropicRequest(strings.NewReader(`{"model":"chat"}`))
 	response := httptest.NewRecorder()
-	NewAnthropicHandler(authenticator, messages).ServeHTTP(response, request)
+	NewAnthropicHandler(authenticator, nil, messages).ServeHTTP(response, request)
 	if response.Code != http.StatusAccepted || authenticator.calls != 1 || string(authenticator.raw) != "temporary-test-key" ||
 		messages.calls != 1 || !reflect.DeepEqual(messages.principal, principal) {
 		t.Fatalf("response/auth/messages/principal=%d/%d/%d/%+v", response.Code, authenticator.calls, messages.calls, messages.principal)
 	}
 
 	placeholder := httptest.NewRecorder()
-	NewAnthropicHandler(authenticator).ServeHTTP(placeholder, validAnthropicRequest(nil))
+	NewAnthropicHandler(authenticator, nil, nil).ServeHTTP(placeholder, validAnthropicRequest(nil))
 	assertAnthropicError(t, placeholder, http.StatusNotImplemented, "not_implemented_error")
 }
 
@@ -95,7 +95,7 @@ func TestAnthropicMessagesRejectsHeadersBeforeReadingBody(t *testing.T) {
 			request.Body = body
 			test.mutate(request)
 			response := httptest.NewRecorder()
-			NewAnthropicHandler(authenticator, messages).ServeHTTP(response, request)
+			NewAnthropicHandler(authenticator, nil, messages).ServeHTTP(response, request)
 			assertAnthropicError(t, response, test.status, test.code)
 			if body.read || authenticator.calls != 0 || messages.calls != 0 {
 				t.Fatalf("body/auth/messages=%v/%d/%d", body.read, authenticator.calls, messages.calls)
@@ -107,22 +107,22 @@ func TestAnthropicMessagesRejectsHeadersBeforeReadingBody(t *testing.T) {
 func TestAnthropicMessagesUsesUniformAuthenticationAndSeparateScopeErrors(t *testing.T) {
 	invalid := &stubOpenAIAuthenticator{err: apikey.ErrInvalidAPIKey}
 	response := httptest.NewRecorder()
-	NewAnthropicHandler(invalid).ServeHTTP(response, validAnthropicRequest(nil))
+	NewAnthropicHandler(invalid, nil, nil).ServeHTTP(response, validAnthropicRequest(nil))
 	assertAnthropicError(t, response, http.StatusUnauthorized, "authentication_error")
 
 	paused := &stubOpenAIAuthenticator{err: apikey.ErrKeyPaused}
 	response = httptest.NewRecorder()
-	NewAnthropicHandler(paused).ServeHTTP(response, validAnthropicRequest(nil))
+	NewAnthropicHandler(paused, nil, nil).ServeHTTP(response, validAnthropicRequest(nil))
 	assertAnthropicError(t, response, http.StatusForbidden, "permission_error")
 
 	wrongScope := &stubOpenAIAuthenticator{principal: apikey.Principal{Scopes: []apikey.Scope{apikey.ScopeOpenAI}}}
 	response = httptest.NewRecorder()
-	NewAnthropicHandler(wrongScope).ServeHTTP(response, validAnthropicRequest(nil))
+	NewAnthropicHandler(wrongScope, nil, nil).ServeHTTP(response, validAnthropicRequest(nil))
 	assertAnthropicError(t, response, http.StatusForbidden, "permission_error")
 }
 
 func TestAnthropicErrorCarriesMiddlewareRequestIDWithoutSecrets(t *testing.T) {
-	handler := RequestMiddleware("anthropic", nil, NewAnthropicHandler(nil))
+	handler := RequestMiddleware("anthropic", nil, NewAnthropicHandler(nil, nil, nil))
 	request := validAnthropicRequest(nil)
 	request.Header.Set("X-Request-ID", "client-request-1")
 	response := httptest.NewRecorder()

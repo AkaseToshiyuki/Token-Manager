@@ -308,3 +308,19 @@ func TestPricingPlanDeleteWithoutBillingHistory(t *testing.T) {
 	detail := serve(t, fixture.handler, http.MethodGet, "/api/admin/v1/pricing-plans/"+plan.ID, "", nil, fixture.session)
 	assertErrorCode(t, detail, http.StatusNotFound, "pricing_not_found")
 }
+
+func TestBillingInsightsAccess(t *testing.T) {
+	f := newPricingHTTPFixture(t)
+	defer f.database.Close()
+	const url = "/api/admin/v1/billing-insights?api_key_id="
+	assertErrorCode(t, serve(t, f.handler, "GET", url+"key-1", "", nil), 401, "unauthorized")
+	for q, status := range map[string]int{"key-1": 200, "other": 404, "": 400, "key-1&api_key_id=key-2": 400} {
+		resp := serve(t, f.handler, "GET", url+q, "", nil, f.session)
+		if resp.Code != status {
+			t.Fatalf("%s: %d", q, resp.Code)
+		}
+		if status == 200 && (resp.Header().Get("Cache-Control") != "no-store" || !strings.Contains(resp.Body.String(), `"hours":[]`)) {
+			t.Fatal("invalid empty response")
+		}
+	}
+}

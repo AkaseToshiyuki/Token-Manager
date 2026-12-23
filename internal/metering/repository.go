@@ -149,7 +149,7 @@ func (repository *Repository) BeginAttempt(ctx context.Context, input BeginAttem
 	}
 	if prev := input.Previous; prev != nil {
 		if count != 1 || status != "dispatched" || !validID(prev.ID) || prev.CompletedAt.IsZero() ||
-			prev.CompletedAt.After(started) || (prev.ErrorCode != "upstream_error" && prev.ErrorCode != "upstream_overloaded") {
+			prev.CompletedAt.After(started) || (prev.ErrorCode != "upstream_error" && prev.ErrorCode != "upstream_overloaded" && prev.ErrorCode != "upstream_timeout") {
 			return Attempt{}, ErrInvalidTransition
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE backend_attempts SET status='failed',completed_at=?,upstream_status=?,error_code=? WHERE request_id=? AND id=? AND attempt_index=1 AND status='started' AND backend_id<>? AND first_token_at IS NULL`, prev.CompletedAt.UnixMilli(), prev.UpstreamStatus, prev.ErrorCode, input.RequestID, prev.ID, input.BackendID)

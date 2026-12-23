@@ -143,6 +143,15 @@ git status --short
 
 CI 只授予仓库内容读取权限，并对同一分支的新运行取消旧运行。依赖更新和阶段 8 发布流水线目前仍是规划。
 
+## 多图大请求回归
+
+常规测试用较小的样本检查读入和重写边界。修改请求体限制后，可在内存充足的开发机上执行完整的 256 MiB 用例。该测试使用回环模拟上游，解析与核对图片时可能占用数 GiB 内存，建议单独运行。
+
+```bash
+TOKENMANAGER_TEST_LARGE_BODIES=1 go test ./internal/inference -count=1 -v \
+  -run '^Test(LargeImageHistory|InferenceRequestLimitsBeforeDispatch|UnknownLengthInferenceBodyIsBounded|RewriteOverflowIsClientError)$'
+```
+
 ## 故障排查
 
 - 提示缺少 Go：安装 `go.mod` 指定版本后重新运行。

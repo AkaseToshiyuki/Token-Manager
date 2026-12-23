@@ -20,7 +20,9 @@ func TestMediaCountsFilterWithinSelectedPool(t *testing.T) {
 	}{
 		{"mixed", []DispatchTarget{text, imageOnly, small}, nil, 16, 1, "small", nil},
 		{"larger target", []DispatchTarget{small, large}, nil, 17, 2, "large", nil},
-		{"smaller limit", []DispatchTarget{small, large}, []RouteRule{{Capabilities: []string{"vision"}, TargetIDs: []string{"small"}}}, 17, 0, "", ErrImageLimit},
+		{"ignore legacy image limit", []DispatchTarget{small, large}, []RouteRule{{Capabilities: []string{"vision"}, TargetIDs: []string{"small"}}}, 257, 0, "small", nil},
+		{"backend decides", []DispatchTarget{imageOnly}, nil, 300, 0, "image", nil},
+		{"video still limited", []DispatchTarget{small}, nil, 257, 2, "", ErrVideoLimit},
 		{"video count", []DispatchTarget{small}, nil, 0, 2, "", ErrVideoLimit},
 		{"text only", []DispatchTarget{text}, nil, 1, 0, "", ErrVisionUnavailable},
 		{"no video", []DispatchTarget{imageOnly}, nil, 1, 1, "", ErrVideoUnavailable},

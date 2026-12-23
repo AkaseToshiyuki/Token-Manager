@@ -23,7 +23,7 @@ Claude 文本 SSE：上游只在末尾提供输入 usage 时，终态 `message_d
 以下能力仍为规划，不能因为本切片保存了配置就宣称已经执行：
 
 - Claude/OpenAI 的服务端工具、多模态块、推理模式控制等扩展能力；已实现的客户端工具子集见 §8.3。
-- 等待老化、同级 per-Key DRR、上游引擎压力端点采集与透明重试；Key 基础限额执行已实现。
+- 等待老化、同级 per-Key DRR、上游引擎压力端点采集；Key 基础限额执行已实现。
 - Token 预计算聚合/用量 CSV、金额额度和 adjustment；价格、实时账本、内部账单 API/Web/CSV 与邮件告警已实现。
 - 基于 capability 条件的路由；证据化能力元数据发现已实现。
 
@@ -259,11 +259,11 @@ rotate 要求 `{ "revision": 2, "overlap_seconds": 300 }`，返回新 resource �
 
 ### 7.2 Claude listener
 
-- 只接受一个非空 `x-api-key`，复用相同 principal 与 credential verifier；缺失、重复、格式错误、未知、过期或 revoked Key 统一返回 401 `authentication_error`；凭据有效但 Key 暂停返回 403 `permission_error`（与 OpenAI listener 的 `key_paused` 同义）。
-- 只接受一个值为 `2023-06-01` 的 `anthropic-version`；缺失、重复或其他版本返回 400 `invalid_request_error`。仅接受[客户端验收](CLIENT_ACCEPTANCE.md)列出的协商标记；不接受任意 beta 扩展。
+- 接受单个非空 `x-api-key` 或单个 `Authorization: Bearer <api-key>`，复用相同 principal 与 credential verifier；缺失、重复、格式错误、未知、过期或 revoked Key 统一返回 401 `authentication_error`；凭据有效但 Key 暂停返回 403 `permission_error`（与 OpenAI listener 的 `key_paused` 同义）。
+- 仅使用 `x-api-key` 的模型发现请求可省略 `anthropic-version`。提供时只接受一个值 `2023-06-01` 或 [`2026-10-21`](https://platform.claude.com/docs/en/api/migration-2026-10-21)，两个版本均限本文定义的公共子集，不符合要求返回 400 `invalid_request_error`。仅接受[客户端验收](CLIENT_ACCEPTANCE.md)列出的协商标记；不接受任意 beta 扩展。
 - 必须在 Key 鉴权、`claude` scope 和版本检查完成后才允许 Messages 适配器读取 body；scope 不符返回 403 `permission_error`。
-- query 参数和 `Authorization` header 均拒绝；它们不能作为替代凭据，也不能与 `x-api-key` 混用。
-- 管理 Cookie 与 OpenAI Authorization 不能替代 `x-api-key`。
+- 拒绝同时使用两种凭据或在查询参数中传入凭据。仅接受下述模型查询参数和已支持的 `beta=true` 协商标记。
+- 两种凭据格式均要求 `claude` scope。管理 Cookie 或只有 `openai` scope 的密钥均不能用于 Claude 接口。
 
 ### 7.3 Principal
 
@@ -294,19 +294,30 @@ OpenAI listener 的首个可用推理端点为 `GET /v1/models`：
 
 单模型查询沿用列表的鉴权、可路由快照和公开字段，按逻辑模型名精确匹配。名称中的斜杠可直接传入或编码为 `%2F`。未授权、目标不可用或名称不存在均返回 404 `model_not_found`。
 
+### Claude 模型发现
+
+Claude listener 提供 Anthropic [模型列表](https://platform.claude.com/docs/en/api/models/list)与[详情](https://platform.claude.com/docs/en/api/models/retrieve)，路径同上。使用 `x-api-key`、`claude` scope 和当前 Key 的模型授权，复用可路由快照。查询只读取目录，不调度、不访问上游、不扣推理用量。
+
+- `data` 按逻辑模型创建时间倒序、同时间名称升序排列。支持 `limit`（默认 20，范围 1–1000）、互斥的 `after_id` 与 `before_id`，以及 `lifecycle[]` 过滤。当前目录只发布 `active` 模型。游标使用列表中的公开 ID。无效查询或不可见游标统一返回 400。
+- 列表含 `first_id`、`last_id` 与 `has_more`。空页为 `data: []`，两端 ID 为 null。详情对不可见和不存在的模型统一返回 404 `not_found_error`。
+- 每项 `display_name` 使用真实逻辑模型名，`id` 优先使用 Claude 专属映射，未配置时沿用原名，`created_at` 为逻辑模型创建时间。可信运行窗口映射为 `max_input_tokens`，窗口未知时为 null。未确认的输出上限与原生 Claude 能力为 null。
+- [Claude Desktop 的 Gateway 模式](https://claude.com/docs/third-party/claude-desktop/gateway#models)还会筛选 Claude 模型 ID。接口返回的 DeepSeek 等非 Claude 模型可能被客户端过滤。兼容别名只表示协议入口，不声明原生 Claude 能力。
+
+`listeners.anthropic.model_aliases` 仅影响 Claude 协议。默认将 `DeepSeek-Flash` 映射到 `claude-compat@xulab-flash`，`@` 不属于逻辑模型名字符集，确保别名和真实名称不冲突。列表仅列出授权可用模型，每个模型一项。详情与 Messages 同时接受原名和别名。Messages 先将别名还原为逻辑名，再进行授权、会话亲和、调度、计量和计费。JSON 和流式回复回显请求中的模型名。OpenAI API 不解析这些别名。
+
 同名无权限与不存在模型在后续生成端点统一返回 404。模型在鉴权后、调度前被禁用时，运行时必须再次读取可路由快照并返回可重试的 503，而不是使用过期目标。
 
 ### 推理请求体限制
 
-Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。文本与媒体合计上限 16 MiB。声明长度或实读超过上限时返回 HTTP 413 与 `request_too_large`。声明超限时不读取正文，未声明长度也按相同上限截断。格式不合法仍返回 400。错误不回显正文，入口检查在入队和计费前完成。
+Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。完整 JSON 请求体上限为 256 MiB，包含历史消息和 Base64 编码后的媒体。声明长度或实读超过上限时返回 HTTP 413 与 `request_too_large`。声明超限时不读取正文，未声明长度也按相同上限截断。格式不合法仍返回 400。错误不回显正文，入口检查在入队和计费前完成。
 
-上游 JSON 编码保留文本中的 <、>、&，重写后最多 17 MiB。重写超限返回 413 和 `request_too_large`，若已发送排队保活则在 SSE 中发送同码错误。请求不派发、不扣 Token。超限日志只记请求标识、阶段、字节数与上限。未知长度请求记录截至超限时的实读字节数。
+上游 JSON 编码保留文本中的 <、>、&，重写后最多 257 MiB。重写超限返回 413 和 `request_too_large`，若已发送排队保活则在 SSE 中发送同码错误。请求不派发、不扣 Token。超限日志只记请求标识、阶段、字节数与上限。未知长度请求记录截至超限时的实读字节数。
 
 ## 8.1 `POST /v1/chat/completions` 首版兼容范围（工具扩展见 §8.3）
 
 首个生成切片支持 llama.cpp、vLLM 和通用 OpenAI-compatible 上游共同具备的文本 Chat Completions 子集：
 
-- strict JSON，最大 16 MiB；顶层必需 `model` 和非空 `messages`。
+- strict JSON，最大 256 MiB；顶层必需 `model` 和非空 `messages`。
 - message 只接受 `system`、`user`、`assistant` 的字符串 `content`，以及可选、受限长度的 `name`；工具角色、文本块及图片扩展见 §8.3，音频仍为规划。
 - 支持 `stream`、`temperature`、`top_p`、`max_tokens`、`max_completion_tokens`、`stop`、`presence_penalty`、`frequency_penalty`、`seed`、`user` 和 `stream_options.include_usage`；`n` 只允许 1。
 - `max_tokens` 与 `max_completion_tokens` 不能同时出现；未给输出上限时调度估算使用 512，调度估算上限为 4096，但不会私自向上游添加或缩小调用方输出限制。
@@ -315,15 +326,17 @@ Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。�
 - 当前容量租约饱和后进入最多 4096 个 waiter、累计 estimated work 不超过 1,048,576 的进程内中央队列，使用 API Key priority 0–10（数字越小越优先，同级按 Key 轮次，同 Key FIFO）；任一队列上限触发时返回 429 和 `Retry-After: 1`，排队超时且尚未发送流头时返回 504。
 - 选定目标后以精确 Backend revision 借用凭据并重写请求 `model` 为真实上游 id；响应 JSON/SSE 中的 `model` 必须重写回稳定 LogicalModel name。
 - JSON 响应最大 16 MiB；SSE 单事件最大 1 MiB、总流最大 64 MiB，派发后执行限时 10 分钟，排队单独计时。
-- 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；首个 SSE 事件之后发生错误只终止流，不拼接 JSON 错误，也不透明重试。
+- 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；已发送模型事件后不透明重试。仅收到空开场标记时可以切换一次合格后端，排队保活不影响切换。详见架构文档第 13 节。
 - 当前切片不保存 Prompt 或响应正文。可信上游精确 usage 和请求/attempt 时间已经落库；per-Key 基础限额已在入队前执行，tokenizer/估算来源、透明故障改投、等待老化和同级 per-Key DRR 仍为规划。
 
 ## 8.2 `POST /v1/messages` 首版兼容范围（工具扩展见 §8.3）
 
-Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`，并把纯文本 Messages 语义翻译到后端 OpenAI-compatible Chat Completions：
+Claude listener 的生成请求按 §7.2 核验版本和凭据，并把支持的 Messages 内容翻译到后端 OpenAI-compatible Chat Completions：
 
-- strict JSON 最大 16 MiB；必需 `model`、1–1,000,000 的 `max_tokens` 和非空 `messages`。
-- `system` 只接受字符串；message 只接受 `user`、`assistant` 的字符串 `content`。文本 content blocks、图片、document、tool_use/tool_result、thinking、citations 和 beta 能力为规划，当前返回 400 而不静默降级。
+- strict JSON 最大 256 MiB；必需 `model`、1–1,000,000 的 `max_tokens` 和非空 `messages`。
+- `system` 支持字符串或文本块。消息支持 `user`、`assistant`，支持文本、图片、工具调用和结果，详见 §8.3。桌面端可在普通消息之后插入纯文本 `system` 消息（包括末尾），保留原始顺序。首条系统指令仍使用顶层 `system`。工具调用与对应结果之间不能插入系统消息。
+- Claude Desktop 的 `thinking.type` 支持 adaptive、enabled、disabled，`output_config.effort` 支持 low、medium、high、xhigh、max。按实际目标的推理规则转换，显式关闭与正档位冲突返回 400。不会伪造 Claude 思考块、签名或精确的推理预算。
+- 客户端函数工具可省略 `type` 或使用 `type: "custom"`。`defer_loading` 作为加载提示，Chat Completions 直接携带当前请求声明的函数定义。Claude 客户端的延迟加载占位符 `DeferredToolPlaceholder` 不可执行，仅在 `defer_loading:true` 时移除该占位符。工具结果里的 `tool_reference` 转为工具名称文本，不增加任何工具授权。其他未支持的扩展字段返回 400。
 - 支持 `stream`、`temperature`、`top_p`、最多四项非空 `stop_sequences` 和受限 `metadata.user_id`；`top_k`、service_tier、container、mcp_servers 等未知或不可可靠翻译的字段返回 400。
 - 请求翻译为上游 `/v1/chat/completions`：system 成为首条 system message，`max_tokens`、采样参数、stop 与 user id 做等义字段映射；真实物理 model id 只存在于受限上游请求。
 - 非流式响应映射为 `type: message`、`role: assistant`、单个 text content block、逻辑 model name、stop reason/sequence 与 input/output usage；只接受一个文本 choice。对外 `id` 使用上游 id 的单向摘要派生为 `msg_…`，不原样暴露上游标识。
@@ -331,19 +344,27 @@ Claude listener 首个生成切片固定使用 `anthropic-version: 2023-06-01`�
 - 与 OpenAI 代理复用实时双重 Catalog 检查、API Key priority 队列、容量租约、精确 Backend revision 凭据借用、SSRF/DNS rebinding 防护以及 派发后 10 分钟执行限时。
 - 错误使用 Claude `type: error` envelope；上游正文、header、物理模型、Backend 拓扑、Prompt 与响应正文不进入错误、普通日志或持久化。
 
+### Claude Desktop 联网搜索
+
+桌面端内置 WebSearch 另发仅声明 `web_search_20250305` 的子请求。网关只对这种单独请求提供适配，普通同名函数仍由客户端执行。模型决定是否搜索，单个子请求至多执行一次。只接受 auto、any 或点名 web_search，混用其他工具、域名限制、位置和其他不支持的选项直接拒绝。保留模型授权、调度、模型用量与计费。搜索服务自身费用不计入模型用量。
+
+在网关同一网络命名空间运行 [SearXNG](https://docs.searxng.org/dev/search_api.html)，在 SearXNG 的 `search.formats` 中启用 `json`，将其回环端口填入 `listeners.anthropic.web_search_port`（1024–65535）。默认 0 表示关闭，返回 400 `web_search_unavailable`。仅向固定回环服务 `http://127.0.0.1:<port>/search` POST 表单 `q=搜索词&format=json`，不带凭据、消息历史或客户端请求头，不使用代理、不跟随重定向。搜索词由模型生成，可能包含用户数据，启用前应确认服务的数据处理范围。最长 10 秒，最大响应 1 MiB。读取 results 中的 title、url 和 content，最多取 10 条。结果是外部数据，网关不会访问返回的链接。
+
+JSON 和 SSE 使用 `server_tool_use`、`web_search_tool_result` 和来源摘要，供桌面端的上层会话继续回答。服务不可用时在结果块返回 `unavailable`，不伪造搜索结果。此模式不支持 Anthropic 加密搜索历史回放、动态筛选或多次自主搜索。
+
 ### 8.3 Harness 工具互操作（实现验收契约）
 
-本节扩展上面的首版子集；工具由客户端执行，网关不执行工具、访问工具 URL 或代存会话。每一轮携带完整消息历史并重新走同一个鉴权、配额、模型授权与调度入口。
+除上节单独启用的 Claude Desktop 联网搜索外，工具由客户端执行。网关不访问工具提供的 URL 或代存会话。每一轮携带完整消息历史并重新走同一个鉴权、配额、模型授权与调度入口。
 
 - OpenAI Chat：接受字符串和纯文本块、developer 消息、`store:false`、函数定义、选择策略和并行选项。assistant 的 `tool_calls` 与 tool 消息中的 `tool_call_id` 保持关联；SSE 原样保留调用索引、ID 和参数分片，只重写逻辑模型及按客户端偏好隐藏 usage。拒绝 `store:true`。
 - Claude Messages：把字符串/文本块、客户端工具定义、`tool_use` 与紧随其后的 `tool_result` 翻译为同一 Chat 上游的原生字段；返回工具名、调用 ID 和对象参数。流式输出按 Messages 顺序发送块，用 `input_json_delta.partial_json` 输出参数，正常完结才发送 `message_stop`。上游并行分片必须按调用索引隔离，翻译时保证下游块依次关闭。
-- 常规请求受 16 MiB、深度和重复键检查限制。图片扩展见下节。音频、服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
+- 常规请求受 256 MiB、深度和重复键检查限制。图片扩展见下节。音频、其他服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
 - Chat 允许在 assistant 历史中回送兼容后端已有的字符串 `reasoning_content`（如 Qwen 工具轮）；它与消息同样只在请求内存中使用，不开启推理模式。Claude 客户端工具/块的有效 ephemeral cache hint 仅作为提示接受，不承诺缓存或缓存计费；错误工具结果映射为带 `Tool error: ` 前缀的文本。单轮最多 128 个函数/并行调用，Claude 工具流累计参数不超过 1 MiB；第一路分片即时发出，其余交错调用在第一路闭合后依次发出。
 - 参考：[OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)、[Claude 工具定义](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)、[Claude 流事件](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
 #### OpenAI Chat 图片输入
 
-Chat Completions 的 user 消息可混排文本、内联 `image_url`（PNG、JPEG、WebP、GIF）和 `video_url`（base64 MP4）。保持原顺序。整包最多 16 MiB；仅接受内联媒体。按每条请求的全部历史统计图像和视频数。目标须明确支持所需的每种能力（`vision`、`video`），路由目标的显式声明优先于模型发现。目标策略 `max_images`、`max_videos` 为每请求上限，省略时分别为 16、1。超限在派发前返回 400。媒体正文不入日志或账本，最终 Token 用量使用上游计量。
+Chat Completions 的 user 消息可混排文本、内联 `image_url`（PNG、JPEG、WebP、GIF）和 `video_url`（base64 MP4）。保持原顺序。整包最多 256 MiB；仅接受内联媒体。按每条请求的全部历史统计图像和视频数。目标须明确支持所需的每种能力（`vision`、`video`），路由目标的显式声明优先于模型发现。图片数量上限由后端决定，路由器不按张数筛选或删图。旧策略字段 `max_images` 仅保留读写兼容。视频仍按目标策略 `max_videos` 检查，省略时为 1。Chat、Responses 和 Messages 收到可识别的图片数量超限错误时，保留上游 400 或 422，返回 `image_limit_exceeded`、实际发送的图片数及后端明确给出的上限，不推测上限或回显原始错误。已开始排队推流的请求使用现有流内错误事件。媒体正文不入日志或账本，最终 Token 用量使用上游计量。
 
 上游结构化的上下文超限、输出预算超限、媒体参数错误等可识别输入错误返回 4xx 和固定的脱敏原因。凭据错误、目标配置错误与无法归因的拒绝保留网关错误语义。
 

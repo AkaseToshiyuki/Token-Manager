@@ -169,15 +169,16 @@ type acquireResult struct {
 
 // Lease is an opaque, idempotently releasable capacity claim.
 type Lease struct {
-	owner     string
-	started   time.Time
-	output    atomic.Int64
-	queued    bool
-	broker    *Broker
-	key       generationKey
-	candidate Candidate
-	work      float64
-	completed atomic.Bool
+	previousBackend string
+	owner           string
+	started         time.Time
+	output          atomic.Int64
+	queued          bool
+	broker          *Broker
+	key             generationKey
+	candidate       Candidate
+	work            float64
+	completed       atomic.Bool
 }
 
 // Observation is the bounded result used to update prediction history.
@@ -191,6 +192,7 @@ type Observation struct {
 
 // TargetSnapshot is a safe process-local metrics projection.
 type TargetSnapshot struct {
+	BoundSessions int // Shared across generations and routes of the same physical target.
 	Candidate     Candidate
 	Inflight      int
 	InflightWork  float64
@@ -327,11 +329,11 @@ func (broker *Broker) tryAcquireLocked(
 		states = make(map[generationKey]*targetState)
 		broker.states[logicalID] = states
 	}
-	pinned := ""
+	pinned, preferred, previousBackend := "", "", ""
 	var now time.Time
 	if affinity != "" {
 		now = broker.now()
-		preferred := broker.sessions.lookup(affinity, now)
+		preferred = broker.sessions.lookup(affinity, now)
 		for i, c := range candidates {
 			if c.TargetID == preferred && c.BackendID != excludedBackend {
 				// A blocked continuation cannot use another slot. Avoid scanning
@@ -357,6 +359,10 @@ func (broker *Broker) tryAcquireLocked(
 	}
 	revision := candidates[0].LogicalModelRevision
 	for key, state := range states {
+		// Read the previous binding before retiring obsolete generations.
+		if preferred != "" && pinned == "" && key.targetID == preferred {
+			previousBackend = key.backendID
+		}
 		if state.inflight != 0 || key.logicalModelRevision > revision {
 			continue
 		}
@@ -416,7 +422,7 @@ func (broker *Broker) tryAcquireLocked(
 	state.inflight++
 	state.inflightWork += estimatedWork
 	lease := &Lease{
-		started: broker.now(), broker: broker, key: keys[selected], candidate: candidates[selected], work: estimatedWork,
+		previousBackend: previousBackend, started: broker.now(), broker: broker, key: keys[selected], candidate: candidates[selected], work: estimatedWork,
 	}
 	broker.running[lease] = struct{}{}
 	return lease, nil
@@ -515,6 +521,9 @@ func predictionScore(state *targetState, estimatedWork float64, predict bool) fl
 	}
 	return (state.ewmaTTFT + (state.inflightWork+estimatedWork)/state.ewmaOutputTPS + state.errorPenalty) / weight
 }
+
+// PreviousBackend returns the previous backend only if affinity could not be kept.
+func (lease *Lease) PreviousBackend() string { return lease.previousBackend }
 
 // Candidate returns the immutable dispatch target bound to this lease.
 func (lease *Lease) Candidate() Candidate {
@@ -625,11 +634,12 @@ func (broker *Broker) Snapshot() []TargetSnapshot {
 		return []TargetSnapshot{}
 	}
 	broker.mu.Lock()
+	broker.sessions.lookup("", broker.now()) // expire idle sessions even without new traffic
 	result := make([]TargetSnapshot, 0, len(broker.states))
 	for _, states := range broker.states {
 		for _, state := range states {
 			result = append(result, TargetSnapshot{
-				Candidate: state.candidate, Inflight: state.inflight, InflightWork: state.inflightWork,
+				BoundSessions: broker.sessions.byTarget[state.candidate.TargetID], Candidate: state.candidate, Inflight: state.inflight, InflightWork: state.inflightWork,
 				Samples: state.samples, EWMATTFT: durationSeconds(state.ewmaTTFT),
 				EWMAOutputTPS: state.ewmaOutputTPS, ErrorPenalty: durationSeconds(state.errorPenalty),
 			})

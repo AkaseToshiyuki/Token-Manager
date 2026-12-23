@@ -31,7 +31,7 @@ func TestMetricsListenersRelayExporter(t *testing.T) {
 	defer u.Close()
 	f := metricsFixture{inferenceCatalogForURL(u.URL)}
 	s := &Service{catalog: f, metricsBackendIDs: []string{"backend-1"}}
-	for _, h := range []http.Handler{server.NewOpenAIHandler(fixtureAuth{}, nil, s), server.NewAnthropicHandler(fixtureAuth{}, s)} {
+	for _, h := range []http.Handler{server.NewOpenAIHandler(fixtureAuth{}, nil, s), server.NewAnthropicHandler(fixtureAuth{}, nil, s)} {
 		for _, tc := range []struct {
 			path, token string
 			status      int

@@ -4,12 +4,22 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 )
+
+var errStreamRead = fmt.Errorf("%w: interrupted SSE read", errInvalidUpstreamResponse)
 
 // Each payload is borrowed until consume returns. Reuse a small buffer
 // per request (not a global pool containing previous clients' tokens).
 func readDataEvents(r io.Reader, consume func([]byte) error) error {
+	if stream, ok := r.(failoverStream); ok {
+		return stream.readEvents(consume)
+	}
+	return scanDataEvents(r, consume)
+}
+
+func scanDataEvents(r io.Reader, consume func([]byte) error) error {
 	reader := bufio.NewReaderSize(r, 4096)
 	var partial, data []byte
 	haveData := false
@@ -26,7 +36,7 @@ func readDataEvents(r io.Reader, consume func([]byte) error) error {
 			continue
 		}
 		if err != nil && err != io.EOF {
-			return errInvalidUpstreamResponse
+			return errStreamRead
 		}
 		if len(partial) > 0 {
 			partial = append(partial, line...)

@@ -11,7 +11,7 @@ var ErrArchivedGranularity = errors.New("archived timing requires whole-minute b
 
 const factColumns = "scope, api_key_id, logical_model_id, backend_id, requests, succeeded, failed, canceled, metered, input_tokens, output_tokens, total_tokens, exact_tokens, estimated_tokens, queue_sum, queue_n, ttft_sum, ttft_n, tps_sum, tps_n"
 const sumMetrics = `COALESCE(SUM(requests),0) AS n, COALESCE(SUM(succeeded),0),COALESCE(SUM(failed),0),COALESCE(SUM(canceled),0),
- COALESCE(SUM(metered),0),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),COALESCE(SUM(total_tokens),0) AS tokens,
+ COALESCE(SUM(metered),0),COALESCE(SUM(input_tokens),0),COALESCE(SUM(cached_input_tokens),0),COALESCE(SUM(output_tokens),0),COALESCE(SUM(total_tokens),0) AS tokens,
  COALESCE(SUM(exact_tokens),0),COALESCE(SUM(estimated_tokens),0),
  TOTAL(queue_sum)/NULLIF(SUM(queue_n),0),TOTAL(ttft_sum)/NULLIF(SUM(ttft_n),0),TOTAL(tps_sum)/NULLIF(SUM(tps_n),0)`
 
@@ -65,6 +65,10 @@ func (r *Repository) readUsageRollups(ctx context.Context, q UsageQuery, report 
 	if q.LogicalModelID != "" {
 		filter += " AND logical_model_id=?"
 	}
+	const rawTime = `accepted_at AS at, CASE WHEN input_tokens>0 THEN COALESCE((
+ SELECT u.cached_input_tokens FROM usage_records u WHERE u.request_id=usage_facts.request_id
+ AND (scope='request' OR u.backend_id=usage_facts.backend_id)),0) ELSE 0 END AS cached_input_tokens`
+	const rollupTime = "start_at AS at, COALESCE(cached_input_tokens,0) AS cached_input_tokens"
 	add := func(source, where string, values ...any) {
 		selects = append(selects, "SELECT "+source+", "+factColumns+" FROM "+where+filter)
 		args = append(args, values...)
@@ -80,12 +84,12 @@ func (r *Repository) readUsageRollups(ctx context.Context, q UsageQuery, report 
 	}
 	for _, s := range spans {
 		if s.width == 0 {
-			add("accepted_at AS at", "usage_facts WHERE accepted_at>=? AND accepted_at<? AND request_status IN ('succeeded','failed','canceled')", s.from, s.to)
+			add(rawTime, "usage_facts WHERE accepted_at>=? AND accepted_at<? AND request_status IN ('succeeded','failed','canceled')", s.from, s.to)
 		} else {
-			add("start_at AS at", "usage_rollups WHERE width=? AND start_at>=? AND start_at<?", s.width, s.from, s.to)
+			add(rollupTime, "usage_rollups LEFT JOIN usage_cache_rollups USING(width,start_at,scope,api_key_id,logical_model_id,backend_id) WHERE width=? AND start_at>=? AND start_at<?", s.width, s.from, s.to)
 		}
 	}
-	add("accepted_at AS at", "usage_facts WHERE accepted_at>=? AND accepted_at<? AND request_status IN ('queued','dispatched','streaming')", report.From, report.To)
+	add(rawTime, "usage_facts WHERE accepted_at>=? AND accepted_at<? AND request_status IN ('queued','dispatched','streaming')", report.From, report.To)
 	query := "WITH facts AS MATERIALIZED (" + strings.Join(selects, " UNION ALL ") + ") " +
 		`SELECT 'summary' category,'' id,'' name,0 bucket,` + sumMetrics + ` FROM facts WHERE scope='request'`
 	if dimensions {
@@ -131,7 +135,7 @@ func (r *Repository) readUsageRollups(ctx context.Context, q UsageQuery, report 
 		var at int64
 		var item UsageDimension
 		var queue, ttft, tps sql.NullFloat64
-		if err = rows.Scan(&group, &item.ID, &item.Name, &at, &item.Requests, &item.Succeeded, &item.Failed, &item.Canceled, &item.MeteredRequests, &item.InputTokens, &item.OutputTokens, &item.TotalTokens, &item.ExactTokens, &item.EstimatedTokens, &queue, &ttft, &tps); err != nil {
+		if err = rows.Scan(&group, &item.ID, &item.Name, &at, &item.Requests, &item.Succeeded, &item.Failed, &item.Canceled, &item.MeteredRequests, &item.InputTokens, &item.CachedInputTokens, &item.OutputTokens, &item.TotalTokens, &item.ExactTokens, &item.EstimatedTokens, &queue, &ttft, &tps); err != nil {
 			return report, err
 		}
 		item.AverageQueueUS = roundedNullable(queue)

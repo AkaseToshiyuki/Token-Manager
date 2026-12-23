@@ -156,6 +156,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	schedulerBroker.ApplyQueueLimits(settings.Revision, settings.MaxQueued, settings.MaxQueueWork, *settings.Policy)
 	quotaLimiter := quota.NewLimiter(meteringRepository)
 	chatService, err := inference.NewService(catalogRepository, schedulerBroker, inference.Options{
+		ClaudeWebSearchPort:    cfg.Listeners.Anthropic.WebSearchPort,
 		Logger:                 logger.With("component", "inference"),
 		MetricsBackendIDs:      cfg.Upstream.MetricsBackendIDs,
 		AdditionalAllowedCIDRs: allowedPrefixes,
@@ -279,12 +280,22 @@ func (a *App) buildListeners() error {
 	}{
 		{"admin", a.config.Listeners.Admin, server.NewAdminHandler(readiness, webui.Handler(), adminAPI)},
 		{"openai", a.config.Listeners.OpenAI, server.NewOpenAIHandler(a.apiKeys, a.catalog, a.chat)},
-		{"anthropic", a.config.Listeners.Anthropic, server.NewAnthropicHandler(a.apiKeys, a.chat)},
+		{"anthropic", a.config.Listeners.Anthropic.ListenerConfig, server.NewAnthropicHandler(a.apiKeys, a.catalog, a.chat, a.config.Listeners.Anthropic.ModelAliases...)},
 	}
 	if a.config.SharedInferenceAddress() {
 		mux := http.NewServeMux()
 		mux.Handle("/v1/messages", definitions[2].handler)
-		mux.Handle("/", definitions[1].handler)
+		openai, claude := definitions[1].handler, definitions[2].handler
+		models := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if len(r.Header.Values("x-api-key")) > 0 || len(r.Header.Values("anthropic-version")) > 0 {
+				claude.ServeHTTP(w, r)
+				return
+			}
+			openai.ServeHTTP(w, r)
+		})
+		mux.Handle("/v1/models", models)
+		mux.Handle("/v1/models/", models)
+		mux.Handle("/", openai)
 		definitions[1].handler = mux
 		definitions = definitions[:2]
 	}

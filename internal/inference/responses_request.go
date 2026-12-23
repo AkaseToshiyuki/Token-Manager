@@ -311,8 +311,8 @@ func (s *Service) ServeResponses(w http.ResponseWriter, r *http.Request, p apike
 		bad(e)
 		return
 	}
-	defer clear(raw)
 	c, stream, e := translateResponses(raw)
+	clear(raw)
 	if e != nil {
 		bad(e)
 		return

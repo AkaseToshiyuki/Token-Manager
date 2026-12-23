@@ -18,7 +18,7 @@ import (
 
 func TestForwardClaudeJSONMapsTextStopAndUsage(t *testing.T) {
 	response := httptest.NewRecorder()
-	observation, err := forwardClaudeResponse(response, upstreamhttp.StreamingResponse{
+	observation, err := claudeResponder{}.forwardClaudeResponse(response, upstreamhttp.StreamingResponse{
 		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 		Body: strings.NewReader(`{"id":"chatcmpl-1","model":"physical-secret","choices":[{"message":{"role":"assistant","content":"hello","tool_calls":null},"finish_reason":"length"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`),
 	}, false, "logical/chat", time.Now)
@@ -40,7 +40,7 @@ func TestForwardClaudeJSONAcceptsNullContentFromReasoningTarget(t *testing.T) {
 	// 推理后端把预算耗在推理通道时返回 content: null（finish_reason "length"）。
 	// 这是有效的空消息，必须返回 200 + 空 content 数组，而不是 502 upstream_error。
 	response := httptest.NewRecorder()
-	observation, err := forwardClaudeResponse(response, upstreamhttp.StreamingResponse{
+	observation, err := claudeResponder{}.forwardClaudeResponse(response, upstreamhttp.StreamingResponse{
 		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 		Body: strings.NewReader(`{"id":"chatcmpl-2","model":"physical-secret","choices":[{"message":{"role":"assistant","content":null,"tool_calls":null},"finish_reason":"length"}],"usage":{"prompt_tokens":17,"completion_tokens":32,"total_tokens":49}}`),
 	}, false, "logical/chat", time.Now)
@@ -62,7 +62,7 @@ func TestForwardClaudeSSEMapsNamedEventSequence(t *testing.T) {
 		"data: {\"id\":\"chatcmpl-1\",\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\n" +
 		"data: [DONE]\n\n"
 	response := httptest.NewRecorder()
-	observation, err := forwardClaudeSSE(response, strings.NewReader(upstream), "logical/chat", time.Now)
+	observation, err := claudeResponder{}.forwardClaudeSSE(response, strings.NewReader(upstream), "logical/chat", time.Now)
 	if err != nil || !observation.Completed || observation.InputTokens != 4 || observation.OutputTokens != 2 || !observation.UsageObserved {
 		t.Fatalf("observation=%+v err=%v body=%s", observation, err, response.Body.String())
 	}
@@ -134,7 +134,7 @@ func TestForwardClaudeSSEMapsNamedEventSequence(t *testing.T) {
 // 那不是错误帧，不得整体判 502。
 func TestForwardClaudeJSONAcceptsNullErrorField(t *testing.T) {
 	response := httptest.NewRecorder()
-	observation, err := forwardClaudeJSON(response,
+	observation, err := claudeResponder{}.forwardClaudeJSON(response,
 		strings.NewReader(`{"id":"x","error":null,"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4}}`),
 		"logical/chat", time.Now)
 	if err != nil || !observation.Started || !observation.UsageObserved {
@@ -152,7 +152,7 @@ func TestForwardClaudeSSEAcceptsNullErrorFieldAndTimesFirstFrame(t *testing.T) {
 	body := "data: {\"id\":\"x\",\"error\":null,\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
 		"data: {\"id\":\"x\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1}}\n\n" +
 		"data: [DONE]\n\n"
-	observation, err := forwardClaudeSSE(response, strings.NewReader(body), "logical/chat", time.Now)
+	observation, err := claudeResponder{}.forwardClaudeSSE(response, strings.NewReader(body), "logical/chat", time.Now)
 	if err != nil || !observation.Completed || observation.FirstTokenAt.IsZero() {
 		t.Fatalf("observation=%+v err=%v", observation, err)
 	}
@@ -163,7 +163,7 @@ func TestForwardClaudeSSEAcceptsNullErrorFieldAndTimesFirstFrame(t *testing.T) {
 
 func TestForwardClaudeSSEDoesNotAppendJSONAfterStartedFailure(t *testing.T) {
 	before := httptest.NewRecorder()
-	observation, err := forwardClaudeSSE(before, strings.NewReader("event: message\n\n"), "logical/chat", time.Now)
+	observation, err := claudeResponder{}.forwardClaudeSSE(before, strings.NewReader("event: message\n\n"), "logical/chat", time.Now)
 	if !errors.Is(err, errInvalidUpstreamResponse) || observation.Started || before.Body.Len() != 0 {
 		t.Fatalf("before observation=%+v body=%q err=%v", observation, before.Body.String(), err)
 	}
@@ -171,7 +171,7 @@ func TestForwardClaudeSSEDoesNotAppendJSONAfterStartedFailure(t *testing.T) {
 	after := httptest.NewRecorder()
 	malformed := "data: {\"id\":\"x\",\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n" +
 		"data: {not-json}\n\n"
-	observation, err = forwardClaudeSSE(after, strings.NewReader(malformed), "logical/chat", time.Now)
+	observation, err = claudeResponder{}.forwardClaudeSSE(after, strings.NewReader(malformed), "logical/chat", time.Now)
 	if !errors.Is(err, errInvalidUpstreamResponse) || !observation.Started || strings.Contains(after.Body.String(), `"type":"error"`) {
 		t.Fatalf("after observation=%+v body=%q err=%v", observation, after.Body.String(), err)
 	}
@@ -185,7 +185,7 @@ func TestForwardClaudeRejectsUnsupportedChoices(t *testing.T) {
 	}
 	for _, body := range tests {
 		response := httptest.NewRecorder()
-		_, err := forwardClaudeJSON(response, strings.NewReader(body), "logical/chat", time.Now)
+		_, err := claudeResponder{}.forwardClaudeJSON(response, strings.NewReader(body), "logical/chat", time.Now)
 		if !errors.Is(err, errInvalidUpstreamResponse) || response.Body.Len() != 0 {
 			t.Fatalf("body=%s response=%q err=%v", body, response.Body.String(), err)
 		}
@@ -195,7 +195,7 @@ func TestForwardClaudeRejectsUnsupportedChoices(t *testing.T) {
 // 与流式路径及 chat 协议对齐：usage 缺失不再整体拒绝，照常出帧但不记账。
 func TestForwardClaudeJSONToleratesMissingUsage(t *testing.T) {
 	response := httptest.NewRecorder()
-	observation, err := forwardClaudeJSON(response,
+	observation, err := claudeResponder{}.forwardClaudeJSON(response,
 		strings.NewReader(`{"id":"x","choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}`),
 		"logical/chat", time.Now)
 	if err != nil || !observation.Started || observation.UsageObserved ||

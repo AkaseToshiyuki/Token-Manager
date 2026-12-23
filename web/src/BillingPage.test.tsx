@@ -66,6 +66,15 @@ describe('billing management page', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = urlOf(input);
+        if (url.includes('/billing-insights?'))
+          return response({
+            from: now - 105 * 86400000,
+            to: now,
+            hours: [],
+            requests_24h: 0,
+            metered_24h: 0,
+            succeeded_24h: 0,
+          });
         if (url.endsWith('/pricing-plans')) return response({}, 503);
         if (url.endsWith('/api-keys')) return response({ items: [key] });
         if (url.endsWith('/billing-subjects'))
@@ -82,41 +91,36 @@ describe('billing management page', () => {
     expect(screen.queryByText('尚未创建价格方案。')).toBeNull();
   });
 
-  it('offers revoked keys with invoice history, hides revoked keys without, and skips pricing mutation', async () => {
+  it('offers revoked keys with usage history, hides revoked keys without, and skips pricing mutation', async () => {
     const generated: unknown[] = [];
-    const invoice = {
-      id: 'invoice-1',
-      api_key_id: key.id,
-      api_key_name: key.name,
-      api_key_prefix: key.prefix,
-      currency: 'CNY',
-      period_start: 0,
-      period_end: 1,
-      status: 'finalized',
-      request_count: 1,
-      input_tokens: 1,
-      output_tokens: 1,
-      total_tokens: 2,
-      input_amount: 1,
-      output_amount: 1,
-      total_amount: 2,
-      created_at: now,
-      lines: [],
-    };
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = urlOf(input);
+        if (url.includes('/billing-insights?'))
+          return response({
+            from: now - 105 * 86400000,
+            to: now,
+            hours: [],
+            requests_24h: 0,
+            metered_24h: 0,
+            succeeded_24h: 0,
+          });
         if (url === '/api/admin/v1/billing-subjects')
           return response({
             items: [
-              { id: key.id, name: key.name, prefix: key.prefix, status: 'revoked' },
+              {
+                id: key.id,
+                name: key.name,
+                prefix: key.prefix,
+                status: 'revoked',
+                last_usage_at: now,
+              },
               { id: 'key-ghost', name: 'Ghost Key', prefix: 'tm_live_GhOsT…', status: 'revoked' },
             ],
           });
-        if (url === '/api/admin/v1/invoices' && init?.method === 'GET')
-          return response({ items: [invoice] });
-        if (url === '/api/admin/v1/invoices' && init?.method === 'POST') {
+
+        if (url === '/api/admin/v1/invoice-preview' && init?.method === 'POST') {
           generated.push(JSON.parse(String(init.body)));
           return response({ error: { code: 'test_capture', message: 'Synthetic capture' } }, 400);
         }
@@ -124,10 +128,10 @@ describe('billing management page', () => {
       }),
     );
     render(<BillingPage />);
-    // 有账单历史的已撤销 Key 保留在选择器中，便于核对历史账单。
+    // 有用量历史的已撤销 Key 保留在选择器中，便于核对历史账单。
     const option = await screen.findByRole('option', { name: 'Agent Team（已撤销）' });
     expect(option).toBeTruthy();
-    // 无账单历史的已撤销 Key 不再出现在选择器中（0.2.9）。
+    // 无用量历史的已撤销 Key 不再出现在选择器中（0.2.9）。
     expect(screen.queryByRole('option', { name: 'Ghost Key（已撤销）' })).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'Agent Team 价格版本' })).toBeNull();
     await userEvent.setup().click(screen.getByRole('button', { name: '生成账单' }));
@@ -141,6 +145,15 @@ describe('billing management page', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = urlOf(input);
+        if (url.includes('/billing-insights?'))
+          return response({
+            from: now - 105 * 86400000,
+            to: now,
+            hours: [],
+            requests_24h: 0,
+            metered_24h: 0,
+            succeeded_24h: 0,
+          });
         if (url === '/api/admin/v1/logical-models') return response({ items: [model] });
         if (url === '/api/admin/v1/pricing-plans' && init?.method === 'POST') {
           posted.push(JSON.parse(String(init.body)));
@@ -184,6 +197,15 @@ describe('billing management page', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = urlOf(input);
+        if (url.includes('/billing-insights?'))
+          return response({
+            from: now - 105 * 86400000,
+            to: now,
+            hours: [],
+            requests_24h: 0,
+            metered_24h: 0,
+            succeeded_24h: 0,
+          });
         if (url === '/api/admin/v1/logical-models') return response({ items: [] });
         if (url === '/api/admin/v1/pricing-plans' && init?.method === 'POST') {
           posted.push(JSON.parse(String(init.body)));
@@ -220,10 +242,19 @@ describe('billing management page', () => {
   it('creates an immutable pricing plan, binds a key, and generates a CSV invoice', async () => {
     let plans: unknown[] = [];
     let assignments: unknown[] = [];
-    let invoices: unknown[] = [];
+
     const requests: Array<{ url: string; init?: RequestInit }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = urlOf(input);
+      if (url.includes('/billing-insights?'))
+        return response({
+          from: now - 105 * 86400000,
+          to: now,
+          hours: [],
+          requests_24h: 0,
+          metered_24h: 0,
+          succeeded_24h: 0,
+        });
       requests.push({ url, init });
       if (url === '/api/admin/v1/pricing-plans' && init?.method === 'GET')
         return response({ items: plans });
@@ -231,8 +262,7 @@ describe('billing management page', () => {
       if (url === '/api/admin/v1/api-keys') return response({ items: [key] });
       if (url === '/api/admin/v1/billing-subjects') return response({ items: [key] });
       if (url === '/api/admin/v1/logical-models') return response({ items: [model] });
-      if (url === '/api/admin/v1/invoices' && init?.method === 'GET')
-        return response({ items: invoices });
+
       if (url === '/api/admin/v1/pricing-plans' && init?.method === 'POST') {
         const body = JSON.parse(String(init.body));
         expect(body).toMatchObject({
@@ -290,34 +320,32 @@ describe('billing management page', () => {
         ];
         return response({ assignment: assignments[0] });
       }
-      if (url === '/api/admin/v1/invoices' && init?.method === 'POST') {
+      if (url === '/api/admin/v1/invoice-preview' && init?.method === 'POST') {
         const body = JSON.parse(String(init.body));
         expect(body.api_key_id).toBe('key-1');
         expect(body.currency).toBe('CNY');
-        invoices = [
-          {
-            id: 'invoice-1',
-            api_key_id: 'key-1',
-            api_key_name: 'Agent Team',
-            api_key_prefix: 'tm_live_AbCd12…',
-            currency: 'CNY',
-            period_start: body.period_start,
-            period_end: body.period_end,
-            status: 'finalized',
-            request_count: 2,
-            input_tokens: 10,
-            output_tokens: 5,
-            total_tokens: 15,
-            input_amount: 1,
-            output_amount: 2,
-            total_amount: 3,
-            created_by_admin_id: 'owner-1',
-            created_at: now,
-            finalized_at: now,
-            lines: [],
-          },
-        ];
-        return response(invoices[0]);
+        const preview = {
+          id: '',
+          api_key_id: 'key-1',
+          api_key_name: 'Agent Team',
+          api_key_prefix: 'tm_live_AbCd12…',
+          currency: 'CNY',
+          period_start: body.period_start,
+          period_end: body.period_end,
+          status: 'preview',
+          request_count: 2,
+          input_tokens: 10,
+          output_tokens: 5,
+          total_tokens: 15,
+          input_amount: 1,
+          output_amount: 2,
+          total_amount: 3,
+          created_by_admin_id: 'owner-1',
+          created_at: now,
+          finalized_at: now,
+          lines: [],
+        };
+        return response({ preview, csv: 'csv' });
       }
       throw new Error(`unexpected request ${url} ${init?.method}`);
     });
@@ -337,8 +365,12 @@ describe('billing management page', () => {
     await waitFor(() => expect(assignments).toHaveLength(1));
     await user.click(screen.getByRole('button', { name: '生成账单' }));
     expect(await screen.findByText('CNY 0.000003')).toBeTruthy();
-    const csv = screen.getByRole('link', { name: 'CSV' });
-    expect(csv.getAttribute('href')).toBe('/api/admin/v1/invoices/invoice-1/csv');
+    expect(screen.getByRole('button', { name: '导出 CSV' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '生成账单' }));
+    expect(await screen.findAllByRole('region', { name: '本次账单' })).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: '关闭账单' }));
+    expect(screen.queryByText('CNY 0.000003')).toBeNull();
+    expect(fetchMock.mock.calls.some(([path]) => urlOf(path).endsWith('/invoices'))).toBe(false);
     expect(
       requests
         .filter(({ init }) => init?.method === 'POST')
@@ -418,6 +450,15 @@ describe('billing management page', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = urlOf(input);
+        if (url.includes('/billing-insights?'))
+          return response({
+            from: now - 105 * 86400000,
+            to: now,
+            hours: [],
+            requests_24h: 0,
+            metered_24h: 0,
+            succeeded_24h: 0,
+          });
         if (url === '/api/admin/v1/pricing-plans' && init?.method === 'GET')
           return response({ items: plans });
         if (url === '/api/admin/v1/pricing-assignments') return response({ items: assignments });
@@ -489,6 +530,15 @@ describe('billing management page', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = urlOf(input);
+        if (url.includes('/billing-insights?'))
+          return response({
+            from: now - 105 * 86400000,
+            to: now,
+            hours: [],
+            requests_24h: 0,
+            metered_24h: 0,
+            succeeded_24h: 0,
+          });
         calls.push({ url, init });
         if (url === '/api/admin/v1/pricing-plans' && init?.method === 'GET')
           return response({ items: [plan] });
@@ -587,6 +637,15 @@ describe('billing management page', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = urlOf(input);
+        if (url.includes('/billing-insights?'))
+          return response({
+            from: now - 105 * 86400000,
+            to: now,
+            hours: [],
+            requests_24h: 0,
+            metered_24h: 0,
+            succeeded_24h: 0,
+          });
         if (url === '/api/admin/v1/pricing-plans' && init?.method === 'GET')
           return response({ items: plans });
         if (url === '/api/admin/v1/pricing-assignments') return response({ items: assignments });

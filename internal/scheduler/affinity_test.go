@@ -203,3 +203,21 @@ func BenchmarkSaturatedSessionRecheck(b *testing.B) {
 		}
 	}
 }
+
+func TestSessionSnapshotExpiresIdleBindings(t *testing.T) {
+	b := NewBroker()
+	at := time.Now()
+	b.now = func() time.Time { return at }
+	lease, err := b.AcquireForSession(t.Context(), []Candidate{candidate("a", 100, 1)}, 1, 1, "key", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	if b.Snapshot()[0].BoundSessions != 1 {
+		t.Fatal("missing session")
+	}
+	at = at.Add(sessionIdleTTL)
+	if b.Snapshot()[0].BoundSessions != 0 {
+		t.Fatal("expired binding")
+	}
+}

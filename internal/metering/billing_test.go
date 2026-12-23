@@ -386,6 +386,15 @@ func TestUsageRecordStoresClampedCachedInputTokens(t *testing.T) {
 	).Scan(&cached); err != nil || cached != 10 {
 		t.Fatalf("usage record cached=%d err=%v want 10 (clamped to input)", cached, err)
 	}
+	for _, from := range []time.Time{accepted, accepted.Truncate(time.Minute)} {
+		for _, backend := range []string{"", "backend-1"} {
+			report, err := fixture.repository.QueryUsage(ctx, UsageQuery{From: from, To: accepted.Truncate(time.Minute).Add(time.Minute), Bucket: BucketMinute, APIKeyID: "key-1", LogicalModelID: "logical-1", BackendID: backend})
+			if err != nil || report.Summary.CachedInputTokens != 10 || report.Series[0].CachedInputTokens != 10 || report.ByBackend[0].CachedInputTokens != 10 || report.ByAPIKey[0].CachedInputTokens != 10 {
+				t.Fatalf("usage from %s backend %s: %+v err=%v", from, backend, report, err)
+			}
+		}
+	}
+
 }
 
 func TestMoneyHoldUsesNanoRateDenominator(t *testing.T) {

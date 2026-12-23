@@ -13,6 +13,8 @@ import (
 
 type resourcePerformance struct {
 	catalog.PerformanceResource
+	Sessions  int      `json:"sessions"`
+	CacheHit  *float64 `json:"cache_hit_pct"`
 	Inflight  int      `json:"inflight"`
 	TTFT      *float64 `json:"ttft_ms"`
 	OutputTPS *float64 `json:"output_tps"`
@@ -20,6 +22,7 @@ type resourcePerformance struct {
 	OutputTPSTotal *float64 `json:"output_tps_total"`
 }
 type observedLoad struct {
+	sessions                               int
 	inflight                               int
 	tpsTotal                               float64
 	ttftSum, tpsSum, ttftWeight, tpsWeight float64
@@ -113,11 +116,16 @@ func (m *PerformanceMonitor) collect(ctx context.Context, now time.Time) (perfor
 
 	values := make(map[identity]observedLoad, len(resources))
 	inflight := 0
+	seen := map[string]bool{}
 	for _, t := range m.broker.Snapshot() {
 		inflight += t.Inflight
 		for _, k := range []identity{{"route", t.Candidate.LogicalModelID}, {"backend", t.Candidate.BackendID}} {
 			v := values[k]
 			v.add(t)
+			if k.kind == "backend" && !seen[t.Candidate.TargetID] {
+				seen[t.Candidate.TargetID] = true
+				v.sessions += t.BoundSessions
+			}
 			values[k] = v
 		}
 	}
@@ -137,13 +145,17 @@ func (m *PerformanceMonitor) collect(ctx context.Context, now time.Time) (perfor
 			total := v.tpsTotal
 			tpsTotal = &total
 		}
-		result = append(result, resourcePerformance{res, v.inflight, measuredAverage(v.ttftSum, v.ttftWeight), measuredAverage(v.tpsSum, v.tpsWeight), tpsTotal})
+		result = append(result, resourcePerformance{PerformanceResource: res, Inflight: v.inflight, Sessions: v.sessions,
+			CacheHit: measuredAverage(100*float64(res.CachedInput), float64(res.InputTokens)),
+			TTFT:     measuredAverage(v.ttftSum, v.ttftWeight), OutputTPS: measuredAverage(v.tpsSum, v.tpsWeight), OutputTPSTotal: tpsTotal})
 	}
 
 	return performanceFrame{now.UnixMilli(), m.broker.QueueSnapshot().Waiting, inflight, result}, nil
 }
 
 type performanceTrend struct {
+	Sessions []*int     `json:"sessions"`
+	CacheHit []*float64 `json:"cache_hit_pct"`
 	Inflight []*int     `json:"inflight"`
 	RPM      []*int64   `json:"rpm"`
 	Input    []*int64   `json:"input_tokens"`
@@ -157,13 +169,14 @@ type trendResource struct {
 	History performanceTrend `json:"history"`
 }
 type performanceResponse struct {
-	At              int64           `json:"generated_at"`
-	Waiting         int             `json:"waiting"`
-	Inflight        int             `json:"inflight"`
-	Times           []int64         `json:"times"`
-	WaitingHistory  []int           `json:"waiting_history"`
-	InflightHistory []int           `json:"inflight_history"`
-	Resources       []trendResource `json:"resources"`
+	Failovers       []inference.FailoverStatus `json:"failovers"`
+	At              int64                      `json:"generated_at"`
+	Waiting         int                        `json:"waiting"`
+	Inflight        int                        `json:"inflight"`
+	Times           []int64                    `json:"times"`
+	WaitingHistory  []int                      `json:"waiting_history"`
+	InflightHistory []int                      `json:"inflight_history"`
+	Resources       []trendResource            `json:"resources"`
 }
 
 func (m *PerformanceMonitor) recent(now time.Time) []*performanceFrame {
@@ -186,7 +199,11 @@ func performanceSeries(frames []*performanceFrame) performanceResponse {
 	index := make(map[identity]int, len(last.Resources))
 	for i, v := range last.Resources {
 		index[identity{v.Kind, v.ID}] = i
-		out.Resources[i] = trendResource{v, performanceTrend{make([]*int, n), make([]*int64, n), make([]*int64, n), make([]*int64, n), make([]*float64, n), make([]*float64, n), make([]*float64, n)}}
+		out.Resources[i] = trendResource{v, performanceTrend{
+			Sessions: make([]*int, n), CacheHit: make([]*float64, n), Inflight: make([]*int, n),
+			RPM: make([]*int64, n), Input: make([]*int64, n), Output: make([]*int64, n),
+			TTFT: make([]*float64, n), TPS: make([]*float64, n), TPSTotal: make([]*float64, n),
+		}}
 	}
 	for j, f := range frames {
 		out.Times = append(out.Times, f.At)
@@ -199,6 +216,7 @@ func performanceSeries(frames []*performanceFrame) performanceResponse {
 				continue
 			}
 			h := &out.Resources[row].History
+			h.Sessions[j], h.CacheHit[j] = &v.Sessions, v.CacheHit
 			h.Inflight[j], h.RPM[j], h.Input[j], h.Output[j] = &v.Inflight, &v.RPM, &v.InputTokens, &v.OutputTokens
 			h.TTFT[j], h.TPS[j], h.TPSTotal[j] = v.TTFT, v.OutputTPS, v.OutputTPSTotal
 		}
@@ -231,5 +249,7 @@ func (h *handler) performance(w http.ResponseWriter, r *http.Request) {
 			frames = []*performanceFrame{f}
 		}
 	}
-	writeJSON(w, http.StatusOK, performanceSeries(frames))
+	out := performanceSeries(frames)
+	out.Failovers = monitor.inflight.Failovers(time.Now())
+	writeJSON(w, http.StatusOK, out)
 }

@@ -206,6 +206,14 @@ describe('admin authentication flow', () => {
 
     expect(await screen.findByRole('heading', { name: '运行总览' })).toBeTruthy();
     await waitFor(() => expect(window.location.hash).toBe('#/overview'));
+    const user = userEvent.setup();
+    const toggle = screen.getByRole('button', { name: '切换到深色模式' });
+    expect(toggle.nextElementSibling?.contains(screen.getByLabelText('自动刷新间隔'))).toBe(true);
+    await user.click(toggle);
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(window.localStorage.getItem('tokenmanager.theme')).toBe('dark');
+    await user.click(screen.getByRole('button', { name: '切换到浅色模式' }));
+    expect(document.documentElement.dataset.theme).toBe('light');
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/admin/v1/auth/session',
       expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),

@@ -8,13 +8,19 @@ import (
 	"net/http"
 )
 
+type claudeOutputConfig struct {
+	Effort string `json:"effort"`
+}
+
 type claudeRequest struct {
-	Model         string            `json:"model"`
-	MaxTokens     int               `json:"max_tokens"`
-	Messages      []claudeMessage   `json:"messages"`
-	System        json.RawMessage   `json:"system,omitempty"`
-	Tools         []claudeTool      `json:"tools,omitempty"`
-	ToolChoice    *claudeToolChoice `json:"tool_choice,omitempty"`
+	Thinking      *clientThinking     `json:"thinking,omitempty"`
+	OutputConfig  *claudeOutputConfig `json:"output_config,omitempty"`
+	Model         string              `json:"model"`
+	MaxTokens     int                 `json:"max_tokens"`
+	Messages      []claudeMessage     `json:"messages"`
+	System        json.RawMessage     `json:"system,omitempty"`
+	Tools         []claudeTool        `json:"tools,omitempty"`
+	ToolChoice    *claudeToolChoice   `json:"tool_choice,omitempty"`
 	translated    chatRequest
 	Stream        bool            `json:"stream,omitempty"`
 	Temperature   *float64        `json:"temperature,omitempty"`
@@ -65,7 +71,12 @@ func validateClaudeRequest(request claudeRequest) error {
 		len(request.Messages) == 0 || len(request.Messages) > maximumMessages {
 		return errInvalidChatRequest
 	}
-	for _, message := range request.Messages {
+	for i, message := range request.Messages {
+		// Desktop appends tool instructions after a user turn. Keep these
+		// separate from the initial system prompt and in their original order.
+		if i > 0 && message.Role == "system" {
+			continue
+		}
 		if message.Role != "user" && message.Role != "assistant" || message.Content == nil {
 			return errInvalidChatRequest
 		}
@@ -99,6 +110,29 @@ func translateClaude(request claudeRequest) (chatRequest, error) {
 		Model: request.Model, Stream: request.Stream, Temperature: request.Temperature,
 		TopP: request.TopP, MaxTokens: &maximum,
 	}
+	// Desktop negotiates adaptive thinking separately from the effort level.
+	// Keep omitted settings unset until the physical target is known.
+	if t := request.Thinking; t != nil {
+		switch t.Type {
+		case "adaptive", "enabled":
+			translated.ClientThinking = &clientThinking{Type: "enabled"}
+		case "disabled":
+			translated.ClientThinking = t
+		default:
+			return chatRequest{}, errInvalidChatRequest
+		}
+	}
+	if o := request.OutputConfig; o != nil {
+		switch o.Effort {
+		case "low", "medium", "high", "xhigh", "max":
+			translated.ReasoningEffort = o.Effort
+		default:
+			return chatRequest{}, errInvalidChatRequest
+		}
+	}
+	if !normalizeClientThinking(&translated) || !validThinking(translated) {
+		return chatRequest{}, errInvalidChatRequest
+	}
 	if request.Stream {
 		translated.StreamOptions = &streamOptions{IncludeUsage: true}
 	}
@@ -124,8 +158,4 @@ func translateClaude(request claudeRequest) (chatRequest, error) {
 		return chatRequest{}, errInvalidChatRequest
 	}
 	return translated, nil
-}
-
-func rewriteClaudeRequest(request claudeRequest, upstreamModel string) ([]byte, error) {
-	return rewriteChatUpstreamRequest(request.translated, upstreamModel)
 }

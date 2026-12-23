@@ -15,7 +15,7 @@ func TestReadClaudeRequestTranslatesSupportedTextSubset(t *testing.T) {
 	if err != nil || parsed.Model != "logical/chat" || !parsed.Stream || work <= 0 {
 		t.Fatalf("parsed=%+v work=%v err=%v", parsed, work, err)
 	}
-	translated, err := rewriteClaudeRequest(parsed, "physical/model")
+	translated, err := rewriteChatUpstreamRequest(parsed.translated, "physical/model")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestReadClaudeRequestAcceptsEmptyToolResultsAndTextAfterToolUse(t *testing.
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		translated, err := rewriteClaudeRequest(parsed, "physical/model")
+		translated, err := rewriteChatUpstreamRequest(parsed.translated, "physical/model")
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -92,5 +92,72 @@ func TestClaudeSchedulerCapsWorkButQuotaReservesDeclaredMaximum(t *testing.T) {
 	}
 	if tokens := estimatedClaudeTokens(request, 4); tokens.input != 1 || tokens.total() != maximumOutputTokens+1 {
 		t.Fatalf("quota estimate = %+v", tokens)
+	}
+}
+
+func TestClaudeDesktopOptions(t *testing.T) {
+	for _, tc := range []struct {
+		options string
+		ok      bool
+	}{
+		{`"thinking":{"type":"disabled"}`, true},
+		{`"thinking":{"type":"disabled"},"output_config":{"effort":"medium"}`, false},
+		{`"thinking":{"type":"adaptive","budget_tokens":4000}`, false},
+		{`"thinking":{"type":"bogus"}`, false},
+		{`"output_config":{"effort":"bogus"}`, false},
+		{`"output_config":{"format":{}}`, false},
+		{`"tools":[{"name":"lookup","input_schema":{},"defer_loading":"yes"}]`, false},
+	} {
+		body := `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"x"}],` + tc.options + `}`
+		req := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		p, _, _, err := readClaudeRequest(req)
+		if (err == nil) != tc.ok || tc.ok && (p.translated.EnableThinking == nil || *p.translated.EnableThinking) {
+			t.Errorf("unexpected mapping: %s", tc.options)
+		}
+	}
+}
+
+func TestClaudeToolReferenceResult(t *testing.T) {
+	body := `{"model":"m","max_tokens":64,"messages":[
+ {"role":"assistant","content":[{"type":"tool_use","name":"ToolSearch","id":"id","input":{}}]},
+ {"role":"user","content":[{"type":"tool_result","tool_use_id":"id","content":[{"type":"tool_reference","tool_name":"lookup"}]}]}]}`
+	req := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	p, _, _, err := readClaudeRequest(req)
+	if err != nil || len(p.translated.Tools) != 0 || len(p.translated.Messages) != 2 || p.translated.Messages[1].ToolCallID != "id" || !bytes.Contains(p.translated.Messages[1].Content, []byte("lookup")) {
+		t.Fatal("invalid tool search history")
+	}
+}
+
+func TestClaudeDesktopToolDiscovery(t *testing.T) {
+	const body = `{"model":"m","max_tokens":32000,"system":"setup","messages":[
+ {"role":"user","content":[{"type":"text","text":"x"}]},
+ {"role":"system","content":"catalog"},
+ {"role":"assistant","content":[{"type":"tool_use","name":"ToolSearch","id":"t1","input":{"query":"select:lookup"}}]},
+ {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"tool_reference","tool_name":"lookup"}]}]}],
+ "tools":[{"name":"ToolSearch","input_schema":{}},{"name":"DeferredToolPlaceholder","defer_loading":true,"input_schema":{}},{"name":"lookup","input_schema":{},"defer_loading":true}]}`
+	read := func(s string) (claudeRequest, error) {
+		r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(s))
+		r.Header.Set("Content-Type", "application/json")
+		p, _, _, e := readClaudeRequest(r)
+		return p, e
+	}
+	p, err := read(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := p.translated
+	if len(c.Tools) != 2 || c.Tools[1].Function.Name != "lookup" || len(c.Messages) != 5 || c.Messages[2].Role != "system" || c.Messages[4].ToolCallID != "t1" {
+		t.Fatal("lost tool context or placeholder leaked")
+	}
+	for _, s := range []string{
+		strings.Replace(body, `"catalog"`, `[{"type":"tool_use","name":"x","id":"i","input":{}}]`, 1),
+		strings.Replace(body, `"catalog"`, `""`, 1),
+		strings.Replace(body, `{"role":"user","content":[{"type":"tool_result"`, `{"role":"system","content":"x"},{"role":"user","content":[{"type":"tool_result"`, 1),
+	} {
+		if _, err := read(s); err == nil {
+			t.Fatal("accepted invalid system turn")
+		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 
@@ -35,6 +36,7 @@ type Catalog interface {
 }
 
 type Options struct {
+	ClaudeWebSearchPort    uint16
 	Logger                 *slog.Logger
 	MetricsBackendIDs      []string
 	AdditionalAllowedCIDRs []netip.Prefix
@@ -47,6 +49,7 @@ type Options struct {
 }
 
 type Service struct {
+	claudeSearch      *localSearch
 	logger            *slog.Logger
 	metricsBackendIDs []string
 	catalog           Catalog
@@ -99,6 +102,7 @@ func NewService(modelCatalog Catalog, broker *scheduler.Broker, options Options)
 		limiter = quota.NewLimiter(nil)
 	}
 	return &Service{
+		claudeSearch:      newLocalSearch(options.ClaudeWebSearchPort),
 		logger:            options.Logger,
 		metricsBackendIDs: append([]string(nil), options.MetricsBackendIDs...),
 		catalog:           modelCatalog, broker: broker, inflight: NewInflightTracker(), additional: additional,
@@ -120,9 +124,10 @@ func (service *Service) sizeFailure(r *http.Request, size *requestSizeError) (in
 	if service.logger != nil {
 		service.logger.WarnContext(r.Context(), "inference request too large", "request_id", server.RequestID(r.Context()), "stage", size.stage, "bytes", size.size, "limit_bytes", size.limit)
 	}
-	message := "The request exceeds the 16 MiB limit."
+	limit := strconv.FormatInt(size.limit>>20, 10) + " MiB"
+	message := "The request exceeds the " + limit + " limit."
 	if size.stage == "rewrite" {
-		message = "The translated request exceeds the 17 MiB limit. Shorten the conversation or tool results."
+		message = "The translated request exceeds the " + limit + " limit. Shorten the conversation or tool results."
 	}
 	return http.StatusRequestEntityTooLarge, "request_too_large", message
 }
@@ -147,7 +152,7 @@ func (service *Service) ServeChat(
 		writeChatError(response, status, code, message)
 		return
 	}
-	defer clear(raw)
+	clear(raw)
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedChatTokens(parsed, len(raw)), acceptedAt,
 		metering.ProtocolOpenAI, metering.EndpointChatCompletions, parsed.Stream, parsed.usesTools(), &parsed, sessionAffinity(request, principal.APIKeyID, parsed),
@@ -200,6 +205,9 @@ func (service *Service) proxyInference(
 			return
 		}
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
+		if code == "image_limit_exceeded" {
+			message += " This request contains " + strconv.Itoa(chat.media.imageCount) + " images including history."
+		}
 		if queue.committed {
 			queue.fail(endpoint, code, message)
 			return
@@ -214,11 +222,13 @@ func (service *Service) proxyInference(
 		caps = append(caps, "tool_calling")
 	}
 	projected := false
+	var liveTargets []catalog.DispatchTarget
 	resolve := func(initial bool) (catalog.DispatchModel, error) {
 		model, err := service.catalog.GetDispatchModel(ctx, logicalModel, principal.ModelGrants)
 		if err != nil {
 			return model, err
 		}
+		liveTargets = model.Targets
 		// A queue refresh must not send projected history to a different family.
 		if projected && !deepSeekHistoryPool(model) {
 			return model, catalog.ErrVisionUnavailable
@@ -259,7 +269,6 @@ func (service *Service) proxyInference(
 	}
 	var forwarded responseObservation
 	var dispatched bool
-	var track *InflightRecord
 	defer func() {
 		actualTokens := int64(0)
 		if dispatched {
@@ -284,20 +293,38 @@ func (service *Service) proxyInference(
 	var operationErr error
 	defer func() { meterSession.finalize(request, forwarded, operationErr, service.now()) }()
 	failedBackend := ""
+	var switchEvent *FailoverStatus
+	finishSwitch := func() {
+		if switchEvent == nil {
+			return
+		}
+		status := "failed"
+		if operationErr == nil && forwarded.Completed {
+			status = "succeeded"
+		} else if request.Context().Err() != nil {
+			status = "canceled"
+		}
+		service.inflight.updateFailover(switchEvent, "", status, service.now())
+	}
+
+	defer finishSwitch()
 	for {
-		candidates := schedulerCandidates(dispatch)
+		waitCtx := ctx
+		if failedBackend != "" {
+			var cancelWait context.CancelFunc
+			waitCtx, cancelWait = context.WithTimeout(ctx, min(waitBudget, alternateWaitLimit))
+			defer cancelWait()
+			admission.Interval = min(admission.Interval, alternateHeartbeat)
+		}
 		var lease *scheduler.Lease
 		var target catalog.DispatchTarget
 		for {
-			if failedBackend != "" {
-				lease, err = service.broker.TryAlternateForKey(candidates, estimatedWork, failedBackend, affinity, principal.APIKeyID, limit)
-				if err != nil {
-					service.writeProxyError(response, request, operationErr, writeError)
-					return
-				}
-			} else {
-				lease, err = service.broker.AcquireWithQueue(ctx, candidates, estimatedWork, principal.Priority, principal.APIKeyID, affinity, admission)
+			candidates := eligibleCandidates(dispatch, failedBackend)
+			if len(candidates) == 0 {
+				service.writeProxyError(response, request, operationErr, writeError)
+				return
 			}
+			lease, err = service.broker.AcquireWithQueue(waitCtx, candidates, estimatedWork, principal.Priority, principal.APIKeyID, affinity, admission)
 			if err != nil {
 				if errors.Is(err, errClientWrite) {
 					operationErr = err
@@ -322,7 +349,7 @@ func (service *Service) proxyInference(
 				service.writeDispatchError(response, request, err, writeError)
 				return
 			}
-			if lease.Queued() && !server.RecheckQueued(ctx, request, principal) {
+			if (lease.Queued() || failedBackend != "") && !server.RecheckQueued(ctx, request, principal) {
 				lease.Release()
 				writeError(response, request, 403, "queue_access_changed", "Access changed while waiting. Submit a new request.")
 				return
@@ -344,10 +371,9 @@ func (service *Service) proxyInference(
 			}
 			lease.Release()
 			dispatch = refreshed
-			candidates = schedulerCandidates(dispatch)
 		}
 		defer lease.Release()
-		if track == nil {
+		if failedBackend == "" {
 			// Start one execution budget, shared by any failover attempt.
 			stopWriteCancellation()
 			cancel()
@@ -355,17 +381,25 @@ func (service *Service) proxyInference(
 			defer cancel()
 			stopWriteCancellation = server.InterruptResponseOnCancel(response, ctx)
 			defer stopWriteCancellation()
-			// 注册在途进度：从拿到租约起该请求就占用一个并发槽。defer 在
-			// 函数返回时注销，重试换后端复用同一条记录。
-			track = service.inflight.Start(principal.APIKeyID, dispatch.ID, principal.Priority, estimate.input, service.now())
-			defer service.inflight.Finish(track.ID())
 		}
+		// A request waiting for its alternate must not count as running on the failed target.
+		track := service.inflight.Start(principal.APIKeyID, dispatch.ID, principal.Priority, estimate.input, service.now())
+		defer service.inflight.Finish(track.ID())
 		if track != nil {
 			track.mu.Lock()
 			track.observeProgress = lease.ObserveOutput
 			track.mu.Unlock()
 		}
 		track.ObserveTarget(target.BackendID)
+		if from := lease.PreviousBackend(); switchEvent == nil && from != "" && from != target.BackendID &&
+			!slices.ContainsFunc(liveTargets, func(t catalog.DispatchTarget) bool { return t.BackendID == from }) {
+			// The old backend was already unavailable before this turn. A request
+			// filtered only by media, tools or policy is not a failover.
+			switchEvent = service.inflight.startFailover(dispatch.ID, from, service.now())
+		}
+		if switchEvent != nil {
+			service.inflight.updateFailover(switchEvent, target.BackendID, "switching", service.now())
+		}
 		upstreamBody, err := buildBody(target)
 		if err != nil {
 			lease.Release()
@@ -381,9 +415,11 @@ func (service *Service) proxyInference(
 			writeError(response, request, http.StatusInternalServerError, "internal_error", "TokenManager could not complete the request.")
 			return
 		}
-		defer clear(upstreamBody)
-
+		canSwitch := failedBackend == "" && slices.ContainsFunc(dispatch.Targets, func(other catalog.DispatchTarget) bool {
+			return other.BackendID != target.BackendID
+		})
 		operationErr = nil
+		forwarded = responseObservation{}
 		attemptStarted := false
 		upstreamStatus := 0
 		startedAt := service.now()
@@ -418,6 +454,9 @@ func (service *Service) proxyInference(
 					if meterSession != nil {
 						meterSession.upstreamStatus = &status
 					}
+					if (canSwitch || failedBackend != "") && status == http.StatusOK {
+						upstream.Body = failoverStream{Reader: upstream.Body, continuousUsage: target.Provider == catalog.ProviderVLLM}
+					}
 					forwarded, forwardErr = forward(clientResponseWriter{response}, upstream, dispatch.Name, service.now, track)
 					// A cumulative vLLM sample on an interrupted stream is not a
 					// final usage receipt. Keep the existing unknown-usage fallback.
@@ -434,6 +473,7 @@ func (service *Service) proxyInference(
 				return operationErr
 			},
 		)
+		clear(upstreamBody)
 		if operationErr == nil && credentialErr != nil {
 			operationErr = credentialErr
 		}
@@ -455,7 +495,7 @@ func (service *Service) proxyInference(
 		if operationErr == nil {
 			return
 		}
-		code, _ := upstreamhttp.CodeOf(operationErr)
+		transportFailure := transientTransportFailure(operationErr, upstreamStatus)
 		if attemptStarted && ctx.Err() == nil && !errors.Is(operationErr, errClientWrite) {
 			if recorder, ok := service.catalog.(interface {
 				RecordDispatchFailure(context.Context, string, int64, catalog.HealthReasonCode) error
@@ -466,7 +506,7 @@ func (service *Service) proxyInference(
 					reason = catalog.ReasonOverloaded
 				case upstreamStatus >= 500:
 					reason = catalog.ReasonUnexpectedStatus
-				case code == upstreamhttp.CodeConnectFailed:
+				case transportFailure:
 					reason = catalog.ReasonTransportFailure
 				}
 				if reason != "" {
@@ -479,9 +519,12 @@ func (service *Service) proxyInference(
 		if forwarded.Started {
 			return
 		}
-		retryable := upstreamStatus == 429 || upstreamStatus >= 500 || code == upstreamhttp.CodeConnectFailed
-		if failedBackend == "" && len(dispatch.Targets) > 1 && attemptStarted && retryable && ctx.Err() == nil && !forwarded.UsageObserved {
+		retryable := upstreamStatus == 429 || upstreamStatus >= 500 || transportFailure
+		if canSwitch && attemptStarted && retryable && ctx.Err() == nil && !forwarded.UsageObserved && !errors.Is(operationErr, errClientWrite) {
+			service.inflight.Finish(track.ID())
 			failedBackend = target.BackendID
+			finishSwitch()
+			switchEvent = service.inflight.startFailover(dispatch.ID, failedBackend, service.now())
 			if meterSession != nil {
 				meterSession.previous = &metering.RetryAttempt{ID: meterSession.attemptID, CompletedAt: service.now(), ErrorCode: meteringErrorCode(operationErr, false), UpstreamStatus: meterSession.upstreamStatus}
 			}
@@ -570,8 +613,6 @@ func (service *Service) writeDispatchError(
 	writeError protocolErrorWriter,
 ) {
 	switch {
-	case errors.Is(err, catalog.ErrImageLimit):
-		writeError(response, request, 400, "image_limit_exceeded", "Image count exceeds the per-request limit for eligible targets.")
 	case errors.Is(err, catalog.ErrVideoLimit):
 		writeError(response, request, 400, "video_limit_exceeded", "Video count exceeds the per-request limit for eligible targets.")
 	case errors.Is(err, catalog.ErrVideoUnavailable):

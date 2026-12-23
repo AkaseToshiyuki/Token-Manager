@@ -429,7 +429,6 @@ var (
 	ErrLogicalModelNotFound    = errors.New("logical model not found")
 	ErrLogicalModelConflict    = errors.New("logical model conflict")
 	ErrVideoUnavailable        = errors.New("no video-capable target")
-	ErrImageLimit              = errors.New("image count exceeds target limit")
 	ErrVideoLimit              = errors.New("video count exceeds target limit")
 	ErrVisionUnavailable       = errors.New("no vision-capable target")
 	ErrLogicalModelUnavailable = errors.New("logical model unavailable")

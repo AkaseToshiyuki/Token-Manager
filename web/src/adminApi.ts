@@ -282,6 +282,7 @@ export interface IssuedAPIKey {
 export type UsageBucket = 'minute' | 'hour' | 'day';
 
 export interface UsageMetrics {
+  cached_input_tokens?: number;
   requests: number;
   succeeded: number;
   failed: number;
@@ -992,6 +993,7 @@ function parseUsageMetrics(body: unknown): UsageMetrics {
     body.canceled,
     body.metered_requests,
     body.input_tokens,
+    body.cached_input_tokens ?? 0,
     body.output_tokens,
     body.total_tokens,
     body.exact_tokens,
@@ -1003,6 +1005,7 @@ function parseUsageMetrics(body: unknown): UsageMetrics {
     integers.some((value) => !Number.isSafeInteger(value) || (value as number) < 0) ||
     (body.succeeded as number) + (body.failed as number) + (body.canceled as number) >
       (body.requests as number) ||
+    ((body.cached_input_tokens ?? 0) as number) > (body.input_tokens as number) ||
     (body.metered_requests as number) > (body.requests as number) ||
     (body.input_tokens as number) + (body.output_tokens as number) !==
       (body.total_tokens as number) ||
@@ -1190,7 +1193,13 @@ function parseInvoiceLine(body: unknown): InvoiceLine {
   };
 }
 
-function parseInvoice(body: unknown): Invoice {
+type Preview = Omit<Invoice, 'status'> & { status: 'preview' };
+function parseInvoice(body: unknown): Invoice;
+function parseInvoice(body: unknown, status: 'preview'): Preview;
+function parseInvoice(
+  body: unknown,
+  status: 'preview' | 'finalized' = 'finalized',
+): Invoice | Preview {
   if (
     !isRecord(body) ||
     typeof body.id !== 'string' ||
@@ -1198,7 +1207,7 @@ function parseInvoice(body: unknown): Invoice {
     typeof body.api_key_name !== 'string' ||
     typeof body.api_key_prefix !== 'string' ||
     typeof body.currency !== 'string' ||
-    body.status !== 'finalized' ||
+    body.status !== status ||
     !nonnegativeInteger(body.period_start) ||
     !nonnegativeInteger(body.period_end) ||
     !nonnegativeInteger(body.request_count) ||
@@ -1617,6 +1626,7 @@ export async function purgeAPIKey(id: string, fetcher?: Fetcher): Promise<void> 
 }
 
 export interface BillingSubject {
+  last_usage_at?: number;
   id: string;
   name: string;
   prefix: string;
@@ -1633,6 +1643,7 @@ export async function listBillingSubjects(fetcher?: Fetcher): Promise<BillingSub
   return body.items.map((item: unknown) => {
     if (
       !isRecord(item) ||
+      (item.last_usage_at !== undefined && !nonnegativeInteger(item.last_usage_at)) ||
       typeof item.id !== 'string' ||
       !item.id ||
       typeof item.name !== 'string' ||
@@ -1947,7 +1958,31 @@ export async function listInvoices(fetcher?: Fetcher): Promise<Invoice[]> {
     fetcher,
   );
   if (!isRecord(body) || !Array.isArray(body.items)) return invalidBillingResponse();
-  return body.items.map(parseInvoice);
+  return body.items.map((item) => parseInvoice(item));
+}
+
+export async function previewInvoice(
+  input: { api_key_id: string; currency: string; period_start: number; period_end: number },
+  signal: AbortSignal,
+) {
+  const data = await request('/api/admin/v1/invoice-preview', {
+    method: 'POST',
+    headers: mutationHeaders(),
+    body: JSON.stringify(input),
+    cache: 'no-store',
+    signal,
+  });
+  if (!isRecord(data) || typeof data.csv !== 'string') return invalidBillingResponse();
+  const invoice = parseInvoice(data.preview, 'preview');
+  if (
+    invoice.id !== '' ||
+    invoice.api_key_id !== input.api_key_id ||
+    invoice.currency !== input.currency ||
+    invoice.period_start !== input.period_start ||
+    invoice.period_end !== input.period_end
+  )
+    return invalidBillingResponse();
+  return { invoice, csv: data.csv };
 }
 
 export async function generateInvoice(
@@ -2277,6 +2312,13 @@ export type PerformanceMetric =
   | 'output_tokens';
 export type MetricHistory = (number | null)[];
 export interface PerformanceSnapshot {
+  failovers?: {
+    route_id: string;
+    from: string;
+    to: string;
+    state: 'waiting' | 'switching' | 'succeeded' | 'failed' | 'canceled';
+    at: number;
+  }[];
   generated_at: number;
   waiting: number;
   inflight: number;
@@ -2292,7 +2334,11 @@ export interface PerformanceSnapshot {
     inflight: number;
     input_tokens: number;
     output_tokens: number;
-    history: Record<PerformanceMetric, MetricHistory> & { output_tps_total?: MetricHistory };
+    sessions?: number;
+    slots?: number;
+    cache_hit_pct?: number | null;
+    history: Record<PerformanceMetric, MetricHistory> &
+      Partial<Record<'output_tps_total' | 'sessions' | 'cache_hit_pct', MetricHistory>>;
     output_tps_total?: number | null;
     ttft_ms: number | null;
     output_tps: number | null;
@@ -2326,6 +2372,18 @@ export async function getPerformance(signal: AbortSignal): Promise<PerformanceSn
     !validSeries(body.inflight_history, false) ||
     !nonnegativeInteger(body.waiting) ||
     !nonnegativeInteger(body.inflight) ||
+    (body.failovers !== undefined &&
+      (!Array.isArray(body.failovers) ||
+        !body.failovers.every(
+          (e) =>
+            isRecord(e) &&
+            typeof e.route_id === 'string' &&
+            typeof e.from === 'string' &&
+            typeof e.to === 'string' &&
+            nonnegativeInteger(e.at) &&
+            typeof e.state === 'string' &&
+            ['waiting', 'switching', 'succeeded', 'failed', 'canceled'].includes(e.state),
+        ))) ||
     !Array.isArray(body.resources) ||
     !body.resources.every(
       (v) =>
@@ -2345,7 +2403,14 @@ export async function getPerformance(signal: AbortSignal): Promise<PerformanceSn
         }).every((series) => validSeries(series)) &&
         nonnegativeInteger(v.rpm) &&
         nonnegativeInteger(v.inflight) &&
-        (v.history.output_tps_total === undefined || validSeries(v.history.output_tps_total)) &&
+        [v.history.output_tps_total, v.history.cache_hit_pct, v.history.sessions].every(
+          (series) => series === undefined || validSeries(series),
+        ) &&
+        [v.slots, v.sessions].every((n) => n === undefined || nonnegativeInteger(n)) &&
+        (v.cache_hit_pct == null ||
+          (typeof v.cache_hit_pct === 'number' &&
+            v.cache_hit_pct >= 0 &&
+            v.cache_hit_pct <= 100)) &&
         [v.ttft_ms, v.output_tps, v.output_tps_total ?? null].every(
           (n) => n === null || (typeof n === 'number' && Number.isFinite(n) && n >= 0),
         ),
@@ -2553,4 +2618,62 @@ export async function keyPrefixSettings(
   )
     return invalidAPIKeyResponse();
   return body as unknown as PrefixSettings;
+}
+
+export interface BillingHour {
+  hour: number;
+  window_days: 1 | 30 | 112;
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  currency: string;
+  cached_input_micros: string;
+  input_micros: string;
+  output_micros: string;
+}
+
+export interface BillingReport {
+  from: number;
+  to: number;
+  requests_24h: number;
+  metered_24h: number;
+  succeeded_24h: number;
+  hours: BillingHour[];
+}
+
+export async function getBillingInsights(key: string, signal: AbortSignal): Promise<BillingReport> {
+  const body = await request(
+    '/api/admin/v1/billing-insights?api_key_id=' + encodeURIComponent(key),
+    { method: 'GET', cache: 'no-store', signal },
+  );
+  if (
+    !isRecord(body) ||
+    !nonnegativeInteger(body.from) ||
+    !nonnegativeInteger(body.to) ||
+    body.to <= body.from ||
+    body.to - body.from > 112 * 86400000 ||
+    ![body.requests_24h, body.succeeded_24h, body.metered_24h].every(nonnegativeInteger) ||
+    !Array.isArray(body.hours) ||
+    !body.hours.every(
+      (row: unknown) =>
+        isRecord(row) &&
+        nonnegativeInteger(row.hour) &&
+        row.hour % 3600000 === 0 &&
+        [1, 30, 112].includes(Number(row.window_days)) &&
+        typeof row.window_days === 'number' &&
+        [row.requests, row.input_tokens, row.output_tokens, row.cached_input_tokens].every(
+          nonnegativeInteger,
+        ) &&
+        typeof row.currency === 'string' &&
+        /^(?:[A-Z]{3})?$/.test(row.currency) &&
+        Number(row.cached_input_tokens) <= Number(row.input_tokens) &&
+        [row.input_micros, row.cached_input_micros, row.output_micros].every(
+          (n) => typeof n === 'string' && /^\d{1,19}$/.test(n),
+        ) &&
+        BigInt(String(row.cached_input_micros)) <= BigInt(String(row.input_micros)),
+    )
+  )
+    return invalidUsageResponse();
+  return body as unknown as BillingReport;
 }

@@ -12,6 +12,7 @@ systemd_mode=""
 non_interactive=false
 skip_build=false
 force_config=false
+with_searxng=false
 binary_source=""
 
 usage() {
@@ -27,6 +28,7 @@ usage() {
   --non-interactive     不询问；未指定 --systemd 时默认为 no
   --skip-build          跳过构建，使用仓库 bin/tokenmanager
   --binary PATH         使用指定的可信二进制，同时跳过构建
+  --with-searxng        安装 Claude 搜索依赖（需 make searxng 和 --systemd yes）
   --force-config        备份并替换已有配置
   -h, --help            显示帮助
 EOF
@@ -57,6 +59,8 @@ while [[ $# -gt 0 ]]; do
       non_interactive=true; shift ;;
     --skip-build)
       skip_build=true; shift ;;
+    --with-searxng)
+      with_searxng=true; shift ;;
     --force-config)
       force_config=true; shift ;;
     -h|--help)
@@ -120,6 +124,11 @@ if [[ "$systemd_mode" != "yes" && "$systemd_mode" != "no" ]]; then
   exit 2
 fi
 
+if [[ "$with_searxng" == true && "$systemd_mode" != yes ]]; then
+  echo "--with-searxng 需要 --systemd yes" >&2
+  exit 2
+fi
+
 if [[ -z "$binary_source" ]]; then
   binary_source="$repo_root/bin/tokenmanager"
 fi
@@ -167,6 +176,9 @@ if [[ "$systemd_mode" == "yes" && -f "$data_dir/tokenmanager.pid" ]]; then
   fi
 fi
 
+if [[ "$with_searxng" == true ]]; then
+  "$repo_root/scripts/install-searxng.sh" "$install_dir"
+fi
 install -d -m 0755 -- "$install_dir" "$bin_dir"
 install -d -m 0700 -- "$config_dir" "$data_dir"
 

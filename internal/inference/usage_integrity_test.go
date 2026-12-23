@@ -67,7 +67,7 @@ func TestRejectUsageOverflowBeforeWritingJSON(t *testing.T) {
 			if protocol == "openai" {
 				observation, err = forwardChatJSON(w, strings.NewReader(body), "chat", time.Now)
 			} else {
-				observation, err = forwardClaudeJSON(w, strings.NewReader(body), "chat", time.Now)
+				observation, err = claudeResponder{}.forwardClaudeJSON(w, strings.NewReader(body), "chat", time.Now)
 			}
 			if !errors.Is(err, errInvalidUpstreamResponse) || observation.Started || observation.UsageObserved || w.Body.Len() != 0 {
 				t.Fatalf("overflow accepted: %+v %v", observation, err)
@@ -89,7 +89,7 @@ func TestUsagePersistenceRange(t *testing.T) {
 					if protocol == "openai" {
 						observation, err = forwardChatJSON(w, strings.NewReader(body), "chat", time.Now)
 					} else {
-						observation, err = forwardClaudeJSON(w, strings.NewReader(body), "chat", time.Now)
+						observation, err = claudeResponder{}.forwardClaudeJSON(w, strings.NewReader(body), "chat", time.Now)
 					}
 					if count == metering.MaximumMeteredTokens {
 						if err != nil || !observation.Completed || !observation.UsageObserved || observation.InputTokens+observation.OutputTokens != count {
@@ -124,7 +124,7 @@ func TestStreamUsageSurvivesInterruptedResponse(t *testing.T) {
 				if protocol == "openai" {
 					observation, err = forwardChatSSE(writer, strings.NewReader(body), true, "chat", time.Now)
 				} else {
-					observation, err = forwardClaudeSSE(writer, strings.NewReader(body), "chat", time.Now)
+					observation, err = claudeResponder{}.forwardClaudeSSE(writer, strings.NewReader(body), "chat", time.Now)
 				}
 				if !errors.Is(err, expected) || observation.Completed || !observation.UsageObserved || observation.InputTokens != 5 || observation.OutputTokens != 2 {
 					t.Fatalf("lost trusted usage on %s: %+v %v", failure, observation, err)
@@ -143,7 +143,7 @@ func TestClaudePartialUsageDoesNotReplaceOrCreateExactPair(t *testing.T) {
 		{`{"prompt_tokens":5}`, false},
 	} {
 		stream := wire(`{"id":"x","choices":[{"delta":{"content":"x"}}],"usage":`+tc.first+`}`, `{"id":"x","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":7}}`, "[DONE]")
-		obs, err := forwardClaudeSSE(httptest.NewRecorder(), strings.NewReader(stream), "chat", time.Now)
+		obs, err := claudeResponder{}.forwardClaudeSSE(httptest.NewRecorder(), strings.NewReader(stream), "chat", time.Now)
 		if err != nil || obs.UsageObserved != tc.exact || tc.exact && (obs.InputTokens != 5 || obs.OutputTokens != 2) {
 			t.Fatalf("observation=%+v err=%v", obs, err)
 		}
@@ -152,7 +152,7 @@ func TestClaudePartialUsageDoesNotReplaceOrCreateExactPair(t *testing.T) {
 
 func TestClaudeRejectsUsageOnUnidentifiedFirstFrame(t *testing.T) {
 	body := wire(`{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2}}`, "[DONE]")
-	obs, err := forwardClaudeSSE(httptest.NewRecorder(), strings.NewReader(body), "chat", time.Now)
+	obs, err := claudeResponder{}.forwardClaudeSSE(httptest.NewRecorder(), strings.NewReader(body), "chat", time.Now)
 	if !errors.Is(err, errInvalidUpstreamResponse) || obs.Started || obs.UsageObserved {
 		t.Fatalf("unexpected initial observation %+v, err %v", obs, err)
 	}

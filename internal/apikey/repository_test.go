@@ -366,3 +366,46 @@ func TestPausedKeyRejectsAuthenticationAndResumesOriginalCredential(t *testing.T
 		t.Fatal(err)
 	}
 }
+
+func TestDefaultPriceOnCreation(t *testing.T) {
+	repo, database, _ := newRepositoryFixture(t, ":memory:")
+	db := database.DB()
+	create := func(name string) string {
+		t.Helper()
+		issued, err := repo.Create(context.Background(), CreateInput{Name: name, Priority: 3, Scopes: []Scope{ScopeOpenAI}, ModelGrants: []string{"model-a"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		Clear(issued.Raw)
+		return issued.Resource.ID
+	}
+	first := create("Before")
+	exec := func(s string) {
+		t.Helper()
+		if _, err := db.Exec(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO pricing_plans VALUES('p1','Z','CNY','active',1,1,1,NULL);
+ INSERT INTO pricing_versions(id,plan_id,version,allow_estimated,default_input_rate,default_output_rate,created_at)
+ VALUES('v1','p1',1,0,10,20,1)`)
+	second := create("Only")
+	exec(`INSERT INTO pricing_plans VALUES('p2','B','CNY','active',2,1,1,NULL),('p3','A','CNY','archived',1,1,1,1);
+ INSERT INTO pricing_versions(id,plan_id,version,allow_estimated,default_input_rate,default_output_rate,created_at)
+ VALUES('v2','p2',1,0,10,20,1),('v3','p2',2,0,20,30,1),('v4','p3',1,0,1,2,1)`)
+	third := create("Multiple")
+	for id, want := range map[string]string{first: "", second: "v1", third: "v3"} {
+		var got string
+		if err := db.QueryRow(`SELECT COALESCE(a.pricing_version_id,'') FROM api_keys k LEFT JOIN price_assignments a ON a.api_key_id=k.id AND a.valid_from=k.created_at WHERE k.id=?`, id).Scan(&got); err != nil || got != want {
+			t.Fatalf("got %q want %q err=%v", got, want, err)
+		}
+	}
+	exec(`CREATE TRIGGER fail_price BEFORE INSERT ON price_assignments BEGIN SELECT RAISE(ABORT,'test'); END;`)
+	if _, err := repo.Create(context.Background(), CreateInput{Name: "Rollback", Priority: 3, Scopes: []Scope{ScopeOpenAI}, ModelGrants: []string{"model-a"}}); err == nil {
+		t.Fatal("missing error")
+	}
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM api_keys WHERE name='Rollback'").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("rollback %d %v", n, err)
+	}
+}

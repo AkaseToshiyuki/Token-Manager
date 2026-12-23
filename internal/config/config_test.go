@@ -356,3 +356,63 @@ func TestAdditionalAllowedPrefixesLimitAndCopy(t *testing.T) {
 }
 
 func noEnvironment(string) (string, bool) { return "", false }
+
+func TestClaudeOnlyAliases(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{"[]", 0},
+		{"[{id: 'claude-compat@other', model: 'group/chat'}]", 1},
+		{"[{id: 'ordinary', model: 'chat'}]", -1},
+		{"[{id: 'claude-compat@a', model: 'a..b'}]", -1},
+		{"[{id: 'claude-compat@a', model: 'claude-compat@b'}]", -1},
+		{"[{id: 'claude-compat@a', model: 'a'}, {id: 'claude-compat@a', model: 'b'}]", -1},
+		{"[{id: 'claude-compat@a', model: 'a'}, {id: 'claude-compat@b', model: 'a'}]", -1},
+	} {
+		file := filepath.Join(t.TempDir(), "config.yml")
+		if err := os.WriteFile(file, []byte("listeners:\n  anthropic:\n    model_aliases: "+tc.value+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := load(file, noEnvironment)
+		if tc.want < 0 {
+			if err == nil {
+				t.Errorf("accepted %s", tc.value)
+			}
+		} else if err != nil || len(cfg.Listeners.Anthropic.ModelAliases) != tc.want || cfg.Listeners.Anthropic.Address != "127.0.0.1:9092" {
+			t.Errorf("aliases %s: %+v %v", tc.value, cfg.Listeners.Anthropic, err)
+		}
+	}
+}
+
+func TestAnthropicWebSearchPort(t *testing.T) {
+	cfg := Default()
+	if cfg.Listeners.Anthropic.WebSearchPort != 0 {
+		t.Fatal("search must default to disabled")
+	}
+	cfg.Listeners.Anthropic.WebSearchPort = 80
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "web_search_port") {
+		t.Fatal("privileged search port accepted", err)
+	}
+	cfg.Listeners.Anthropic.WebSearchPort = 8080
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnthropicSearchDependencyOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("listeners:\n  anthropic:\n    web_search_port: 9011\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"18888", "0", "80", "invalid", "65536"} {
+		c, err := load(path, func(k string) (string, bool) { return v, k == "TOKENMANAGER_ANTHROPIC_WEB_SEARCH_PORT" })
+		if v == "0" || v == "18888" {
+			if err != nil || strconv.Itoa(int(c.Listeners.Anthropic.WebSearchPort)) != v {
+				t.Fatalf("override %s: %v", v, err)
+			}
+		} else if err == nil {
+			t.Fatalf("bad port accepted: %s", v)
+		}
+	}
+}

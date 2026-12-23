@@ -306,3 +306,30 @@ func TestLogicalModelConcurrentUpdateHasSingleCASWinner(t *testing.T) {
 		t.Fatalf("concurrent LogicalModel = %+v", current)
 	}
 }
+
+func TestPerformanceSlotsRespectSharedAutoAndPerRouteManualLimits(t *testing.T) {
+	repo, _, _, _ := newTestRepository(t)
+	_, models := createBackendModels(t, repo, "pool", "http://localhost:8600", "a", "b")
+	for _, name := range []string{"first", "second"} {
+		_, err := repo.CreateLogicalModel(t.Context(), CreateLogicalModelInput{Name: name, Enabled: true, Targets: []RouteTargetInput{
+			{PhysicalModelID: models[0].ID, Enabled: true},
+			{PhysicalModelID: models[1].ID, Enabled: true, MaxConcurrency: 4},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	resources, err := repo.PerformanceResources(t.Context(), repo.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range resources {
+		if r.Kind == "backend" {
+			if r.Slots != 9 {
+				t.Fatalf("want 1 shared + 2 × 4 manual, got %d", r.Slots)
+			}
+			return
+		}
+	}
+	t.Fatal("missing backend")
+}

@@ -1,12 +1,13 @@
 package inference
 
 import (
-	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"net/http"
 	"time"
 
 	"github.com/AkaseToshiyuki/TokenManager/internal/apikey"
+	"github.com/AkaseToshiyuki/TokenManager/internal/catalog"
 	"github.com/AkaseToshiyuki/TokenManager/internal/metering"
+	"github.com/AkaseToshiyuki/TokenManager/internal/server"
 	"github.com/AkaseToshiyuki/TokenManager/internal/upstreamhttp"
 )
 
@@ -27,17 +28,28 @@ func (service *Service) ServeMessage(
 		writeClaudeInferenceError(response, request, status, code, message)
 		return
 	}
-	defer clear(raw)
+	clear(raw)
+	var responder claudeResponder
+	if parsed.searchOnly() {
+		if service.claudeSearch == nil {
+			writeClaudeInferenceError(response, request, http.StatusBadRequest, "web_search_unavailable", "Web search requires a configured search provider.")
+			return
+		}
+		responder.search = func(query string) searchResult { return service.claudeSearch.run(request.Context(), query) }
+		parallel := false
+		parsed.translated.ParallelToolCalls = &parallel
+	}
+	publicName := parsed.Model
+	parsed.Model = server.AnthropicLogicalModel(request.Context(), publicName)
+	parsed.translated.Model = parsed.Model
 	service.proxyInference(
 		response, request, principal, parsed.Model, estimatedWork, estimatedClaudeTokens(parsed, len(raw)), acceptedAt,
 		metering.ProtocolClaude, metering.EndpointMessages, parsed.Stream, parsed.translated.usesTools(), &parsed.translated, sessionAffinity(request, principal.APIKeyID, parsed.translated),
 		func(t catalog.DispatchTarget) ([]byte, error) {
-			c := parsed
-			c.translated.continuousUsage = t.Provider == catalog.ProviderVLLM
-			return rewriteClaudeRequest(c, t.UpstreamModelID)
+			return rewriteThinkingChat(parsed.translated, t, "")
 		},
-		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, logicalModel string, now func() time.Time, track *InflightRecord) (responseObservation, error) {
-			return forwardClaudeResponse(response, upstream, parsed.Stream, logicalModel, now, track)
+		func(response http.ResponseWriter, upstream upstreamhttp.StreamingResponse, _ string, now func() time.Time, track *InflightRecord) (responseObservation, error) {
+			return responder.forwardClaudeResponse(response, upstream, parsed.Stream, publicName, now, track)
 		},
 		writeClaudeInferenceError,
 	)

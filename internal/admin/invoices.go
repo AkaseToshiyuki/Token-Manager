@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/csv"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -98,7 +99,11 @@ func (handler *handler) exportInvoiceCSV(response http.ResponseWriter, request *
 	response.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	response.Header().Set("X-Content-Type-Options", "nosniff")
 	response.Header().Set("Content-Disposition", `attachment; filename="tokenmanager-invoice-`+invoice.ID+`.csv"`)
-	writer := csv.NewWriter(response)
+	writeInvoiceCSV(response, invoice)
+}
+
+func writeInvoiceCSV(out io.Writer, invoice billing.Invoice) {
+	writer := csv.NewWriter(out)
 	header := []string{
 		"invoice_id", "api_key_id", "api_key_name", "api_key_prefix", "currency",
 		"period_start_utc", "period_end_utc", "status",
@@ -156,7 +161,7 @@ func invoiceCSVRow(invoice billing.Invoice, line *billing.InvoiceLine) []string 
 		cachedRate = strconv.FormatInt(*line.CachedInputRate, 10)
 	}
 	return append(row,
-		line.LogicalModelID, line.LogicalModelName, line.PricingVersionID, csvSafeCell(line.PricingPlanName),
+		line.LogicalModelID, csvSafeCell(line.LogicalModelName), line.PricingVersionID, csvSafeCell(line.PricingPlanName),
 		strconv.FormatInt(line.PricingPlanVersion, 10), line.UsageAccuracy, strconv.FormatInt(line.RequestCount, 10),
 		strconv.FormatInt(line.InputTokens, 10), strconv.FormatInt(line.CachedInputTokens, 10),
 		strconv.FormatInt(line.OutputTokens, 10), strconv.FormatInt(line.TotalTokens, 10),
@@ -207,4 +212,28 @@ func (h *handler) adjustInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, out)
+}
+
+func (handler *handler) previewInvoice(w http.ResponseWriter, r *http.Request) {
+	if _, err := handler.authorizeOwnerMutation(r); err != nil {
+		handler.writeAPIKeyAuthError(w, err)
+		return
+	}
+	if r.URL.RawQuery != "" {
+		handler.writePricingError(w, billing.ErrInvalidInput)
+		return
+	}
+	var body generateInvoiceRequest
+	if !handler.decodeJSON(w, r, &body) {
+		return
+	}
+	invoice, err := handler.billing.PreviewInvoice(r.Context(), billing.GenerateInvoiceInput(body))
+	if err != nil {
+		handler.writePricingError(w, err)
+		return
+	}
+	var csvData strings.Builder
+	writeInvoiceCSV(&csvData, invoice)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"preview": invoice, "csv": csvData.String()})
 }

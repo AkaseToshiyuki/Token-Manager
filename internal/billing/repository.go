@@ -107,7 +107,9 @@ func (repository *Repository) ListSubjects(ctx context.Context) ([]Subject, erro
 	if repository == nil || repository.db == nil {
 		return nil, ErrInvalidInput
 	}
-	rows, err := repository.db.QueryContext(ctx, `SELECT id, name, public_id, issued_prefix,status FROM api_keys ORDER BY name COLLATE BINARY, id`)
+	rows, err := repository.db.QueryContext(ctx, `SELECT id, name, public_id, issued_prefix,status,
+ COALESCE((SELECT recorded_at FROM usage_records u WHERE u.api_key_id=k.id ORDER BY recorded_at DESC LIMIT 1),0)
+ FROM api_keys k ORDER BY name COLLATE BINARY, id`)
 	if err != nil {
 		return nil, fmt.Errorf("list billing subjects: %w", err)
 	}
@@ -116,7 +118,7 @@ func (repository *Repository) ListSubjects(ctx context.Context) ([]Subject, erro
 	for rows.Next() {
 		var item Subject
 		var publicID, issuedPrefix string
-		if err := rows.Scan(&item.ID, &item.Name, &publicID, &issuedPrefix, &item.Status); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &publicID, &issuedPrefix, &item.Status, &item.LastUsageAt); err != nil {
 			return nil, fmt.Errorf("scan billing subject: %w", err)
 		}
 		item.Prefix, err = apikey.DisplayPrefix(publicID, issuedPrefix)

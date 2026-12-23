@@ -84,10 +84,11 @@ type Assignment struct {
 
 // Subject is a read-only historical billing identity, not an API Key capability.
 type Subject struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Prefix string `json:"prefix"`
-	Status string `json:"status"`
+	LastUsageAt int64  `json:"last_usage_at"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Prefix      string `json:"prefix"`
+	Status      string `json:"status"`
 }
 
 type InvoiceStatus string

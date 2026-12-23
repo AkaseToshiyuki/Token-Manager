@@ -89,14 +89,13 @@ func TestChatImageToolReplayRoutesAndMetersStream(t *testing.T) {
 	}
 }
 
-func TestImageContentAndTextBudgets(t *testing.T) {
+func TestInvalidImageContent(t *testing.T) {
 	url := visionPNG(t, 16)
 	part := imageBlock(url)
 	for _, body := range []string{
 		imageHistory(imageBlock("https://example.invalid/a.png")),
 		imageHistory(imageBlock(strings.Replace(url, "image/png", "image/jpeg", 1))),
 		imageHistory(imageBlock(url + "!!!!")),
-		strings.Replace(imageHistory(part), `"type":"text","text":"image"`, `"type":"text","text":"`+strings.Repeat("x", maximumRequestBytes)+`"`, 1),
 		strings.Replace(imageHistory(part), `"role":"user","content":[`, `"role":"system","content":[`, 1),
 	} {
 		r := httptest.NewRequest("POST", "/", strings.NewReader(body))

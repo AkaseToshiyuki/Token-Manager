@@ -18,6 +18,8 @@ fail() {
 }
 
 for script_path in \
+  "$repo_root/scripts/install-searxng.sh" \
+  "$repo_root/scripts/prepare-searxng.sh" \
   "$repo_root/scripts/install.sh" \
   "$repo_root/scripts/tokenmanager-start.sh" \
   "$repo_root/scripts/tokenmanager-stop.sh" \
@@ -73,4 +75,7 @@ if "${installer[@]}" --admin-port 0 --openai-port 24091 --claude-port 24092 >/de
   fail "安装器接受了无效端口"
 fi
 
+if "${installer[@]}" --with-searxng >/dev/null 2>&1; then
+  fail "手动安装误启用系统级搜索依赖"
+fi
 echo "install_test: ok"

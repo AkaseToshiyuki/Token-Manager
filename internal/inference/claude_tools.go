@@ -16,11 +16,15 @@ func (c *cacheHint) valid() bool {
 }
 
 type claudeTool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	InputSchema json.RawMessage `json:"input_schema"`
-	Strict      *bool           `json:"strict,omitempty"`
-	Cache       *cacheHint      `json:"cache_control,omitempty"`
+	Type    string `json:"type,omitempty"`
+	MaxUses *int   `json:"max_uses,omitempty"`
+	// Chat Completions loads all declared function schemas eagerly.
+	DeferLoading bool            `json:"defer_loading,omitempty"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description,omitempty"`
+	InputSchema  json.RawMessage `json:"input_schema"`
+	Strict       *bool           `json:"strict,omitempty"`
+	Cache        *cacheHint      `json:"cache_control,omitempty"`
 }
 type claudeToolChoice struct {
 	Type            string `json:"type"`
@@ -80,8 +84,20 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 		return errInvalidChatRequest
 	}
 	for _, t := range request.Tools {
+		if t.Type != "" && t.Type != "custom" || t.MaxUses != nil {
+			if !request.searchOnly() || t.Name != "web_search" || len(t.InputSchema) != 0 ||
+				t.Description != "" || t.Strict != nil || t.DeferLoading || !t.Cache.valid() ||
+				t.MaxUses != nil && *t.MaxUses < 1 || request.ToolChoice != nil && request.ToolChoice.Type == "none" {
+				return errInvalidChatRequest
+			}
+			out.Tools = append(out.Tools, webSearchFunction())
+			continue
+		}
 		if !object(t.InputSchema) || !t.Cache.valid() {
 			return errInvalidChatRequest
+		}
+		if t.DeferLoading && t.Name == "DeferredToolPlaceholder" {
+			continue
 		}
 		out.Tools = append(out.Tools, chatTool{"function", functionDefinition{t.Name, t.Description, t.InputSchema, t.Strict}})
 	}
@@ -115,6 +131,14 @@ func translateClaudeTools(request claudeRequest, out *chatRequest) error {
 		out.Messages = append(out.Messages, chatMessage{Role: "system", Content: jsonString(s)})
 	}
 	for _, m := range request.Messages {
+		if m.Role == "system" {
+			text, ok := claudeTextValue(m.Content)
+			if !ok || strings.TrimSpace(text) == "" {
+				return errInvalidChatRequest
+			}
+			out.Messages = append(out.Messages, chatMessage{Role: "system", Content: jsonString(text)})
+			continue
+		}
 		if len(m.Content) == 0 {
 			return errInvalidChatRequest
 		}
@@ -234,7 +258,17 @@ func claudeResultParts(block json.RawMessage) ([]userPart, bool) {
 		} else if img, ok := claudeImagePart(b); ok {
 			parts = append(parts, img)
 		} else {
-			return nil, false
+			// Tool search results reference functions already supplied by the
+			// client. Keep the name in the result, never register a new tool.
+			var ref struct {
+				Type     string `json:"type"`
+				ToolName string `json:"tool_name"`
+			}
+			if !strictValue(b, &ref) || ref.Type != "tool_reference" || !validMessageName(ref.ToolName) {
+				return nil, false
+			}
+			label := "Tool: " + ref.ToolName + "\n"
+			parts = append(parts, userPart{Type: "text", Text: &label})
 		}
 	}
 	return parts, true

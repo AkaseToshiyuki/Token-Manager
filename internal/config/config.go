@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -38,15 +39,46 @@ type DatabaseConfig struct {
 // ListenersConfig contains the three independently configurable security
 // domains exposed by TokenManager.
 type ListenersConfig struct {
-	Admin     ListenerConfig `yaml:"admin"`
-	OpenAI    ListenerConfig `yaml:"openai"`
-	Anthropic ListenerConfig `yaml:"anthropic"`
+	Admin     ListenerConfig          `yaml:"admin"`
+	OpenAI    ListenerConfig          `yaml:"openai"`
+	Anthropic AnthropicListenerConfig `yaml:"anthropic"`
 }
 
 // ListenerConfig controls one TCP HTTP listener.
 type ListenerConfig struct {
 	Enabled bool   `yaml:"enabled"`
 	Address string `yaml:"address"`
+}
+
+type AnthropicListenerConfig struct {
+	ListenerConfig `yaml:",inline"`
+	WebSearchPort  uint16                `yaml:"web_search_port"`
+	ModelAliases   []AnthropicModelAlias `yaml:"model_aliases"`
+}
+
+type AnthropicModelAlias struct {
+	ID    string `yaml:"id"`
+	Model string `yaml:"model"`
+}
+
+// The @ delimiter cannot occur in a real logical model name.
+var (
+	aliasID     = regexp.MustCompile(`^claude-compat@[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
+	aliasTarget = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$`)
+)
+
+func (c AnthropicListenerConfig) validateAliases() error {
+	ids, models := make(map[string]bool), make(map[string]bool)
+	for i, a := range c.ModelAliases {
+		if len(a.ID) > 128 || !aliasID.MatchString(a.ID) || len(a.Model) > 128 || !aliasTarget.MatchString(a.Model) || strings.Contains(a.Model, "..") {
+			return fmt.Errorf("listeners.anthropic.model_aliases[%d]: expected claude-compat@<slug> and a logical model name", i)
+		}
+		if ids[a.ID] || models[a.Model] {
+			return fmt.Errorf("listeners.anthropic.model_aliases[%d]: duplicate id or model", i)
+		}
+		ids[a.ID], models[a.Model] = true, true
+	}
+	return nil
 }
 
 // ServerConfig contains HTTP lifecycle limits shared by all listeners.
@@ -92,9 +124,12 @@ func Default() Config {
 	return Config{
 		Database: DatabaseConfig{Path: "./data/tokenmanager.db"},
 		Listeners: ListenersConfig{
-			Admin:     ListenerConfig{Enabled: true, Address: "127.0.0.1:9090"},
-			OpenAI:    ListenerConfig{Enabled: true, Address: "127.0.0.1:9091"},
-			Anthropic: ListenerConfig{Enabled: true, Address: "127.0.0.1:9092"},
+			Admin:  ListenerConfig{Enabled: true, Address: "127.0.0.1:9090"},
+			OpenAI: ListenerConfig{Enabled: true, Address: "127.0.0.1:9091"},
+			Anthropic: AnthropicListenerConfig{
+				ListenerConfig: ListenerConfig{Enabled: true, Address: "127.0.0.1:9092"},
+				ModelAliases:   []AnthropicModelAlias{{ID: "claude-compat@xulab-flash", Model: "DeepSeek-Flash"}},
+			},
 		},
 		Server: ServerConfig{
 			ReadHeaderTimeout: 5 * time.Second,
@@ -193,6 +228,14 @@ func applyEnvironment(cfg *Config, lookup envLookup) error {
 		}
 	}
 
+	const searchPort = "TOKENMANAGER_ANTHROPIC_WEB_SEARCH_PORT"
+	if value, ok := lookup(searchPort); ok {
+		port, err := strconv.ParseUint(value, 10, 16)
+		if err != nil {
+			return fmt.Errorf("parse %s: expected a port number", searchPort)
+		}
+		cfg.Listeners.Anthropic.WebSearchPort = uint16(port)
+	}
 	boolOverrides := []struct {
 		name   string
 		target *bool
@@ -338,13 +381,19 @@ func (c Config) Validate() error {
 		return fmt.Errorf("logging.level %q must be debug, info, warn, or error", c.Logging.Level)
 	}
 
+	if port := c.Listeners.Anthropic.WebSearchPort; port > 0 && port < 1024 {
+		return errors.New("listeners.anthropic.web_search_port: expected 0 or 1024–65535")
+	}
+	if err := c.Listeners.Anthropic.validateAliases(); err != nil {
+		return err
+	}
 	listeners := []struct {
 		name string
 		cfg  ListenerConfig
 	}{
 		{"admin", c.Listeners.Admin},
 		{"openai", c.Listeners.OpenAI},
-		{"anthropic", c.Listeners.Anthropic},
+		{"anthropic", c.Listeners.Anthropic.ListenerConfig},
 	}
 	enabled := 0
 	addresses := make(map[string]string, len(listeners))

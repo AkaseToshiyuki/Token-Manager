@@ -281,6 +281,10 @@ ORDER BY logical_model_name COLLATE BINARY, pricing_plan_name COLLATE BINARY,
 	if err != nil {
 		return nil, fmt.Errorf("list invoice lines: %w", err)
 	}
+	return scanInvoiceLines(rows)
+}
+
+func scanInvoiceLines(rows *sql.Rows) ([]InvoiceLine, error) {
 	defer rows.Close()
 	lines := make([]InvoiceLine, 0)
 	for rows.Next() {
@@ -306,4 +310,67 @@ ORDER BY logical_model_name COLLATE BINARY, pricing_plan_name COLLATE BINARY,
 		return nil, fmt.Errorf("iterate invoice lines: %w", err)
 	}
 	return lines, nil
+}
+
+// PreviewInvoice includes previously invoiced charges. It never reserves
+// ledger rows, allocates an invoice ID, or mutates historical invoices.
+func (r *Repository) PreviewInvoice(ctx context.Context, input GenerateInvoiceInput) (Invoice, error) {
+	if !validInvoiceInput(input) || input.PeriodEnd > r.now().UnixMilli() {
+		return Invoice{}, ErrInvalidInput
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Invoice{}, err
+	}
+	defer tx.Rollback()
+	result := Invoice{Status: "preview", APIKeyID: input.APIKeyID, Currency: input.Currency, PeriodStart: input.PeriodStart, PeriodEnd: input.PeriodEnd}
+	var publicID, prefix string
+	err = tx.QueryRowContext(ctx, `SELECT name,public_id,issued_prefix FROM api_keys WHERE id=?`, input.APIKeyID).Scan(&result.APIKeyName, &publicID, &prefix)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Invoice{}, ErrNotFound
+	}
+	if err != nil {
+		return Invoice{}, err
+	}
+	result.APIKeyPrefix, err = apikey.DisplayPrefix(publicID, prefix)
+	if err != nil {
+		return Invoice{}, err
+	}
+	rows, err := tx.QueryContext(ctx, `
+ SELECT b.logical_model_id,m.name,b.pricing_version_id,p.name,v.version,b.usage_accuracy,
+ COUNT(*),SUM(b.input_tokens),SUM(b.output_tokens),SUM(b.total_tokens),
+ SUM(b.cached_input_tokens),b.cached_input_rate,SUM(b.cached_input_amount),
+ b.input_rate,b.output_rate,SUM(b.input_amount),SUM(b.output_amount),SUM(b.total_amount)
+ FROM billing_ledger b
+ JOIN logical_models m ON m.id=b.logical_model_id
+ JOIN pricing_versions v ON v.id=b.pricing_version_id
+ JOIN pricing_plans p ON p.id=v.plan_id
+ WHERE b.api_key_id=? AND b.currency=? AND b.priced_at>=? AND b.priced_at<?
+ GROUP BY b.logical_model_id,b.pricing_version_id,b.usage_accuracy,b.input_rate,b.output_rate,b.cached_input_rate
+ ORDER BY m.name,p.name,v.version,b.usage_accuracy,b.input_rate,b.output_rate,b.cached_input_rate`,
+		input.APIKeyID, input.Currency, input.PeriodStart, input.PeriodEnd)
+	if err != nil {
+		return Invoice{}, err
+	}
+	result.Lines, err = scanInvoiceLines(rows)
+	if err != nil {
+		return Invoice{}, err
+	}
+	for _, l := range result.Lines {
+		// JSON consumers use safe integers for sums and monetary microunits.
+		const maxSafe = 1<<53 - 1
+		if l.TotalAmount > maxSafe-result.TotalAmount || l.TotalTokens > maxSafe-result.TotalTokens {
+			return Invoice{}, ErrInvalidInput
+		}
+		result.RequestCount += l.RequestCount
+		result.InputTokens += l.InputTokens
+		result.CachedInputTokens += l.CachedInputTokens
+		result.OutputTokens += l.OutputTokens
+		result.TotalTokens += l.TotalTokens
+		result.InputAmount += l.InputAmount
+		result.OutputAmount += l.OutputAmount
+		result.TotalAmount += l.TotalAmount
+	}
+	result.NetAmount = result.TotalAmount
+	return result, tx.Commit()
 }

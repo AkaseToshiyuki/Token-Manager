@@ -4,7 +4,23 @@
 
 Claude Code 的本地网关配置使用 Anthropic Messages、`ANTHROPIC_BASE_URL` 和 Claude scope 的 API Key；其专有功能不在本次验收范围。OpenCode、Cline、Aider 分开记录具体版本、所选适配器和实际覆盖；未安装、未运行、或仅查阅文档的客户端不标为已验证。
 
-Messages 可接受客户端发出的字面查询 `?beta=true`，及普通编码对话携带的三个协商标签：`claude-code-20250219`、`mid-conversation-system-2026-04-07`、`effort-2025-11-24`。这些标记只用于协商，不原样转发上游，也不放宽正文校验；不支持的显式功能（如 thinking、output_config、对话内 system role）、其他 beta 标签、重复标签或其他查询仍应拒绝。
+Messages 接受字面查询 `?beta=true` 和以下协商标记，每个最多一次。网关消费标记，转发前仍校验正文。其他标记、其他查询和混合凭据均拒绝。
+
+- `claude-code-20250219`、`mid-conversation-system-2026-04-07`、`effort-2025-11-24`
+- `interleaved-thinking-2025-05-14`、`tool-search-tool-2025-10-19`
+
+Claude Desktop 的 Gateway 使用 Anthropic 入口根地址。模型发现后须在桌面客户端发消息验证，连通性探测和自动标题请求都不含正式对话的完整参数。验收覆盖带 `thinking.type=adaptive`、`output_config.effort=medium`、`defer_loading` 和工具的流式请求。网关直接向模型提供本轮已声明的工具定义，客户端仍掌握工具执行权限。
+
+## Claude Desktop 工具专项（Linux 19.39161.4，内置客户端 2.1.353）
+
+- 工具发现：新建对话，先用 `ToolSearch` 加载工具，再调用它。验收要在下一轮看到对应 ID 的 `tool_result`，且客户端未重试后撤去工具。检查 `Glob` 时用临时目录中的已知文件，检查技能时只列出名称。
+- 联网搜索：按[网关搜索配置](INFERENCE_ACCESS_CONTRACT.md#claude-desktop-联网搜索)启用本地 SearXNG 并重启网关。在 Claude 标签页要求搜索一次并返回首条来源。检查单独的 `web_search_20250305` 请求、结果块与最终回答。没有搜索服务时应返回 `web_search_unavailable`。也可在设备上按[官方指引](https://claude.com/docs/third-party/claude-desktop/web-tools)配置独立的搜索 MCP 服务。
+- 网页抓取：Claude 标签页由桌面端访问网页。按需在桌面端托管设置加入 `"coworkEgressAllowedHosts": ["go.dev"]`，重启后测试该域名和未放行域名。重定向目标也须获准。Code 标签页使用独立策略。
+- 上下文：模型详情的 `max_input_tokens` 来自逻辑模型的上下文长度。对于未识别的别名，按[官方窗口规则](https://claude.com/docs/third-party/claude-desktop/gateway-context-window)核对客户端实际窗口。不能仅依据模型发现结果推断自动压缩阈值。
+
+本地专项测试用受控模型应答验证了工具发现、技能列表、文件查找及网页抓取。
+
+0.2.20 部署验收另用隔离的官方桌面客户端，通过公网 HTTPS 入口访问 DeepSeek-Flash 和[集成安装的 SearXNG](DEPLOYMENT.md#将-searxng-作为-claude-desktop-搜索依赖安装)。WebSearch 返回了真实网页来源，同一会话用 WebFetch 读取首条结果，返回的版本和日期与来源一致。含客户端辅助调用在内，8 次 Claude 请求均为 HTTP 200，均只派发一次。测试设备单独放行了目标域名，其他设备的网页抓取仍受各自策略约束。
 
 ## Claude Code 2.1.258（Linux x86-64，实测）
 

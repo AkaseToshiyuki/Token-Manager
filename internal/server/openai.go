@@ -17,7 +17,7 @@ type InferenceAuthenticator interface {
 
 type OpenAIAuthenticator = InferenceAuthenticator
 
-type OpenAIModelCatalog interface {
+type InferenceModelCatalog interface {
 	ListRoutableLogicalModels(context.Context, []string) ([]catalog.RoutableLogicalModel, error)
 }
 
@@ -36,7 +36,7 @@ type inferencePrincipalKey struct{}
 // authentication before any handler can inspect a request body.
 func NewOpenAIHandler(
 	authenticator OpenAIAuthenticator,
-	models OpenAIModelCatalog,
+	models InferenceModelCatalog,
 	chatHandlers ...OpenAIChatHandler,
 ) http.Handler {
 	var chats OpenAIChatHandler

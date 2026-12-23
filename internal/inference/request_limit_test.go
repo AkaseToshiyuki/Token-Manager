@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -19,6 +20,9 @@ import (
 )
 
 func TestInferenceRequestLimitsBeforeDispatch(t *testing.T) {
+	if maximumRequestBytes != 256<<20 || upstreamhttp.MaxInferenceBodyBytes != 257<<20 {
+		t.Fatal("unexpected inference request limits")
+	}
 	cat := inferenceCatalogForURL("http://127.0.0.1:1")
 	service, err := NewService(cat, scheduler.NewBroker(), Options{})
 	if err != nil {
@@ -33,28 +37,32 @@ func TestInferenceRequestLimitsBeforeDispatch(t *testing.T) {
 		{"/v1/responses", `{"model":"m","input":"x"}`, service.ServeResponses},
 	} {
 		t.Run(protocol.path, func(t *testing.T) {
-			for _, kind := range []string{"declared", "unknown-length", "invalid"} {
+			kinds := []string{"declared", "invalid"}
+			if os.Getenv("TOKENMANAGER_TEST_LARGE_BODIES") == "1" {
+				kinds = append(kinds, "unknown-length")
+			}
+			for _, kind := range kinds {
 				body := protocol.body
-				if kind == "unknown-length" {
-					body += strings.Repeat(" ", maximumRequestBytes+1-len(body))
-				}
 				if kind == "invalid" {
 					body = "{"
 				}
 				reader := strings.NewReader(body)
 				req := httptest.NewRequest("POST", protocol.path, reader)
 				req.Header.Set("Content-Type", "application/json")
-				if kind == "unknown-length" {
-					req.ContentLength = -1
-				}
 				if kind == "declared" {
 					req.ContentLength = maximumRequestBytes + 1
+				} else if kind == "unknown-length" {
+					req.ContentLength = -1
+					req.Body = io.NopCloser(io.LimitReader(zeroBody{}, maximumRequestBytes+1))
 				}
 				w := httptest.NewRecorder()
 				protocol.serve(w, req, apikey.Principal{})
 				status, code := 413, "request_too_large"
 				if kind == "invalid" {
 					status, code = 400, "validation_failed"
+				}
+				if status == 413 && !strings.Contains(w.Body.String(), "256 MiB") {
+					t.Fatal("wrong size in client error")
 				}
 				if kind == "declared" && reader.Len() != len(body) {
 					t.Fatal("read body with oversized Content-Length")
@@ -72,20 +80,36 @@ func TestInferenceRequestLimitsBeforeDispatch(t *testing.T) {
 }
 
 func TestUnknownLengthInferenceBodyIsBounded(t *testing.T) {
-	reader := strings.NewReader(strings.Repeat(" ", maximumRequestBytes+2))
-	r := httptest.NewRequest("POST", "/", io.NopCloser(reader))
-	r.Header.Set("Content-Type", "application/json")
-	var size *requestSizeError
-	if raw, err := readInferenceBody(r); !errors.As(err, &size) || raw != nil || reader.Len() != 1 {
-		t.Fatalf("unbounded read: remaining=%d, error=%v", reader.Len(), err)
+	// Exercise the same inclusive boundary without large allocations under -race.
+	limit := int64(1024)
+	if os.Getenv("TOKENMANAGER_TEST_LARGE_BODIES") == "1" {
+		limit = 256 << 20
+	}
+	for _, extra := range []int64{0, 2} {
+		reader := &io.LimitedReader{R: zeroBody{}, N: limit + extra}
+		raw, err := readBoundedInferenceBody(reader, limit)
+		if extra == 0 {
+			if err != nil || int64(len(raw)) != limit {
+				t.Fatalf("exact boundary: bytes=%d, error=%v", len(raw), err)
+			}
+			continue
+		}
+		var size *requestSizeError
+		if !errors.As(err, &size) || raw != nil || reader.N != 1 || size.limit != limit || size.size != limit+1 {
+			t.Fatalf("unbounded read: remaining=%d, error=%v", reader.N, err)
+		}
 	}
 }
+
+type zeroBody struct{}
+
+func (zeroBody) Read(p []byte) (int, error) { clear(p); return len(p), nil }
 
 func TestDSHLongXMLToolHistory(t *testing.T) {
 	const prefix = `{"model":"DeepSeek-Flash","stream":true,"max_tokens":65536,"messages":[{"role":"user","content":"x"},{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"read","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":"`
 	const suffix = `"}]}`
 	const model = "DeepSeek-V4.1-Flash-1214"
-	for _, n := range []int{967204, 1048570, 1048577, 16 << 20} {
+	for _, n := range []int{967204, 1048570, 1048577, 18 << 20} {
 		xml := strings.Repeat("<item>a&b</item> ", 4250)
 		text := xml + strings.Repeat("x", n-len(prefix)-len(suffix)-len(xml))
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +142,11 @@ func TestDSHLongXMLToolHistory(t *testing.T) {
 
 func TestRewriteOverflowIsClientError(t *testing.T) {
 	// Go still escapes U+2028 in string fields even with HTML escaping off.
-	body := `{"model":"m","messages":[{"role":"assistant","content":"private-marker","reasoning_content":"` + strings.Repeat("\u2028", upstreamhttp.MaxInferenceBodyBytes/6+1) + `"},{"role":"user","content":"x"}]}`
+	limit := 1 << 20
+	if os.Getenv("TOKENMANAGER_TEST_LARGE_BODIES") == "1" {
+		limit = 257 << 20
+	}
+	body := `{"model":"m","messages":[{"role":"assistant","content":"private-marker","reasoning_content":"` + strings.Repeat("\u2028", limit/6+1) + `"},{"role":"user","content":"x"}]}`
 	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer credential-marker")
@@ -130,7 +158,26 @@ func TestRewriteOverflowIsClientError(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	svc.ServeChat(w, req, apikey.Principal{APIKeyID: "key-1", Revision: 1, ModelGrants: []string{"logical-1"}})
+	key := apikey.Principal{APIKeyID: "key-1", Revision: 1, ModelGrants: []string{"logical-1"}}
+	if limit == upstreamhttp.MaxInferenceBodyBytes {
+		svc.ServeChat(w, req, key)
+		if !strings.Contains(w.Body.String(), "257 MiB") {
+			t.Fatal("wrong rewrite limit")
+		}
+	} else {
+		chat, raw, work, err := readChatRequest(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.proxyInference(w, req, key, chat.Model, work, estimatedChatTokens(chat, len(raw)), svc.now(),
+			metering.ProtocolOpenAI, metering.EndpointChatCompletions, false, false, &chat, "",
+			func(target catalog.DispatchTarget) ([]byte, error) {
+				chat.Model = target.UpstreamModelID
+				return encodeChatBody(chat, limit)
+			}, nil, func(w http.ResponseWriter, _ *http.Request, status int, code, message string) {
+				writeChatError(w, status, code, message)
+			})
+	}
 	if w.Code != 413 || !strings.Contains(w.Body.String(), "request_too_large") || cat.callback != 0 || len(meter.attempts) != 0 || len(meter.finals) != 1 || meter.finals[0].HTTPStatus != 413 || meter.finals[0].Usage != nil || meter.finals[0].ErrorCode != "request_too_large" {
 		t.Fatalf("unexpected rejection: status=%d callbacks=%d", w.Code, cat.callback)
 	}
@@ -139,7 +186,7 @@ func TestRewriteOverflowIsClientError(t *testing.T) {
 		Bytes int
 		Limit int `json:"limit_bytes"`
 	}
-	if json.Unmarshal(logs.Bytes(), &event) != nil || event.Stage != "rewrite" || event.Bytes <= event.Limit || event.Limit != 17<<20 || logs.Len() > 512 || strings.Contains(logs.String()+w.Body.String(), "-marker") {
+	if json.Unmarshal(logs.Bytes(), &event) != nil || event.Stage != "rewrite" || event.Bytes <= event.Limit || event.Limit != limit || logs.Len() > 512 || strings.Contains(logs.String()+w.Body.String(), "-marker") {
 		t.Fatal("missing or unsafe rejection metadata")
 	}
 }
@@ -167,13 +214,15 @@ func TestLongTranslatedTextPreservesMarkup(t *testing.T) {
 
 func TestSizeErrorAfterQueueHeartbeat(t *testing.T) {
 	for _, endpoint := range []metering.Endpoint{metering.EndpointChatCompletions, metering.EndpointMessages, metering.EndpointResponses} {
-		w := httptest.NewRecorder()
-		w.WriteHeader(http.StatusOK)
-		q := queueWriter{ResponseWriter: w, committed: true}
-		q.fail(endpoint, "request_too_large", "shorten input")
-		body := w.Body.String()
-		if !strings.Contains(body, "request_too_large") || strings.Contains(body, "server_error") || strings.Contains(body, "api_error") || strings.Contains(body, "[DONE]") {
-			t.Fatalf("unexpected error frame for %s", endpoint)
+		for _, code := range []string{"request_too_large", "image_limit_exceeded"} {
+			w := httptest.NewRecorder()
+			w.WriteHeader(http.StatusOK)
+			q := queueWriter{ResponseWriter: w, committed: true}
+			q.fail(endpoint, code, "shorten input")
+			body := w.Body.String()
+			if !strings.Contains(body, code) || !strings.Contains(body, "shorten input") || strings.Contains(body, "server_error") || strings.Contains(body, "api_error") || strings.Contains(body, "[DONE]") {
+				t.Fatalf("unexpected %s error frame for %s", code, endpoint)
+			}
 		}
 	}
 }

@@ -142,6 +142,9 @@ func (repository *Repository) Create(ctx context.Context, input CreateInput) (Is
 	if err := replacePermissions(ctx, tx, apiKeyID, normalized.Scopes, normalized.ModelGrants); err != nil {
 		return Issued{}, err
 	}
+	if err := repository.bindDefaultPrice(ctx, tx, apiKeyID, now); err != nil {
+		return Issued{}, err
+	}
 	if err := appendAudit(ctx, tx, apiKeyID, credentialID, "create", 1,
 		[]string{"name", "priority", "scopes", "model_grants", "expires_at", "limits", "credential"}, now); err != nil {
 		return Issued{}, err
@@ -740,6 +743,35 @@ WHERE api_key_id = ? AND valid_until IS NULL AND revoked_at IS NULL`, apiKeyID).
 	copy(result.Digest[:], digest)
 	clear(digest)
 	return result, nil
+}
+
+// Keep creation and the first assignment atomic, in the same order as billing.ListPlans.
+func (repository *Repository) bindDefaultPrice(ctx context.Context, tx *sql.Tx, key string, now int64) error {
+	var version string
+	err := tx.QueryRowContext(ctx, `SELECT v.id FROM pricing_plans p JOIN pricing_versions v ON v.plan_id=p.id
+ WHERE p.status='active' ORDER BY p.name COLLATE BINARY,p.id,v.version DESC LIMIT 1`).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("select default price: %w", err)
+	}
+	id, err := repository.generateID("price assignment")
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO price_assignments(id,api_key_id,pricing_version_id,valid_from,created_at)
+ VALUES(?,?,?,?,?)`, id, key, version, now, now); err != nil {
+		return fmt.Errorf("assign default price: %w", err)
+	}
+	metadata := auditMetadataFromContext(ctx)
+	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(actor_admin_id,event_type,outcome,resource_type,resource_id,request_id,remote_addr,details_json,created_at)
+ VALUES(NULLIF(?,''),'pricing_assignment.set','success','api_key',?,?,?,json_object('assignment_id',?,'pricing_version_id',?,'effective_at',?,'automatic',1),?)`,
+		metadata.ActorAdminID, key, metadata.RequestID, metadata.RemoteAddr, id, version, now, now)
+	if err != nil {
+		return fmt.Errorf("audit default price: %w", err)
+	}
+	return nil
 }
 
 func insertAPIKey(ctx context.Context, tx *sql.Tx, apiKeyID, publicID, prefix string, input CreateInput, now int64) error {
