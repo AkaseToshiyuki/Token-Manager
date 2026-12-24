@@ -3,7 +3,9 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"path"
 	"strings"
 )
 
@@ -54,7 +56,8 @@ SELECT lm.id, lm.name, lm.created_at,
                 THEN json_extract(p.metadata_json, '$.runtime_context_window.value')
                 ELSE 0 END),
         ` + allTargetsSupport("vision") + `,
-        ` + allTargetsSupport("video") + `
+        ` + allTargetsSupport("video") + `,
+        json_group_array(CASE WHEN b.effective_provider = 'vllm' THEN p.upstream_model_id ELSE '' END)
 FROM logical_models AS lm
 JOIN route_targets AS rt ON rt.logical_model_id = lm.id
 JOIN physical_models AS p ON p.id = rt.physical_model_id
@@ -83,8 +86,22 @@ LIMIT ?`
 	models := make([]RoutableLogicalModel, 0)
 	for rows.Next() {
 		var model RoutableLogicalModel
-		if err := rows.Scan(&model.ID, &model.Name, &model.CreatedAt, &model.ContextLength, &model.SupportsVision, &model.SupportsVideo); err != nil {
+		var targetIDs []byte
+		if err := rows.Scan(&model.ID, &model.Name, &model.CreatedAt, &model.ContextLength, &model.SupportsVision, &model.SupportsVideo, &targetIDs); err != nil {
 			return nil, fmt.Errorf("scan routable LogicalModel: %w", err)
+		}
+		// Keep physical names inside this snapshot. A non-vLLM target
+		// contributes an empty name and suppresses the full level list.
+		var ids []string
+		if err := json.Unmarshal(targetIDs, &ids); err != nil {
+			return nil, fmt.Errorf("read effort capabilities: %w", err)
+		}
+		model.FullReasoningEffort = len(ids) > 0
+		for _, id := range ids {
+			if !IsDeepSeek41Flash(id) {
+				model.FullReasoningEffort = false
+				break
+			}
 		}
 		models = append(models, model)
 	}
@@ -108,4 +125,11 @@ func allTargetsSupport(capability string) string {
                 WHEN json_valid(p.metadata_json)
                   THEN COALESCE(json_extract(p.metadata_json, '$.capabilities.%[1]s.state') = 'supported', 0)
                 ELSE 0 END)`, capability)
+}
+
+// IsDeepSeek41Flash matches the physical family used for discovery and dispatch.
+func IsDeepSeek41Flash(modelID string) bool {
+	name := strings.ToLower(path.Base(modelID))
+	const family = "deepseek-v4.1-flash"
+	return name == family || strings.HasPrefix(name, family+"-")
 }

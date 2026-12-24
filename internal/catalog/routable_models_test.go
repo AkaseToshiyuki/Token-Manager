@@ -185,3 +185,38 @@ func TestRoutableModelsAdvertiseMediaConservatively(t *testing.T) {
 	run("UPDATE route_targets SET policy=? WHERE physical_model_id=?", `{"capabilities":{"video":true}}`, models[1].ID)
 	check(false, true)
 }
+
+func TestRoutableModelEffortIntersection(t *testing.T) {
+	repo, db, _, _ := newTestRepository(t)
+	ctx := context.Background()
+	backend, models := createBackendModels(t, repo, "effort", "http://localhost:8700", "local/DeepSeek-V4.1-Flash-1214", "other")
+	m, err := repo.CreateLogicalModel(ctx, CreateLogicalModelInput{Name: "local", Enabled: true, Targets: []RouteTargetInput{
+		{PhysicalModelID: models[0].ID, Enabled: true, Weight: 1, MaxConcurrency: 1},
+		{PhysicalModelID: models[1].ID, Enabled: true, Weight: 1, MaxConcurrency: 1},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		rows, err := repo.ListRoutableLogicalModels(ctx, []string{m.ID})
+		if err != nil || len(rows) != 1 || rows[0].FullReasoningEffort != want {
+			t.Fatalf("want full effort %v, got %+v, %v", want, rows, err)
+		}
+	}
+	check(false)
+	if _, err := db.DB().ExecContext(ctx, "UPDATE route_targets SET enabled=0 WHERE physical_model_id=?", models[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	probe := verifiedSnapshot(repo.now(), []DiscoveredModel{{UpstreamModelID: models[0].UpstreamModelID, MetadataJSON: "{}"}})
+	probe.EffectiveProvider = ProviderLlamaCPP
+	probe.ProviderEvidence = []ProviderEvidence{canonicalEvidence(ProviderLlamaCPP, probe.ObservedAt)}
+	if _, err := repo.UpdateFromVerifiedProbe(ctx, backend.ID, backend.Revision, UpdateVerifiedBackendInput{
+		Name: backend.Name, BaseURL: backend.BaseURL, ConfiguredProvider: ProviderAuto,
+		Credential: PreserveCredential(), Probe: probe,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}

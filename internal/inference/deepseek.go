@@ -2,7 +2,6 @@ package inference
 
 import (
 	"encoding/json"
-	"path"
 	"slices"
 	"strings"
 
@@ -12,9 +11,7 @@ import (
 func isDSH(agent string) bool { return strings.HasPrefix(strings.ToLower(agent), "deepseek-harness/") }
 
 func isDeepSeek41Flash(t catalog.DispatchTarget) bool {
-	name := strings.ToLower(path.Base(t.UpstreamModelID))
-	const family = "deepseek-v4.1-flash"
-	return t.Provider == catalog.ProviderVLLM && (name == family || strings.HasPrefix(name, family+"-"))
+	return t.Provider == catalog.ProviderVLLM && catalog.IsDeepSeek41Flash(t.UpstreamModelID)
 }
 
 func rewriteDeepSeek41(r chatRequest, model string) ([]byte, error) {

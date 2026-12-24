@@ -339,7 +339,7 @@ func TestModelSpeedAccess(t *testing.T) {
 
 func TestOpenAIModelDetailUsesOnlyVisibleNames(t *testing.T) {
 	auth := &stubOpenAIAuthenticator{principal: apikey.Principal{Scopes: []apikey.Scope{apikey.ScopeOpenAI}, ModelGrants: []string{"internal-id"}}}
-	models := &stubOpenAIModelCatalog{models: []catalog.RoutableLogicalModel{{ID: "internal-id", Name: "chat/a", CreatedAt: 123456, ContextLength: 8192, SupportsVision: true, SupportsVideo: true}}}
+	models := &stubOpenAIModelCatalog{models: []catalog.RoutableLogicalModel{{ID: "internal-id", Name: "chat/a", CreatedAt: 123456, FullReasoningEffort: true, ContextLength: 8192, SupportsVision: true, SupportsVideo: true}}}
 	handler := NewOpenAIHandler(auth, models)
 	get := func(path string, withKey bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "/v1/models/"+path, nil)
@@ -357,8 +357,8 @@ func TestOpenAIModelDetailUsesOnlyVisibleNames(t *testing.T) {
 	for _, name := range []string{"chat/a", "chat%2Fa"} {
 		w := get(name, true)
 		var got openAIModel
-		want := openAIModel{ID: "chat/a", Created: 123, Object: "model", OwnedBy: "tokenmanager", ContextLength: 8192, SupportsVision: true, SupportsVideo: true}
-		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &got) != nil || got != want || strings.Contains(w.Body.String(), "internal-id") || !reflect.DeepEqual(models.grants, auth.principal.ModelGrants) {
+		want := openAIModel{ReasoningEfforts: []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, ID: "chat/a", Created: 123, Object: "model", OwnedBy: "tokenmanager", ContextLength: 8192, SupportsVision: true, SupportsVideo: true}
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &got) != nil || !reflect.DeepEqual(got, want) || strings.Contains(w.Body.String(), "internal-id") || !reflect.DeepEqual(models.grants, auth.principal.ModelGrants) {
 			t.Errorf("detail %q: %d %s", name, w.Code, w.Body)
 		}
 	}

@@ -152,20 +152,25 @@ type openAIModelList struct {
 }
 
 func publicModel(model catalog.RoutableLogicalModel) openAIModel {
-	return openAIModel{
+	m := openAIModel{
 		ID: model.Name, Object: "model", Created: model.CreatedAt / 1000, OwnedBy: "tokenmanager",
 		ContextLength: model.ContextLength, SupportsVision: model.SupportsVision, SupportsVideo: model.SupportsVideo,
 	}
+	if model.FullReasoningEffort {
+		m.ReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+	}
+	return m
 }
 
 type openAIModel struct {
-	SupportsVideo  bool   `json:"supports_video,omitempty"`
-	SupportsVision bool   `json:"supports_vision,omitempty"`
-	ID             string `json:"id"`
-	Object         string `json:"object"`
-	Created        int64  `json:"created"`
-	OwnedBy        string `json:"owned_by"`
-	ContextLength  int64  `json:"context_length,omitempty"`
+	ReasoningEfforts []string `json:"reasoning_efforts,omitempty"`
+	SupportsVideo    bool     `json:"supports_video,omitempty"`
+	SupportsVision   bool     `json:"supports_vision,omitempty"`
+	ID               string   `json:"id"`
+	Object           string   `json:"object"`
+	Created          int64    `json:"created"`
+	OwnedBy          string   `json:"owned_by"`
+	ContextLength    int64    `json:"context_length,omitempty"`
 }
 
 func requireOpenAIPrincipal(authenticator OpenAIAuthenticator, next http.Handler) http.Handler {

@@ -420,3 +420,7 @@ OpenAI 和 Claude 监听器各自的 GET /v1/queue 使用与推理相同的鉴�
 Chat、Responses 和 Messages 流式请求等待时发送 SSE 注释保活。请求头 X-TokenManager-Queue: status 可订阅即时及周期性注释，格式为冒号、空格、tm_queue、空格、单行 JSON。注释不得进入模型历史、首 Token 或用量。普通 SDK 可跳过注释。发送首个注释后 HTTP 200 已提交，后续异常用协议内错误帧结束。非流式请求不提前发送任何字节。客户端自身的读取或总超时仍然有效。
 
 设置 TOKENMANAGER_BASE_URL（HTTPS 或回环 HTTP，含 /v1）、TOKENMANAGER_API_KEY，在另一个终端运行 `node scripts/queue_watch.mjs`。默认每 2 秒检查一次，变更时才打印。Claude 入口另设 TOKENMANAGER_PROTOCOL=claude。加 --once 单次读取。原生客户端是否在界面显示等待详情取决于客户端适配，不向流里插入助手消息。
+
+### CoAnyModel 推理档位发现
+
+OpenAI 的模型列表和详情仅在所有当前可路由目标均使用 vLLM DeepSeek-V4.1-Flash 映射时公开 `reasoning_efforts`，依次为 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。混合能力的路由省略该字段。模型发现沿用已有的 Key 授权，不返回物理目标名称。CoAnyModel 重新检测模型后可选择 Max；选择模型默认时不传档位。
