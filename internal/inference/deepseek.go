@@ -31,15 +31,30 @@ func rewriteDeepSeek41(r chatRequest, model string) ([]byte, error) {
 	r.EnableThinking = nil
 	template.Enable = nil
 	template.Thinking = &enabled
-	switch {
-	case !enabled:
+	if !enabled {
 		r.ReasoningEffort = "none"
-	case r.ReasoningEffort == "minimal":
-		r.ReasoningEffort = "low"
-	case r.ReasoningEffort == "medium" || r.ReasoningEffort == "":
-		// This template takes numeric effort only inside chat_template_kwargs.
-		medium := 50
-		template.Effort = &medium
+		template.Effort = nil
+	} else {
+		// Native low renders as 50 and xhigh as 75. Use the numeric template
+		// field alone so vLLM cannot override it with a coarser named level.
+		var effort int
+		switch r.ReasoningEffort {
+		case "minimal":
+			effort = 1
+		case "low":
+			effort = 25
+		case "", "medium":
+			effort = 50
+		case "high":
+			effort = 75
+		case "xhigh":
+			effort = 90
+		case "max":
+			effort = 100
+		default:
+			return nil, errInvalidChatRequest
+		}
+		template.Effort = &effort
 		r.ReasoningEffort = ""
 	}
 	r.Template = &template

@@ -123,15 +123,17 @@ func translateClaude(request claudeRequest) (chatRequest, error) {
 		}
 	}
 	if o := request.OutputConfig; o != nil {
-		switch o.Effort {
-		case "low", "medium", "high", "xhigh", "max":
-			translated.ReasoningEffort = o.Effort
-		default:
-			return chatRequest{}, errInvalidChatRequest
-		}
+		translated.ReasoningEffort = o.Effort
 	}
 	if !normalizeClientThinking(&translated) || !validThinking(translated) {
 		return chatRequest{}, errInvalidChatRequest
+	}
+	// Messages expresses an explicit opt-out via thinking.type only.
+	if request.OutputConfig != nil {
+		switch translated.ReasoningEffort {
+		case "", "off", "none":
+			return chatRequest{}, errInvalidChatRequest
+		}
 	}
 	if request.Stream {
 		translated.StreamOptions = &streamOptions{IncludeUsage: true}

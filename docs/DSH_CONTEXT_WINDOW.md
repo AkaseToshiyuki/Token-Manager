@@ -42,12 +42,18 @@ Qwen3.8-Flash-Next 的当前模板只接受 low、medium、xhigh，DSH 的 High 
 
 TokenManager 0.2.12 按物理模型名匹配 DeepSeek-V4.1-Flash 和带版本后缀的变体。DSH 自定义 Chat Completions 提供方使用逻辑模型名。上下文取已授权模型的 `context_length`，最大输出由客户端设置，两个值合计受实际上下文窗口约束。仅该窗口和输出预算可由 DSH 发现插件解析，输入类型与档位还需在客户端设置。
 
-| DSH 发送值 | 发往 vLLM |
+CoAnyModel 等客户端可使用 Chat 的 `reasoning_effort` 或 `reasoning.effort`、Responses 的 `reasoning.effort`、Messages 的 `output_config.effort`。档位名不区分大小写。开启时网关发送 `chat_template_kwargs.thinking=true`，将下表整数写入 `chat_template_kwargs.reasoning_effort`，省略顶层 `reasoning_effort`。整数代表模板强度，实际思考 Token 数随任务变化。
+
+| 客户端档位 | 模板强度 |
 |---|---|
-| 显式 `none`、`off` 或关闭开关 | `reasoning_effort=none` 且模板 `thinking=false` |
-| `minimal`、`low` | `low` |
-| `medium`、DSH 未指定档位 | 模板 `thinking=true` 和数值 `reasoning_effort=50`，网关选用 1–100 的中间值 |
-| `high`、`xhigh`、`max` | 保留对应原生档位 |
+| `minimal` | 1 |
+| `low` | 25 |
+| `medium`、仅显式开启、DSH 未指定档位 | 50 |
+| `high` | 75 |
+| `xhigh` | 90 |
+| `max` | 100 |
+
+Chat 和 Responses 使用 `none` 或 `off` 关闭，Messages 使用 `thinking.type=disabled`。关闭时只发送顶层 `reasoning_effort=none` 和模板 `thinking=false`，不发送数值强度。
 
 DSH 0.2.1-rc.5 自定义提供方将空白 Off 映射省略，和未指定档位在请求上无法区分。需要强制关闭时将 Off 的 API 值设为 `none`。仅在 DSH 客户端未传任何开关时应用默认中档，其他客户端保留上游默认值。
 

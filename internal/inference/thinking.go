@@ -19,6 +19,11 @@ type thinkingTemplate struct {
 
 // Clients may encode one selection using both provider and OpenAI conventions.
 func normalizeClientThinking(r *chatRequest) bool {
+	// Bound case conversion to the longest supported name.
+	if len(r.ReasoningEffort) > len("minimal") || (r.ClientReasoning != nil && len(r.ClientReasoning.Effort) > len("minimal")) {
+		return false
+	}
+	r.ReasoningEffort = strings.ToLower(r.ReasoningEffort)
 	mergeEnabled := func(v bool) bool {
 		if r.EnableThinking != nil && *r.EnableThinking != v {
 			return false
@@ -35,11 +40,11 @@ func normalizeClientThinking(r *chatRequest) bool {
 		if t.Enabled == nil && t.Effort == "" || t.Enabled != nil && !mergeEnabled(*t.Enabled) {
 			return false
 		}
-		if t.Effort != "" {
-			if r.ReasoningEffort != "" && r.ReasoningEffort != t.Effort {
+		if effort := strings.ToLower(t.Effort); effort != "" {
+			if r.ReasoningEffort != "" && r.ReasoningEffort != effort {
 				return false
 			}
-			r.ReasoningEffort = t.Effort
+			r.ReasoningEffort = effort
 		}
 	}
 	r.ClientThinking = nil

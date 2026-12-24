@@ -105,6 +105,9 @@ func TestClaudeDesktopOptions(t *testing.T) {
 		{`"thinking":{"type":"adaptive","budget_tokens":4000}`, false},
 		{`"thinking":{"type":"bogus"}`, false},
 		{`"output_config":{"effort":"bogus"}`, false},
+		{`"output_config":{"effort":"None"}`, false},
+		{`"output_config":{"effort":"off"}`, false},
+		{`"output_config":{}`, false},
 		{`"output_config":{"format":{}}`, false},
 		{`"tools":[{"name":"lookup","input_schema":{},"defer_loading":"yes"}]`, false},
 	} {
