@@ -1,5 +1,11 @@
 # 发行记录
 
+## 0.2.25
+
+- vLLM 的 DeepSeek-V4.1-Flash 系列按模板数值区分 minimal、low、medium、high、xhigh、max 六档，分别为 1、25、50、75、90、100。保留显式关闭、DSH 默认档位和其他模型的独立映射。
+- Chat Completions、Responses 和 Messages 的推理档位名兼容大小写，Messages 增加 minimal。故障切换后按新目标转换。
+- OpenAI 模型列表与详情对支持完整映射的 DeepSeek 路由声明推理档位，CoAnyModel 自动检测后可选 Max。
+
 ## 0.2.24
 
 - 管理台增加明暗模式切换，统一字体、字号和卡片布局，调整小屏账单与密钥列表。
