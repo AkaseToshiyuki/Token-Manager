@@ -896,6 +896,16 @@ function parseLogicalModelTarget(body: unknown): LogicalModelTarget {
   return body as unknown as LogicalModelTarget;
 }
 
+function parseRouteRule(body: unknown): RouteRule {
+  if (!isRecord(body)) return invalidLogicalModelResponse();
+  // Older servers serialize a tag-only or capability-only rule's nil slice as null.
+  const ids = body.target_ids ?? [];
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
+    return invalidLogicalModelResponse();
+  }
+  return { ...body, target_ids: ids };
+}
+
 function parseLogicalModel(body: unknown): LogicalModelResource {
   if (
     !isRecord(body) ||
@@ -905,6 +915,7 @@ function parseLogicalModel(body: unknown): LogicalModelResource {
     typeof body.enabled !== 'boolean' ||
     !Number.isSafeInteger(body.revision) ||
     !Array.isArray(body.targets) ||
+    (body.rules != null && !Array.isArray(body.rules)) ||
     !Number.isSafeInteger(body.created_at) ||
     !Number.isSafeInteger(body.updated_at)
   ) {
@@ -913,6 +924,7 @@ function parseLogicalModel(body: unknown): LogicalModelResource {
   return {
     ...(body as unknown as Omit<LogicalModelResource, 'targets'>),
     targets: body.targets.map(parseLogicalModelTarget),
+    rules: body.rules?.map(parseRouteRule),
   };
 }
 

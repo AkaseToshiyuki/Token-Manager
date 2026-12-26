@@ -288,6 +288,40 @@ describe('logical model management page', () => {
     },
   );
 
+  it('opens and saves legacy tag-only rules without adding explicit targets', async () => {
+    const rules = [
+      { target_tags: ['long'], target_ids: null },
+      { required_capabilities: ['vision'] },
+    ];
+    const model = logical({ rules: [{ ...rules[0], protocol: 'openai' }, rules[1]] });
+    let saved: unknown;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestURL(input);
+      if (url.endsWith('/logical-models')) return response({ items: [model] });
+      if (url.endsWith('/backends')) return response({ items: [backend()] });
+      if (url.endsWith('/models?limit=200'))
+        return response({ items: [physical()], next_cursor: null });
+      if (url.endsWith('/logical-models/logical-1') && init?.method === 'PATCH') {
+        saved = JSON.parse(String(init.body)).rules;
+        return response(model);
+      }
+      return response({ items: [] });
+    });
+    const user = userEvent.setup();
+    render(<ModelsPage />);
+    await user.click(await screen.findByRole('button', { name: '编辑' }));
+    await user.click(screen.getByText('路由规则 · 2'));
+    expect(await screen.findByDisplayValue('long')).toBeTruthy();
+    await user.type(screen.getByLabelText('描述'), ' updated');
+    await user.click(screen.getByRole('button', { name: '保存模型池' }));
+    await waitFor(() =>
+      expect(saved).toEqual([
+        { protocol: 'openai', target_tags: ['long'], target_ids: [] },
+        { required_capabilities: ['vision'], target_ids: [] },
+      ]),
+    );
+  });
+
   it('reloads after a revision conflict and archives only after explicit confirmation', async () => {
     let listCalls = 0;
     const requests: Array<{ url: string; init?: RequestInit }> = [];
