@@ -396,7 +396,10 @@ func (s *responseRelay) close() error {
 	for i, t := range s.calls {
 		args := t.arguments.String()
 		patch := s.patchTool && t.name == "apply_patch"
-		if patch {
+		if patch && status == "incomplete" {
+			// Never expose a partial JSON wrapper as executable patch text.
+			args = ""
+		} else if patch {
 			var ok bool
 			args, ok = patchInput(args)
 			if !ok {

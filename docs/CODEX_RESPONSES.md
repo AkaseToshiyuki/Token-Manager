@@ -50,4 +50,4 @@ node --test scripts/codex_local.test.mjs
 
 迁移 0018 通过重建 `logical_requests` 扩展端点枚举，复建索引和不可变保护；没有改动已发布迁移。生产更新应保留一致数据库备份并预留重建的临时磁盘空间。旧尝试/用量关联、终态摘要、预留/结算和不可变性有合成迁移回归。不应将旧程序对已升级数据库的启动当作回退方案。
 
-上游 finish_reason=length 时，JSON 和 SSE 均返回 incomplete/max_output_tokens。保留已收到的函数参数片段并将工具项标为 incomplete；客户端只能执行已完整结束的函数调用。
+上游 finish_reason=length 时，JSON 和 SSE 均返回 incomplete/max_output_tokens，工具项标为 incomplete。普通函数保留已收到的参数片段。自定义 apply_patch 保留调用 ID，input 留空，省略补丁输入事件。客户端只能执行已完整结束的工具调用。

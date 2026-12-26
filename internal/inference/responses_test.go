@@ -271,3 +271,40 @@ func TestResponsesCodexTools(t *testing.T) {
 		t.Fatal("accepted mismatched output")
 	}
 }
+
+func TestResponsesTruncatedPatchIsIncomplete(t *testing.T) {
+	c, _, err := translateResponses([]byte(`{"model":"m","input":"x","tools":[{"type":"custom","name":"apply_patch","format":{"type":"grammar","syntax":"lark","definition":"fixture"}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stream := range []bool{false, true} {
+		for _, input := range []string{`{"input":"*** Begin Patch`, `{"input":"*** Begin Patch\n*** End Patch"}`} {
+			arg, _ := json.Marshal(input)
+			data := wire(fmt.Sprintf(`{"id":"x","choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"apply_patch","arguments":%s}}]},"finish_reason":"length"}]}`, arg), "[DONE]")
+			w := httptest.NewRecorder()
+			u := upstreamhttp.StreamingResponse{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: strings.NewReader(data)}
+			obs, err := forwardResponses(w, u, "m", stream, c, time.Now)
+			out := w.Body.String()
+			if err != nil || !obs.Completed || strings.Contains(out, "Begin Patch") || strings.Contains(out, "response.custom_tool_call_input.") || strings.Contains(out, "response.failed") {
+				t.Fatalf("stream=%t invalid truncated patch output: %v", stream, err)
+			}
+			var result struct {
+				Status  string
+				Details struct{ Reason string } `json:"incomplete_details"`
+				Output  []struct {
+					Status, Type string
+					CallID       string `json:"call_id"`
+					Input        *string
+				}
+			}
+			if stream {
+				readUsageEvent(t, out, "response.incomplete", &struct{ Response any }{&result})
+			} else if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Status != "incomplete" || result.Details.Reason != "max_output_tokens" || len(result.Output) != 1 || result.Output[0].Type != "custom_tool_call" || result.Output[0].Status != "incomplete" || result.Output[0].CallID != "a" || result.Output[0].Input == nil || *result.Output[0].Input != "" {
+				t.Fatalf("stream=%t missing incomplete tool or unsafe input", stream)
+			}
+		}
+	}
+}
