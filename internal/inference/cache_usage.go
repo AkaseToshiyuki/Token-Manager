@@ -61,7 +61,11 @@ type cacheUsageFields struct {
 	TopLevelRead json.RawMessage `json:"cached_tokens"`
 }
 
-type promptCacheUsage struct{ read, write *int64 }
+type promptCacheUsage struct {
+	read, write *int64
+	// Metering clamps over-reported hits. The client gets only validated counts.
+	meteredRead *int64
+}
 
 // Providers can send prompt details before the final chunk that contains both totals.
 type streamPromptUsage struct {
@@ -78,7 +82,8 @@ func (s *streamPromptUsage) observe(u *upstreamUsage) {
 		s.promptCacheUsage = promptCacheUsage{}
 	}
 	counts := u.counts(s.input)
-	if counts.read != nil {
+	if counts.meteredRead != nil {
+		s.meteredRead = counts.meteredRead
 		s.read = counts.read
 	}
 	if counts.write != nil {
@@ -86,41 +91,18 @@ func (s *streamPromptUsage) observe(u *upstreamUsage) {
 	}
 }
 
-// cachedReadTokens 提取缓存命中读数并钳制到 prompt 内，供计量落库使用；
-// 上游未报告缓存明细时返回 0。cache write 只透传客户端，不参与计量。
-// counts() 对越界读数直接丢弃（面向客户端协议形状）；计量口径更宽容，
-// 对越界读数按 min(read, prompt) 钳制。
 func (u *upstreamUsage) cachedReadTokens(prompt int64) int64 {
-	if u == nil || prompt <= 0 {
+	if u == nil {
 		return 0
 	}
-	if counts := u.counts(prompt); counts.read != nil {
-		return min(*counts.read, prompt)
-	}
-	var details struct {
-		Read json.RawMessage `json:"cached_tokens"`
-	}
-	if len(u.Details) > 0 && json.Unmarshal(u.Details, &details) != nil {
-		return 0
-	}
-	for _, field := range []json.RawMessage{details.Read, u.DeepSeekRead, u.TopLevelRead} {
-		if len(field) == 0 || string(field) == "null" {
-			continue
-		}
-		if read := cacheCount(field, math.MaxInt64); read != nil {
-			return min(*read, prompt)
-		}
-		return 0
-	}
-	return 0
+	return u.counts(prompt).cachedRead()
 }
 
-// cachedRead 返回已观测的缓存命中读数并钳制到当前输入内。
-func (s *streamPromptUsage) cachedRead() int64 {
-	if s.read == nil {
+func (c promptCacheUsage) cachedRead() int64 {
+	if c.meteredRead == nil {
 		return 0
 	}
-	return min(*s.read, s.input)
+	return *c.meteredRead
 }
 
 func cacheCount(raw json.RawMessage, limit int64) *int64 {
@@ -140,21 +122,29 @@ func (f cacheUsageFields) counts(prompt int64) promptCacheUsage {
 	if len(f.Details) > 0 && json.Unmarshal(f.Details, &details) != nil {
 		return promptCacheUsage{}
 	}
-	var read *int64
+	var counts promptCacheUsage
 	for _, field := range []json.RawMessage{details.Read, f.DeepSeekRead, f.TopLevelRead} {
 		if len(field) > 0 && string(field) != "null" {
-			read = cacheCount(field, prompt)
+			if read := cacheCount(field, math.MaxInt64); read != nil {
+				if *read <= prompt {
+					counts.read = read
+				} else {
+					*read = prompt
+				}
+				counts.meteredRead = read
+			}
 			break
 		}
 	}
-	if read != nil {
-		prompt -= *read
+	if counts.read != nil {
+		prompt -= *counts.read
 	}
 	write := details.Write
 	if len(write) == 0 || string(write) == "null" {
 		write = details.Created
 	}
-	return promptCacheUsage{read, cacheCount(write, prompt)}
+	counts.write = cacheCount(write, prompt)
+	return counts
 }
 
 func (c promptCacheUsage) messagesUsage(input, output int64) map[string]int64 {

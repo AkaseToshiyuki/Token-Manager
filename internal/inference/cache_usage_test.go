@@ -32,7 +32,9 @@ func TestCacheUsageTranslation(t *testing.T) {
 		{"valid", `,"prompt_tokens_details":{"cached_tokens":4,"created_cache_tokens":1}`, 4, 1},
 		{"alias", `,"prompt_cache_hit_tokens":4,"prompt_tokens_details":{"audio_tokens":1}`, 4, -1},
 		{"top", `,"cached_tokens":5`, 5, -1},
-		{"excess", `,"prompt_cache_hit_tokens":78`, -1, -1},
+		{"excess-alias", `,"prompt_cache_hit_tokens":78`, -1, -1},
+		{"excess-top", `,"cached_tokens":8`, -1, -1},
+		{"excess-details", `,"prompt_tokens_details":{"cached_tokens":8}`, -1, -1},
 		{"negative", `,"prompt_tokens_details":{"cached_tokens":-1}`, -1, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -47,10 +49,18 @@ func TestCacheUsageTranslation(t *testing.T) {
 				}
 				return upstreamhttp.StreamingResponse{StatusCode: 200, Header: http.Header{"Content-Type": {media}}, Body: strings.NewReader(body)}
 			}
+			wantCached := max(0, tc.read)
+			if strings.HasPrefix(tc.name, "excess-") {
+				wantCached = 7
+			}
 			for _, stream := range []bool{false, true} {
+				chat, err := forwardChatResponse(httptest.NewRecorder(), upstream(stream), stream, true, "local", time.Now)
+				if err != nil || chat.CachedInputTokens != wantCached {
+					t.Fatalf("chat stream=%t metered cache=%d want %d: %v", stream, chat.CachedInputTokens, wantCached, err)
+				}
 				w := httptest.NewRecorder()
 				obs, err := claudeResponder{}.forwardClaudeResponse(w, upstream(stream), stream, "local", time.Now)
-				if err != nil || !obs.UsageObserved || obs.InputTokens != 7 || obs.OutputTokens != 2 {
+				if err != nil || !obs.UsageObserved || obs.InputTokens != 7 || obs.OutputTokens != 2 || obs.CachedInputTokens != wantCached {
 					t.Fatalf("messages metering: %+v %v", obs, err)
 				}
 				var msg struct{ Usage map[string]int64 }
@@ -66,7 +76,7 @@ func TestCacheUsageTranslation(t *testing.T) {
 				}
 				w = httptest.NewRecorder()
 				obs, err = forwardResponses(w, upstream(true), "local", stream, chatRequest{}, time.Now)
-				if err != nil || obs.InputTokens != 7 || obs.OutputTokens != 2 {
+				if err != nil || obs.InputTokens != 7 || obs.OutputTokens != 2 || obs.CachedInputTokens != wantCached {
 					t.Fatal("Responses metering", obs, err)
 				}
 				var resp struct {
@@ -179,7 +189,7 @@ func TestCumulativePromptDetails(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.observe(u)
-	if s.read != nil {
+	if s.read != nil || s.cachedRead() != 0 {
 		t.Fatal("reused details from a different input total")
 	}
 }

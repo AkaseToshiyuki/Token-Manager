@@ -335,7 +335,7 @@ func rewriteChatDocument(
 		}
 		cached = state.prompt.cachedRead()
 		if observed && state.prompt.read != nil && len(meta.DeepSeekRead) == 0 && len(meta.TopLevelRead) == 0 {
-			meta.TopLevelRead, _ = json.Marshal(cached)
+			meta.TopLevelRead, _ = json.Marshal(*state.prompt.read)
 		}
 	} else {
 		cached = meta.cachedReadTokens(inputTokens)
