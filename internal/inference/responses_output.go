@@ -318,10 +318,6 @@ func (s *responseRelay) consume(raw []byte) error {
 	}
 	// Local backends stream private reasoning before their answer or tool call.
 	for _, k := range []string{"reasoning_content", "reasoning", "reasoning_text"} {
-		if a := d[k]; s.stream && len(a) > 2 && a[0] == '"' {
-			s.obs.delivered(s.now())
-			s.observeProgress()
-		}
 		if a := d[k]; a != nil && a[0] != '"' && string(a) != "null" {
 			return errInvalidUpstreamResponse
 		}

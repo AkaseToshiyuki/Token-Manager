@@ -265,10 +265,6 @@ func (state *claudeStreamState) consume(raw []byte) error {
 		choice.Delta.Role != "" && choice.Delta.Role != "assistant" {
 		return errInvalidUpstreamResponse
 	}
-	if choice.Delta.Reasoning != "" || choice.Delta.ReasoningContent != "" {
-		state.observation.delivered(state.now())
-		observeProgress([]*InflightRecord{state.track}, state.observation, state.observation.LastTokenAt)
-	}
 	if choice.Delta.Content != nil && *choice.Delta.Content != "" {
 		if len(state.calls) > 0 {
 			return errInvalidUpstreamResponse

@@ -69,7 +69,8 @@ func TestStreamingProgressByProtocol(t *testing.T) {
 			rec := tracker.Start("key", "route", 1, 999, start)
 			rec.ObserveTarget("backend")
 			w := httptest.NewRecorder()
-			b := strings.NewReader(usageDeltas + usageSummary + usageDone)
+			// Two delivered output events are needed for a speed sample.
+			b := strings.NewReader(strings.Replace(usageDeltas, `"reasoning"`, `"content"`, 1) + usageSummary + usageDone)
 			var obs responseObservation
 			var err error
 			switch kind {
@@ -142,6 +143,37 @@ func TestResponsesInterruptedVLLMUsage(t *testing.T) {
 			u := meter.finals[0].Usage
 			if (u != nil) != (summary != "") || (u != nil && (u.InputTokens != 229 || u.OutputTokens != 5)) {
 				t.Fatalf("stream=%s summary=%t got usage=%+v", stream, summary != "", u)
+			}
+		}
+	}
+}
+
+func TestInterruptedHiddenReasoningIsNotDelivered(t *testing.T) {
+	const hidden = `{"id":"x","choices":[{"delta":{"reasoning_content":"private"}}],"usage":{"prompt_tokens":229,"completion_tokens":1}}`
+	const visible = `{"id":"x","choices":[{"delta":{"content":"visible"}}]}`
+	for _, protocol := range []string{"messages", "responses"} {
+		for _, delivered := range []bool{false, true} {
+			body := wire(hidden)
+			if delivered {
+				body += wire(visible)
+			}
+			// A standalone receipt followed by EOF without the completion marker.
+			body += usageSummary
+			w := httptest.NewRecorder()
+			rec := NewInflightTracker().Start("key", "route", 0, 0, time.Now())
+			var obs responseObservation
+			var err error
+			if protocol == "messages" {
+				obs, err = claudeResponder{}.forwardClaudeSSE(w, strings.NewReader(body), "model", time.Now, rec)
+			} else {
+				obs, err = forwardResponses(w, upstreamhttp.StreamingResponse{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: strings.NewReader(body)}, "model", true, chatRequest{}, time.Now, rec)
+			}
+			snap := rec.tracker.Snapshot()[0]
+			if err == nil || obs.Completed || !obs.UsageObserved || obs.OutputTokens != 5 || snap.OutputTokens != 5 || !obs.usageSummary {
+				t.Fatalf("%s: interrupted generation lost receipt or progress: %+v", protocol, obs)
+			}
+			if strings.Contains(w.Body.String(), "private") || strings.Contains(w.Body.String(), "visible") != delivered || !obs.FirstTokenAt.IsZero() != delivered || !obs.LastTokenAt.IsZero() != delivered || !snap.FirstTokenAt.IsZero() != delivered {
+				t.Fatalf("%s: delivered=%t timing=%+v", protocol, delivered, obs)
 			}
 		}
 	}

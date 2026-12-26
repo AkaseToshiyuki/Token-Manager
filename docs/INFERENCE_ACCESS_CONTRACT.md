@@ -327,6 +327,7 @@ Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。�
 - 选定目标后以精确 Backend revision 借用凭据并重写请求 `model` 为真实上游 id；响应 JSON/SSE 中的 `model` 必须重写回稳定 LogicalModel name。
 - JSON 响应最大 16 MiB；SSE 单事件最大 1 MiB、总流最大 64 MiB，派发后执行限时 10 分钟，排队单独计时。
 - 上游错误正文和 header 不透传。首个客户端字节前返回稳定 OpenAI error envelope；已发送模型事件后不透明重试。仅收到空开场标记时可以切换一次合格后端，排队保活不影响切换。详见架构文档第 13 节。
+- Messages 和 Responses 过滤掉的推理片段仍可通过上游累计用量更新进度。只有成功写出的可见文本或工具调用才计入流式首末 Token。交付前失败或取消时保留可信用量，应收为零。
 - 当前切片不保存 Prompt 或响应正文。可信上游精确 usage 和请求/attempt 时间已经落库；per-Key 基础限额已在入队前执行，tokenizer/估算来源、透明故障改投、等待老化和同级 per-Key DRR 仍为规划。
 
 ## 8.2 `POST /v1/messages` 首版兼容范围（工具扩展见 §8.3）
