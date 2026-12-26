@@ -28,7 +28,7 @@ output_amount = floor((output_tokens * output_rate + 500) / 1,000)
 total_amount  = input_amount + output_amount
 ```
 
-账本另存参考列 `cached_input_tokens`、`cached_input_rate`（回落后的有效缓存价）与 `cached_input_amount = floor((cached_tokens * cached_rate + 500) / 1,000)`；`cached_input_amount` 只是分项参考值，`input_amount` 始终是合成分子的单次取整结果，两者与未命中分项之和可以相差 ±1 microunit。缓存写入（cache write）只透传客户端，不计费。金额预算预占仍按 `max(input_rate, output_rate)` 与准入 Token 估算换算，不使用缓存折扣价。
+账本另存参考列 `cached_input_tokens`、`cached_input_rate`（回落后的有效缓存价）与 `cached_input_amount = floor((cached_tokens * cached_rate + 500) / 1,000)`；`cached_input_amount` 只是分项参考值，`input_amount` 始终是合成分子的单次取整结果，两者与未命中分项之和可以相差 ±1 microunit。缓存写入（cache write）只透传客户端，不计费。金额预算预占按 `max(input_rate, output_rate, cached_rate)` 与准入 Token 估算换算。缓存价使用回落后的有效费率，三项均为 0 时才免预占。
 
 ## 2. 价格对象
 
@@ -122,7 +122,7 @@ GET    /api/admin/v1/invoices/{id}/csv
 定稿检查与吸收明细同属一个 SQLite 写事务。若此 Key 在账期结束前接收、按接收时刻绑定本币种价格的请求仍待结算，首次生成返回 409 invoice_settlement_pending。收尾后重试。已定稿账单按原 ID 重读，历史账单与账本可按 priced_at、Key、币种和未归属 invoice_items 的 request_id 核对。
 
 ### 自然月金额预算
-Owner 按 Key、ISO 币种配置 UTC 自然月的推理准入预算，金额单位为整数微单位。请求按接受时刻归月，以准入 Token 估算和当前价格的较高单价预占，余额不足返回 429。终态与重启恢复释放预占，费用采用原始计费流水。估算偏小时实际费用可能超过预算，后续计费请求随即受限。预算针对推理消费，发票层的人工调整独立记录。
+Owner 按 Key、ISO 币种配置 UTC 自然月的推理准入预算，金额单位为整数微单位。请求按接受时刻归月，以准入 Token 估算和三项有效费率的最高单价预占，余额不足返回 429。终态与重启恢复释放预占，费用采用原始计费流水。估算偏小时实际费用可能超过预算，后续计费请求随即受限。预算针对推理消费，发票层的人工调整独立记录。
 
 ### 定稿账单的调整与作废
 Owner 提交操作标识、当前调整条数、原因和整数微单位金额。补收为正，退款为负，调整后的应收不得为负。作废以一条冲销记录抵消当前应收，之后关闭调整。相同操作重试返回已有结果；复用标识改变内容或使用旧版本会发生冲突。账单明细、原金额与原流水保持可核对，定稿账单的 CSV 另列调整。

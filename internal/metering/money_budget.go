@@ -18,7 +18,7 @@ func reserveMoney(ctx context.Context, tx *sql.Tx, input BeginRequestInput, id s
 	if err != nil || !found {
 		return err
 	}
-	rate := max(p.InputRate, p.OutputRate)
+	rate := max(p.InputRate, p.OutputRate, p.CachedInputRate)
 	if rate == 0 {
 		return nil
 	}
