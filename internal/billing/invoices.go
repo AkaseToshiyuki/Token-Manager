@@ -265,15 +265,32 @@ func scanInvoice(row scanner) (Invoice, error) {
 }
 
 func invoiceLines(ctx context.Context, query invoiceQueryer, invoiceID string) ([]InvoiceLine, error) {
+	// Migration 0032 rescaled ledger rates but left finalized items immutable.
+	// An old ledger may also be invoiced after the migration, so require both
+	// rate conversions to match before projecting ledger rates for grouping.
 	rows, err := query.QueryContext(ctx, `
+WITH items AS (
+ SELECT i.logical_model_id, i.logical_model_name, i.pricing_version_id,
+        i.pricing_plan_name, i.pricing_plan_version, i.usage_accuracy,
+        i.input_tokens, i.output_tokens, i.total_tokens,
+        i.cached_input_tokens, i.cached_input_rate, i.cached_input_amount,
+        COALESCE(b.input_rate, i.input_rate) AS input_rate,
+        COALESCE(b.output_rate, i.output_rate) AS output_rate,
+        i.input_amount, i.output_amount, i.total_amount
+ FROM invoice_items i
+ LEFT JOIN billing_ledger b ON b.request_id = i.request_id
+   AND b.pricing_version_id = i.pricing_version_id
+   AND i.cached_input_rate IS NULL AND b.cached_input_rate IS NULL
+   AND b.input_rate = i.input_rate * 1000 AND b.output_rate = i.output_rate * 1000
+ WHERE i.invoice_id = ?
+)
 SELECT logical_model_id, logical_model_name, pricing_version_id,
        pricing_plan_name, pricing_plan_version, usage_accuracy,
        COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(total_tokens),
        SUM(cached_input_tokens), cached_input_rate, SUM(cached_input_amount),
        input_rate, output_rate,
        SUM(input_amount), SUM(output_amount), SUM(total_amount)
-FROM invoice_items
-WHERE invoice_id = ?
+FROM items
 GROUP BY logical_model_id, logical_model_name, pricing_version_id,
          pricing_plan_name, pricing_plan_version, usage_accuracy, input_rate, output_rate, cached_input_rate
 ORDER BY logical_model_name COLLATE BINARY, pricing_plan_name COLLATE BINARY,

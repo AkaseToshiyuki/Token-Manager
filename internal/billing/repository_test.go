@@ -266,6 +266,10 @@ func TestRepositoryGeneratesIdempotentImmutableInvoices(t *testing.T) {
 		len(invoice.Lines) != 1 || invoice.Lines[0].PricingPlanVersion != 1 || invoice.Lines[0].RequestCount != 1 {
 		t.Fatalf("invoice=%+v", invoice)
 	}
+	// A pre-cache ledger invoiced after the migration already has converted rates.
+	if invoice.Lines[0].InputRate != 1_000_000 || invoice.Lines[0].OutputRate != 2_000_000 || invoice.Lines[0].CachedInputRate != nil {
+		t.Fatalf("rates were rescaled again: %+v", invoice.Lines[0])
+	}
 	repeated, err := fixture.repository.GenerateInvoice(fixture.ctx, input)
 	if err != nil || repeated.ID != invoice.ID {
 		t.Fatalf("repeated invoice=%+v err=%v", repeated, err)
