@@ -116,3 +116,33 @@ func TestInterruptedVLLMStreamDoesNotSettleIntermediateUsage(t *testing.T) {
 		t.Fatal("interrupted interim usage billed as final")
 	}
 }
+
+func TestResponsesInterruptedVLLMUsage(t *testing.T) {
+	for _, summary := range []string{"", usageSummary} {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, usageDeltas+summary)
+		}))
+		defer up.Close()
+		cat := inferenceCatalogForURL(up.URL)
+		cat.dispatch.Targets[0].Provider = catalog.ProviderVLLM
+		for _, stream := range []string{"false", "true"} {
+			meter := &fakeMeter{}
+			svc, err := NewService(cat, scheduler.NewBroker(), Options{Meter: meter})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"logical/chat","input":"x","stream":`+stream+`}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			svc.ServeResponses(w, req, apikey.Principal{APIKeyID: "key-1", Revision: 1, ModelGrants: []string{"logical-1"}})
+			if len(meter.finals) != 1 || meter.finals[0].Status != "failed" || (stream == "false" && w.Code != 502) {
+				t.Fatalf("stream=%s unexpected outcome, HTTP %d", stream, w.Code)
+			}
+			u := meter.finals[0].Usage
+			if (u != nil) != (summary != "") || (u != nil && (u.InputTokens != 229 || u.OutputTokens != 5)) {
+				t.Fatalf("stream=%s summary=%t got usage=%+v", stream, summary != "", u)
+			}
+		}
+	}
+}
