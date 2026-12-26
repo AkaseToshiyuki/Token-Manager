@@ -291,9 +291,16 @@ func logicalModelResource(model catalog.LogicalModel) logicalModelResponse {
 			CreatedAt: target.CreatedAt, UpdatedAt: target.UpdatedAt,
 		}
 	}
+	rules := make([]catalog.RouteRule, len(model.Rules))
+	copy(rules, model.Rules)
+	for i := range rules {
+		if rules[i].TargetIDs == nil {
+			rules[i].TargetIDs = []string{}
+		}
+	}
 	return logicalModelResponse{
 		ID: model.ID, Name: model.Name, Description: model.Description,
-		Enabled: model.Enabled, Revision: model.Revision, Targets: targets, Rules: model.Rules,
+		Enabled: model.Enabled, Revision: model.Revision, Targets: targets, Rules: rules,
 		CreatedAt: model.CreatedAt, UpdatedAt: model.UpdatedAt,
 	}
 }

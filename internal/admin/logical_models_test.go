@@ -252,3 +252,13 @@ func TestExplainUsesSavedRuleKeyScopeAndEffectiveCapacity(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestLogicalModelRuleTargetIDsAlwaysArrays(t *testing.T) {
+	model := catalog.LogicalModel{Rules: []catalog.RouteRule{
+		{TargetTags: []string{"long"}}, {RequiredCapabilities: []string{"vision"}}, {TargetIDs: []string{"t"}},
+	}}
+	raw, err := json.Marshal(logicalModelResource(model))
+	if err != nil || bytes.Count(raw, []byte(`"target_ids":[]`)) != 2 || !bytes.Contains(raw, []byte(`"target_ids":["t"]`)) || model.Rules[0].TargetIDs != nil {
+		t.Fatalf("invalid rule projection %s: %v", raw, err)
+	}
+}

@@ -527,3 +527,7 @@ API Key 管理支持卡片与列表，按浏览器保存视图偏好。最近活
 ### 按物理目标转换推理强度
 
 Chat Completions、Responses 和 Messages 先统一推理档位的大小写，保留档位名直到选定物理目标。故障切换时使用原始档位重新转换。仅 vLLM 的 DeepSeek-V4.1-Flash 系列使用 1–100 的模板整数。该模板会将字符串 low 与中档合并、xhigh 与 high 合并，因此启用思考时只发送模板数值，避免顶层字段覆盖。具体档位见 [DeepSeek 转发表](DSH_CONTEXT_WINDOW.md#vllm-deepseek-v41-flash)。
+
+### 0.3.0 管理接口兼容要求
+
+逻辑模型管理接口中，每条规则的 `target_ids` 都须返回数组。仅指定标签或能力的规则若未设置目标 ID，返回空数组。保留历史规则存储格式和路由语义。
