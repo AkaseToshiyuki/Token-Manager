@@ -163,30 +163,9 @@ func forwardChatSSE(
 	track ...*InflightRecord,
 ) (responseObservation, error) {
 	observation := responseObservation{}
-	done := false
 	var usageState chatStreamUsage
 	encodedModel, _ := json.Marshal(logicalModel)
-	err := readDataEvents(body, func(data []byte) error {
-		if bytes.Equal(data, []byte("[DONE]")) {
-			if done {
-				return errInvalidUpstreamResponse
-			}
-			done = true
-			// Some servers put the final totals on a content frame only.
-			if usageState.pending != nil {
-				summary, err := json.Marshal(usageState.pending)
-				if err != nil {
-					return errInvalidUpstreamResponse
-				}
-				if err = writeSSEData(response, summary, &observation); err != nil {
-					return err
-				}
-			}
-			return writeSSEData(response, []byte("[DONE]"), &observation)
-		}
-		if done {
-			return errInvalidUpstreamResponse
-		}
+	err := readChatEvents(body, func(data []byte) error {
 		var hasContent bool
 		rewritten, inputTokens, outputTokens, cachedRead, usageObserved, skip, err := rewriteChatDocument(
 			data, encodedModel, false, exposeUsage, &hasContent, &usageState,
@@ -221,8 +200,18 @@ func forwardChatSSE(
 	if err != nil {
 		return observation, err
 	}
-	if !done {
-		return observation, errInvalidUpstreamResponse
+	// Some servers put the final totals on a content frame only.
+	if usageState.pending != nil {
+		summary, err := json.Marshal(usageState.pending)
+		if err != nil {
+			return observation, errInvalidUpstreamResponse
+		}
+		if err = writeSSEData(response, summary, &observation); err != nil {
+			return observation, err
+		}
+	}
+	if err = writeSSEData(response, []byte("[DONE]"), &observation); err != nil {
+		return observation, err
 	}
 	observation.Completed = true
 	return observation, nil

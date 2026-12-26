@@ -326,3 +326,66 @@ func TestFailoverOnContinuation(t *testing.T) {
 		})
 	}
 }
+
+func TestChatDoneOnlyAndEmptyCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		wantCode   int
+	}{
+		{"marker only", usageDone, 502},
+		{"marker after heartbeat", ": keepalive\n\n" + usageDone, 502},
+		{"empty completion", wire(`{"id":"x","choices":[{"delta":{},"finish_reason":"stop"}]}`, "[DONE]"), 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, meter, cat := failoverFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, tc.body)
+			}, alternateOK(t))
+			cat.dispatch.Targets = cat.dispatch.Targets[:1]
+			w := serveChat(svc, timingPrincipal, replayHistory)
+			if w.Code != tc.wantCode || strings.Contains(w.Body.String(), "[DONE]") != (tc.wantCode == 200) || len(meter.finals) != 1 || (meter.finals[0].Status == metering.StatusSucceeded) != (tc.wantCode == 200) || meter.finals[0].FirstTokenAt != nil {
+				t.Fatalf("HTTP %d, unexpected completion", w.Code)
+			}
+		})
+	}
+}
+
+func TestDoneReleasesCapacityBeforeHTTPEOF(t *testing.T) {
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages", "/v1/responses"} {
+		t.Run(path, func(t *testing.T) {
+			release := make(chan struct{})
+			svc, meter, _ := failoverFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, sseChatResponse())
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			}, alternateOK(t))
+			defer close(release)
+			svc.requestTimeout = 2 * time.Second
+			body, serve, terminal := replayHistory, svc.ServeChat, "[DONE]"
+			switch path {
+			case "/v1/messages":
+				serve, terminal = svc.ServeMessage, "message_stop"
+			case "/v1/responses":
+				serve, terminal = svc.ServeResponses, "response.completed"
+				body = strings.Replace(strings.Replace(body, "messages", "input", 1), "max_tokens", "max_output_tokens", 1)
+			}
+			req := httptest.NewRequest("POST", path, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			serve(w, req, timingPrincipal)
+			if !strings.Contains(w.Body.String(), terminal) || len(meter.finals) != 1 || meter.finals[0].Status != metering.StatusSucceeded || meter.finals[0].Usage == nil || meter.finals[0].Usage.OutputTokens != 2 {
+				t.Fatalf("stream did not settle at terminal event, HTTP %d", w.Code)
+			}
+			assertInflightEmpty(t, svc)
+			for _, v := range svc.broker.Snapshot() {
+				if v.Inflight != 0 {
+					t.Fatal("capacity still held")
+				}
+			}
+		})
+	}
+}

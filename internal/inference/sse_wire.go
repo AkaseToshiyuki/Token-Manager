@@ -4,11 +4,37 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 )
 
 var errStreamRead = fmt.Errorf("%w: interrupted SSE read", errInvalidUpstreamResponse)
+var errStreamDone = errors.New("end of Chat SSE")
+
+// A complete [DONE] event ends the model stream independently of HTTP EOF.
+// Let the failover gate inspect the marker before accepting an empty reply.
+func readChatEvents(r io.Reader, consume func([]byte) error) error {
+	seen := false
+	err := readDataEvents(r, func(data []byte) error {
+		if bytes.Equal(data, []byte("[DONE]")) {
+			if !seen {
+				return errEmptyUpstream
+			}
+			return errStreamDone
+		}
+		seen = true
+		return consume(data)
+	})
+	switch err {
+	case errStreamDone:
+		return nil
+	case nil:
+		return errInvalidUpstreamResponse
+	default:
+		return err
+	}
+}
 
 // Each payload is borrowed until consume returns. Reuse a small buffer
 // per request (not a global pool containing previous clients' tokens).

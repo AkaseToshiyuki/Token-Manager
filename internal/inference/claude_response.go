@@ -185,25 +185,11 @@ func (c claudeResponder) forwardClaudeSSE(
 		progress = track[0]
 	}
 	state := &claudeStreamState{claudeResponder: c, response: response, logicalModel: logicalModel, now: now, track: progress}
-	done := false
-	err := readDataEvents(body, func(data []byte) error {
-		if bytes.Equal(data, []byte("[DONE]")) {
-			if done {
-				return errInvalidUpstreamResponse
-			}
-			done = true
-			return state.finish()
-		}
-		if done {
-			return errInvalidUpstreamResponse
-		}
-		return state.consume(data)
-	})
-	if err != nil {
+	if err := readChatEvents(body, state.consume); err != nil {
 		return state.observation, err
 	}
-	if !done {
-		return state.observation, errInvalidUpstreamResponse
+	if err := state.finish(); err != nil {
+		return state.observation, err
 	}
 	state.observation.Completed = true
 	return state.observation, nil

@@ -69,18 +69,8 @@ func forwardResponses(w http.ResponseWriter, u upstreamhttp.StreamingResponse, m
 		s.allowed = map[string]bool{pick.Function.Name: true}
 		s.required = "required"
 	}
-	done := false
-	err = readDataEvents(u.Body, func(raw []byte) error {
-		if done {
-			return errInvalidUpstreamResponse
-		}
-		if bytes.Equal(raw, []byte("[DONE]")) {
-			done = true
-			return nil
-		}
-		return s.consume(raw)
-	})
-	if err == nil && (!done || s.upstreamID == "" || s.finish == "") {
+	err = readChatEvents(u.Body, s.consume)
+	if err == nil && (s.upstreamID == "" || s.finish == "") {
 		err = errInvalidUpstreamResponse
 	}
 	if err == nil {
