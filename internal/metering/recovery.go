@@ -11,7 +11,7 @@ func (repository *Repository) RecoverInterrupted(ctx context.Context) error {
 	var after string
 	for {
 		rows, err := repository.db.QueryContext(ctx, `
-SELECT lr.id,COALESCE(ba.id,''),MAX(lr.queued_at,COALESCE(lr.dispatched_at,0),COALESCE(lr.first_token_at,0))
+SELECT lr.id,COALESCE(ba.id,''),MAX(lr.queued_at,COALESCE(lr.dispatched_at,0),COALESCE(lr.first_token_at,0),COALESCE(ba.started_at,0))
 FROM logical_requests lr
 LEFT JOIN backend_attempts ba ON ba.request_id=lr.id AND ba.attempt_index=lr.attempt_count
 WHERE lr.status IN ('queued','dispatched','streaming') AND lr.id>?

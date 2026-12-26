@@ -139,3 +139,41 @@ func TestRecoverInterruptedOldAttemptPreservesReservation(t *testing.T) {
 		t.Fatalf("recovered=%d/%d/%s/%s err=%v", charge, count, status, reason, err)
 	}
 }
+
+func TestRecoverInterruptedRetryAfterClockRollback(t *testing.T) {
+	f := newMeteringFixture(t)
+	ctx := context.Background()
+	db := f.database.DB()
+	seedBillingPrice(t, f, false)
+	if _, err := db.Exec(`
+ INSERT INTO physical_models(id,backend_id,upstream_model_id,availability,first_seen_at,last_seen_at)
+ VALUES ('physical-2','backend-2','model-2','available',1,1);
+ INSERT INTO money_budgets(api_key_id,currency,limit_micros,revision) VALUES ('key-1','CNY',100,1)`); err != nil {
+		t.Fatal(err)
+	}
+	req, first := beginPricedAttempt(t, f, *f.clock)
+	prev := RetryAttempt{ID: first.ID, ErrorCode: "upstream_error", CompletedAt: f.clock.Add(time.Second)}
+	*f.clock = f.clock.Add(time.Minute)
+	retry, err := f.repository.BeginAttempt(ctx, BeginAttemptInput{
+		RequestID: req.ID, BackendID: "backend-2", BackendRevision: 1, PhysicalModelID: "physical-2", Previous: &prev,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	*f.clock = f.clock.Add(-5 * time.Second)
+	for range 2 {
+		if err = f.repository.RecoverInterrupted(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var end, attemptEnd, holds int64
+	var status, reason string
+	err = db.QueryRow(`SELECT lr.completed_at,ba.completed_at,lr.status,ba.error_code,(SELECT COUNT(*) FROM money_holds)
+ FROM logical_requests lr JOIN backend_attempts ba ON ba.request_id=lr.id WHERE ba.id=?`, retry.ID).Scan(&end, &attemptEnd, &status, &reason, &holds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end != retry.StartedAt.UnixMilli() || attemptEnd != end || status != "failed" || reason != "process_interrupted" || holds != 0 {
+		t.Fatalf("recovered end=%d attempt end=%d status=%s reason=%s holds=%d", end, attemptEnd, status, reason, holds)
+	}
+}
