@@ -78,4 +78,10 @@ fi
 if "${installer[@]}" --with-searxng >/dev/null 2>&1; then
   fail "手动安装误启用系统级搜索依赖"
 fi
+pid_file="$install_dir/data/tokenmanager.pid"
+printf '%s\n' "$$" >"$pid_file"
+status=0
+"$install_dir/bin/tokenmanager-start" >"$test_root/start.log" 2>&1 || status=$?
+[[ "$status" == 4 && "$(<"$pid_file")" == "$$" ]] || fail "启动脚本未拒绝被复用的 PID"
+grep -qF '属于其他进程' "$test_root/start.log" || fail "启动脚本未说明 PID 冲突"
 echo "install_test: ok"

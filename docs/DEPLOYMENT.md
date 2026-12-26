@@ -135,3 +135,7 @@ curl -fsS http://127.0.0.1:18888/search -d 'format=json' --data-urlencode 'q=Go 
 ```
 
 停用时移走专用的 60-searxng.conf，确认 YAML 没有另行启用搜索，执行 `systemctl daemon-reload`、`systemctl restart tokenmanager`、`systemctl disable --now tokenmanager-searxng`。升级前保留旧的离线目录、搜索设置、服务单元和网关备份。SearXNG 使用 AGPL-3.0，离线目录包含其源码和许可证。
+
+### 0.3.0 手工启动验收要求
+
+手工启动时，若 PID 文件指向存活进程，启动脚本须与状态脚本核对同一实例的二进制和配置路径。核验失败时返回非零状态并保留 PID 文件，请检查实例状态后处理。脚本不得向无关进程发送终止信号。

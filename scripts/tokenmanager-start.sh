@@ -26,8 +26,9 @@ chmod 0700 -- "$data_dir"
 if [[ -f "$pid_file" ]]; then
   pid="$(<"$pid_file")"
   if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then
-    echo "TokenManager 已在运行 (PID $pid)"
-    exit 0
+    # A live PID may have been reused after a crash. Keep the file on
+    # mismatch so an operator can inspect it before starting another copy.
+    exec "$bin_dir/tokenmanager-status"
   fi
   rm -f -- "$pid_file"
 fi
