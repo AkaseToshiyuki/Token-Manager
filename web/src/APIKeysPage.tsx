@@ -119,7 +119,7 @@ function formFor(resource: APIKeyResource | null): KeyFormState {
 function inputFromForm(form: KeyFormState): { input?: APIKeyInput; error?: string } {
   const priority = Number(form.priority);
   if (!form.name.trim()) return { error: '请输入 Key 名称。' };
-  if (!Number.isInteger(priority) || priority < 0 || priority > 10) {
+  if (!form.priority.trim() || !Number.isInteger(priority) || priority < 0 || priority > 10) {
     return { error: '优先级必须是 0–10 的整数。' };
   }
   const scopes: APIKeyScope[] = [];
@@ -233,6 +233,11 @@ function KeyEditor({
         const resource = await patchAPIKey(editing.id, {
           revision: editing.revision,
           ...parsed.input,
+          // The datetime-local field only displays minutes. Leave the stored milliseconds intact.
+          expires_at:
+            form.expiresAt === dateTimeInput(editing.expires_at)
+              ? undefined
+              : parsed.input.expires_at,
         });
         onSaved(resource);
       } else {
@@ -289,6 +294,7 @@ function KeyEditor({
             <input
               id="key-priority"
               type="number"
+              required
               min="0"
               max="10"
               step="1"

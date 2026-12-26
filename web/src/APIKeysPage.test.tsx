@@ -208,6 +208,42 @@ describe('API Key management page', () => {
     document.cookie = 'tm_admin_csrf=; Max-Age=0; Path=/';
   });
 
+  it('rejects blank priority, accepts explicit zero and preserves unchanged expiry precision', async () => {
+    const item = resource({ priority: 5, expires_at: Date.UTC(2032, 8, 1, 9, 20, 59, 999) });
+    const patches: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestURL(input);
+      if (url.endsWith('/api-keys')) return response({ items: [item] });
+      if (url.endsWith('/key-1') && init?.method === 'PATCH') {
+        const patch = JSON.parse(String(init.body));
+        patches.push(patch);
+        Object.assign(item, patch, { revision: item.revision + 1 });
+        return response(item);
+      }
+      if (url.endsWith('/inference-listeners')) return response({ openai: null, claude: null });
+      return response({ items: [] });
+    });
+    const user = userEvent.setup();
+    render(<APIKeysPage />);
+    await user.click(await screen.findByRole('button', { name: '编辑 Team Agent' }));
+    const priority = screen.getByLabelText(/优先级 ·/);
+    const save = screen.getByRole('button', { name: '保存策略' });
+    await user.clear(priority);
+    await user.click(save);
+    expect(screen.getByText('优先级必须是 0–10 的整数。')).toBeTruthy();
+    expect(patches).toHaveLength(0);
+    await user.type(priority, '0');
+    await user.click(save);
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0].priority).toBe(0);
+    expect(patches[0]).not.toHaveProperty('expires_at');
+    expect(item.expires_at).toBe(Date.UTC(2032, 8, 1, 9, 20, 59, 999));
+    await user.click(screen.getByRole('button', { name: '编辑 Team Agent' }));
+    await user.clear(screen.getByLabelText('过期时间'));
+    await user.click(screen.getByRole('button', { name: '保存策略' }));
+    await waitFor(() => expect(patches[1]).toMatchObject({ expires_at: null }));
+  });
+
   it('keeps the same rolling totals, controls and billing destination in both views', async () => {
     localStorage.removeItem('tokenmanager.keyView');
     vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
