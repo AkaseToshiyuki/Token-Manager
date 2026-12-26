@@ -99,6 +99,9 @@ type Usage struct {
 }
 
 type FinalizeInput struct {
+	// Previous is set only when a failed attempt was to be retried but
+	// the alternate never started. Its outcome differs from the request.
+	Previous       *RetryAttempt
 	RequestID      string
 	AttemptID      string
 	Status         FinalStatus

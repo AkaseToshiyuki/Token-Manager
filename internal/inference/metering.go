@@ -113,6 +113,7 @@ func (session *meterSession) finalize(
 		}
 	}
 	input := metering.FinalizeInput{
+		Previous:  session.previous,
 		RequestID: session.requestID, AttemptID: session.attemptID, Status: result.status,
 		HTTPStatus: result.httpStatus, UpstreamStatus: session.upstreamStatus,
 		ErrorCode: result.errorCode, CompletedAt: completedAt,

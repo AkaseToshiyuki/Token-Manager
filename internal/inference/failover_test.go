@@ -250,6 +250,14 @@ func TestFailoverWait(t *testing.T) {
 			} else if len(meter.attempts) != 1 || meter.finals[0].Usage != nil || strings.Contains(string(body), "[DONE]") {
 				t.Fatal("attempt or usage while waiting")
 			}
+			final := meter.finals[0]
+			if mode == "resume" {
+				if final.Previous != nil {
+					t.Fatal("already persisted failure duplicated")
+				}
+			} else if prev := final.Previous; prev == nil || prev.ID != final.AttemptID || prev.ErrorCode != "upstream_error" || prev.UpstreamStatus == nil || *prev.UpstreamStatus != 503 || prev.CompletedAt.After(final.CompletedAt) {
+				t.Fatalf("lost primary failure: %+v", prev)
+			}
 			assertInflightEmpty(t, svc)
 		})
 	}

@@ -122,6 +122,12 @@ INSERT INTO logical_requests(
 	return Request{ID: id, QueuedAt: now}, nil
 }
 
+func validRetryFailure(prev *RetryAttempt) bool {
+	return validID(prev.ID) && !prev.CompletedAt.IsZero() &&
+		(prev.UpstreamStatus == nil || *prev.UpstreamStatus >= 100 && *prev.UpstreamStatus <= 599) &&
+		(prev.ErrorCode == "upstream_error" || prev.ErrorCode == "upstream_overloaded" || prev.ErrorCode == "upstream_timeout")
+}
+
 func (repository *Repository) BeginAttempt(ctx context.Context, input BeginAttemptInput) (Attempt, error) {
 	if repository == nil || repository.db == nil || !validID(input.RequestID) || !validID(input.BackendID) ||
 		!validID(input.PhysicalModelID) || input.BackendRevision < 1 {
@@ -149,8 +155,7 @@ func (repository *Repository) BeginAttempt(ctx context.Context, input BeginAttem
 		return Attempt{}, fmt.Errorf("read logical request: %w", err)
 	}
 	if prev := input.Previous; prev != nil {
-		if count != 1 || status != "dispatched" || !validID(prev.ID) || prev.CompletedAt.IsZero() ||
-			prev.CompletedAt.After(started) || (prev.ErrorCode != "upstream_error" && prev.ErrorCode != "upstream_overloaded" && prev.ErrorCode != "upstream_timeout") {
+		if count != 1 || status != "dispatched" || !validRetryFailure(prev) || prev.CompletedAt.After(started) {
 			return Attempt{}, ErrInvalidTransition
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE backend_attempts SET status='failed',completed_at=?,upstream_status=?,error_code=? WHERE request_id=? AND id=? AND attempt_index=1 AND status='started' AND backend_id<>? AND first_token_at IS NULL`, prev.CompletedAt.UnixMilli(), prev.UpstreamStatus, prev.ErrorCode, input.RequestID, prev.ID, input.BackendID)
@@ -261,6 +266,7 @@ type requestState struct {
 }
 
 type attemptState struct {
+	index           int
 	status          string
 	startedAt       int64
 	firstTokenAt    sql.NullInt64
@@ -269,6 +275,7 @@ type attemptState struct {
 }
 
 type normalizedFinal struct {
+	Previous             *RetryAttempt  `json:"previous,omitempty"`
 	Status               FinalStatus    `json:"status"`
 	HTTPStatus           int            `json:"http_status"`
 	UpstreamStatus       *int           `json:"upstream_status"`
@@ -327,13 +334,17 @@ func (repository *Repository) Finalize(ctx context.Context, input FinalizeInput)
 		if attempt.status != "started" && attempt.status != "streaming" {
 			return ErrInvalidTransition
 		}
+		status, end, upstream, code := normalized.Status, normalized.CompletedAt, normalized.UpstreamStatus, normalized.ErrorCode
+		if prev := normalized.Previous; prev != nil {
+			status, end, upstream, code = StatusFailed, prev.CompletedAt.UnixMilli(), prev.UpstreamStatus, prev.ErrorCode
+		}
 		if _, err := tx.ExecContext(ctx, `
 UPDATE backend_attempts SET
     status = ?, first_token_at = ?, completed_at = ?, upstream_status = ?, error_code = ?,
     input_tokens = ?, output_tokens = ?, total_tokens = ?, usage_source = ?, usage_accuracy = ?
 WHERE id = ?`,
-			normalized.Status, nullableInt(normalized.FirstTokenAt), normalized.CompletedAt,
-			normalized.UpstreamStatus, nullableString(normalized.ErrorCode), usageInput(normalized.Usage),
+			status, nullableInt(normalized.FirstTokenAt), end,
+			upstream, nullableString(code), usageInput(normalized.Usage),
 			usageOutput(normalized.Usage), usageTotal(normalized.Usage), usageSource(normalized.Usage),
 			usageAccuracy(normalized.Usage), input.AttemptID,
 		); err != nil {
@@ -448,6 +459,17 @@ func (repository *Repository) normalizeFinal(
 		QueueDurationUS: (queueEnd - request.queuedAt) * 1000,
 		TotalDurationUS: (completedMS - request.acceptedAt) * 1000,
 	}
+	if prev := input.Previous; prev != nil {
+		if attempt == nil || attempt.index != 1 || prev.ID != input.AttemptID || !validRetryFailure(prev) ||
+			input.Status == StatusSucceeded || first != nil || input.Usage != nil ||
+			prev.CompletedAt.UnixMilli() < attempt.startedAt || prev.CompletedAt.UnixMilli() > completedMS {
+			return normalizedFinal{}, ErrInvalidInput
+		}
+		failed := *prev
+		failed.CompletedAt = time.UnixMilli(prev.CompletedAt.UnixMilli()).UTC()
+		normalized.Previous = &failed
+		normalized.UpstreamStatus = prev.UpstreamStatus
+	}
 	if first != nil {
 		ttft := (*first - request.acceptedAt) * 1000
 		normalized.TTFTUS = &ttft
@@ -492,9 +514,9 @@ FROM logical_requests WHERE id = ?`, id).Scan(
 func readAttemptState(ctx context.Context, tx *sql.Tx, requestID, attemptID string) (attemptState, error) {
 	var value attemptState
 	err := tx.QueryRowContext(ctx, `
-SELECT status, started_at, first_token_at, backend_id, physical_model_id
+SELECT attempt_index, status, started_at, first_token_at, backend_id, physical_model_id
 FROM backend_attempts WHERE id = ? AND request_id = ?`, attemptID, requestID).Scan(
-		&value.status, &value.startedAt, &value.firstTokenAt, &value.backendID, &value.physicalModelID,
+		&value.index, &value.status, &value.startedAt, &value.firstTokenAt, &value.backendID, &value.physicalModelID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return attemptState{}, ErrNotFound
