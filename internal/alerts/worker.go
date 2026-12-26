@@ -55,8 +55,19 @@ func (worker *Worker) run(ctx context.Context, done chan struct{}) {
 		worker.mu.Unlock()
 		close(done)
 	}()
+	// Keep the initial reconciliation ahead of the first delivery, then
+	// let subsequent reconciliations proceed while SMTP is blocked.
 	worker.reconcile(ctx)
-	worker.dispatch(ctx)
+	var delivery sync.WaitGroup
+	delivery.Go(func() {
+		worker.dispatch(ctx)
+		worker.periodic(ctx, worker.dispatch)
+	})
+	worker.periodic(ctx, worker.reconcile)
+	delivery.Wait()
+}
+
+func (worker *Worker) periodic(ctx context.Context, work func(context.Context)) {
 	ticker := time.NewTicker(worker.interval)
 	defer ticker.Stop()
 	for {
@@ -64,8 +75,7 @@ func (worker *Worker) run(ctx context.Context, done chan struct{}) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			worker.reconcile(ctx)
-			worker.dispatch(ctx)
+			work(ctx)
 		}
 	}
 }

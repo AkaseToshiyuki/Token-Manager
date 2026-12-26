@@ -125,14 +125,16 @@ func (repository *Repository) BeginHealthProbe(
 
 	stateVersion := row.stateVersion
 	if decision.Persist {
-		reason := row.lastReasonCode
+		// UPDATE OF last_reason_code fires the alert observation trigger even
+		// for a self-assignment. A lease renewal is not a completed probe.
+		reasonUpdate := ""
 		if decision.Transition {
-			reason = string(ReasonCircuitHalfOpened)
+			reasonUpdate = "last_reason_code = 'circuit_half_opened',"
 		}
 		result, err := tx.ExecContext(ctx, `
 UPDATE backend_health SET
     health_state = ?, circuit_state = ?, consecutive_failures = ?,
-    consecutive_successes = ?, last_reason_code = ?, circuit_open_until = ?,
+    consecutive_successes = ?, `+reasonUpdate+` circuit_open_until = ?,
     state_version = state_version + 1, updated_at = MAX(updated_at, ?)
 WHERE backend_id = ? AND backend_revision = ? AND state_version = ?
   AND health_state = ? AND circuit_state = ?
@@ -145,7 +147,7 @@ WHERE backend_id = ? AND backend_revision = ? AND state_version = ?
   )`,
 			toCatalogHealth(decision.State.Health), toCatalogCircuit(decision.State.Circuit),
 			decision.State.ConsecutiveFailures, decision.State.ConsecutiveSuccesses,
-			reason, nullableTimeMillis(decision.State.PermitUntil), now.UnixMilli(),
+			nullableTimeMillis(decision.State.PermitUntil), now.UnixMilli(),
 			backendID, row.backendRevision, row.stateVersion,
 			row.health, row.circuit, row.consecutiveFailures, row.consecutiveSuccesses,
 			nullableSQLInt(row.circuitOpenUntil), row.backendRevision,
