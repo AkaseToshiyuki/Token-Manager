@@ -1,7 +1,8 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import BillingPage from './BillingPage';
+import { RefreshSeconds } from './pagePolling';
 
 const now = 1_725_000_000_000;
 
@@ -581,7 +582,7 @@ describe('billing management page', () => {
     confirm.mockRestore();
   });
 
-  it('offers only the latest version per active plan with no stale-version placeholders', async () => {
+  function migratedPricing() {
     const plans = [
       {
         id: 'plan-1',
@@ -633,6 +634,92 @@ describe('billing management page', () => {
         valid_from: now,
       },
     ];
+    return { plans, assignments };
+  }
+
+  it.each([false, true])(
+    'reloads migrated assignment IDs before allowing edits (read fails: %s)',
+    async (retry) => {
+      const {
+        plans: [latest],
+        assignments: [migrated],
+      } = migratedPricing();
+      const original = { ...latest, versions: latest.versions.slice(0, 1) };
+      const previous = {
+        ...migrated,
+        id: 'old-assignment',
+        pricing_version_id: 'version-1',
+        plan_version: 1,
+      };
+      let published = false;
+      let finish: ((value: Response) => void) | undefined;
+      let submitted: unknown;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = urlOf(input);
+        if (url.endsWith('/api-keys')) return response({ items: [key] });
+        if (url.endsWith('/pricing-plans'))
+          return response({ items: [published ? latest : original] });
+        if (url.endsWith('/pricing-plans/plan-1/versions') && init?.method === 'POST') {
+          published = true;
+          return response(latest);
+        }
+        if (url.endsWith('/pricing-assignments')) {
+          if (!published) return response({ items: [previous] });
+          if (!finish)
+            return new Promise<Response>((resolve) => {
+              finish = resolve;
+            });
+          return response({ items: submitted ? [] : [migrated] });
+        }
+        if (url.endsWith('/api-keys/key-1/pricing') && init?.method === 'POST') {
+          submitted = JSON.parse(String(init.body));
+          return response({ assignment: null });
+        }
+        return response({ items: [] });
+      });
+      const user = userEvent.setup();
+      render(
+        <RefreshSeconds.Provider value={60}>
+          <BillingPage />
+        </RefreshSeconds.Provider>,
+      );
+      const select = (await screen.findByLabelText('Agent Team 价格版本')) as HTMLSelectElement;
+      expect(select.value).toBe('version-1');
+      await user.click(screen.getByRole('button', { name: '创建新版本' }));
+      const editor = within(screen.getByRole('region', { name: '创建价格版本' }));
+      expect(editor.getByText(/所有生效的 API Key 将自动改用新价格/)).toBeTruthy();
+      const rate = editor.getByLabelText(/默认输入费率/);
+      await user.clear(rate);
+      await user.type(rate, '3');
+      await user.click(editor.getByRole('button', { name: '创建新版本' }));
+      await waitFor(() => expect(finish).toBeDefined());
+      expect(select.disabled).toBe(true);
+      expect(select.value).toBe('');
+      expect(screen.queryByText(/旧版本（保持计费）/)).toBeNull();
+      finish!(retry ? response({}, 503) : response({ items: [migrated] }));
+      if (retry) {
+        expect(await screen.findByRole('alert')).toHaveProperty(
+          'textContent',
+          expect.stringContaining('生效价格加载失败'),
+        );
+        expect(select.disabled).toBe(true);
+        await user.click(screen.getByRole('button', { name: '刷新' }));
+      }
+      await waitFor(() => expect(select.value).toBe('version-2'));
+      expect(select.disabled).toBe(false);
+      expect(screen.queryByRole('alert')).toBeNull();
+      await user.selectOptions(select, '');
+      await waitFor(() =>
+        expect(submitted).toEqual({
+          expected_assignment_id: migrated.id,
+          pricing_version_id: null,
+        }),
+      );
+    },
+  );
+
+  it('offers only the latest version per active plan with no stale-version placeholders', async () => {
+    const { plans, assignments } = migratedPricing();
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

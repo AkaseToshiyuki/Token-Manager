@@ -144,7 +144,13 @@ function PricingEditor({
         <div>
           <h2>{plan ? `${plan.name} · 新版本` : '创建价格方案'}</h2>
         </div>
-        <button className="icon-button" type="button" onClick={onCancel} aria-label="关闭价格编辑">
+        <button
+          className="icon-button"
+          type="button"
+          disabled={saving}
+          onClick={onCancel}
+          aria-label="关闭价格编辑"
+        >
           <X size={17} />
         </button>
       </div>
@@ -271,6 +277,9 @@ function PricingEditor({
             ))}
           </div>
         )}
+        {plan && (
+          <p>新版本发布后，此方案下所有生效的 API Key 将自动改用新价格，历史账单保持不变。</p>
+        )}
         <button className="button button--primary" type="submit" disabled={saving}>
           <Save size={16} />
           {saving ? '保存中…' : plan ? '创建新版本' : '创建方案与版本 1'}
@@ -292,6 +301,7 @@ export default function BillingPage() {
   const [renameValue, setRenameValue] = useState('');
   const [planBusy, setPlanBusy] = useState('');
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
   const [savingKey, setSavingKey] = useState('');
   const refresh = useCallback(async (signal?: AbortSignal, background = false) => {
@@ -321,10 +331,12 @@ export default function BillingPage() {
       modelList.status === 'rejected' && '模型目录',
       subjectList.status === 'rejected' && '开票对象',
     ].filter(Boolean);
-    if (missing.length) setError(missing.join('、') + '加载失败。');
+    setLoadError(missing.length ? missing.join('、') + '加载失败。请刷新重试。' : '');
     setLoading(false);
   }, []);
-  const refreshPage = usePagePolling(refresh, 0, true, Boolean(savingKey));
+  // Opening the version editor cancels stale reads. Closing it starts a fresh
+  // read immediately, even if the next scheduled poll is a minute away.
+  const refreshPage = usePagePolling(refresh, 0, !editing, Boolean(savingKey));
 
   const assignmentByKey = useMemo(
     () => new Map(assignments?.map((item) => [item.api_key_id, item])),
@@ -338,8 +350,7 @@ export default function BillingPage() {
     () => (plans ?? []).filter((plan) => plan.status === 'archived'),
     [plans],
   );
-  // 「当前生效价格」只允许绑定 active 方案的最新版本；旧版本不再出现在
-  // 新指派下拉中。既有指派按原版本快照继续计费（快照不可变，不自动迁移）。
+  // 发布版本会迁移方案下全部活跃指派，新指派只允许绑定最新版本。
   const versions = activePlans.flatMap((plan) => {
     const latest = plan.versions.reduce<PricingVersion | null>(
       (latest, version) => (latest === null || version.version > latest.version ? version : latest),
@@ -488,7 +499,9 @@ export default function BillingPage() {
             <button
               className="text-button"
               type="button"
-              disabled={loading || !models || planBusy === plan.id}
+              disabled={
+                loading || !models || planBusy === plan.id || Boolean(savingKey) || Boolean(editing)
+              }
               onClick={() => setEditing(plan)}
             >
               创建新版本
@@ -541,16 +554,16 @@ export default function BillingPage() {
               refreshPage();
               setRefreshID((v) => v + 1);
             }}
-            disabled={loading}
+            disabled={loading || Boolean(editing)}
           >
             <RefreshCw size={16} />
             刷新
           </button>
         </div>
       </section>
-      {error && (
+      {(error || loadError) && (
         <div className="form-alert" role="alert">
-          {error}
+          {error || loadError}
         </div>
       )}
       {subjects && (
@@ -564,6 +577,8 @@ export default function BillingPage() {
           models={models}
           onCancel={() => setEditing(undefined)}
           onSaved={(saved) => {
+            // The transaction replaces assignment IDs. Never submit a pre-migration ID.
+            if (editing) setAssignments(null);
             setPlans((current) =>
               editing
                 ? (current ?? []).map((item) => (item.id === saved.id ? saved : item))
@@ -582,7 +597,7 @@ export default function BillingPage() {
           <button
             className="button button--primary"
             type="button"
-            disabled={loading || !models || !plans}
+            disabled={loading || !models || !plans || Boolean(editing)}
             onClick={() => setEditing(null)}
           >
             <Plus size={16} />
@@ -638,7 +653,9 @@ export default function BillingPage() {
                     <select
                       aria-label={`${key.name} 价格版本`}
                       value={assignmentByKey.get(key.id)?.pricing_version_id ?? ''}
-                      disabled={loading || !assignments || !plans || savingKey === key.id}
+                      disabled={
+                        loading || !assignments || !plans || Boolean(savingKey) || Boolean(editing)
+                      }
                       onChange={(event) => void assign(key.id, event.target.value)}
                     >
                       <option value="">{assignments && plans ? '不计价' : '—'}</option>
