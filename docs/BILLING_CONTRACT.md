@@ -58,6 +58,7 @@ total_amount  = input_amount + output_amount
 - exact usage 可以进入账本；estimated usage 只有价格版本明确 `allow_estimated=true` 才可进入。无 usage 的失败或取消请求不计费。
 - 账本创建后不可更新或删除。退款、补差和人工修正必须使用后续 append-only adjustment（规划）。
 - usage 写入或适用价格的账本写入任一失败，整个 Finalize 回滚，不能出现有收费无 usage 或有 usage 但适用价格漏记的部分提交。
+- 已准入请求在派发前复核时失去图片或视频能力，分别以 `vision_unavailable` 或 `video_unavailable` 记录失败。尚未派发时释放 Token 和金额预占，不产生应收，不阻塞账单定稿。
 
 ## 4. 账单
 

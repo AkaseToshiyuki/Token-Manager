@@ -30,6 +30,7 @@ var allowedErrorCodes = map[string]struct{}{
 	"upstream_canceled": {}, "upstream_error": {}, "upstream_overloaded": {},
 	"request_too_large": {}, "unsupported_media_type": {}, "context_length_exceeded": {},
 	"image_limit_exceeded": {}, "video_limit_exceeded": {}, "invalid_output_token_limit": {},
+	"vision_unavailable": {}, "video_unavailable": {},
 	"invalid_request_parameter": {}, "invalid_media_input": {}, "invalid_sampling_parameter": {},
 	"upstream_rejected_request": {}, "upstream_timeout": {},
 }
