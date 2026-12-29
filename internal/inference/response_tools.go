@@ -25,7 +25,7 @@ func (n responseToolName) upstream() string {
 
 func addResponseFunction(c *chatRequest, raw json.RawMessage, ns string) bool {
 	t, ok := wireObject(raw, "type", "name", "description", "parameters", "strict")
-	if !ok || wireString(t["type"]) != "function" || len(c.Tools) >= maxToolCalls {
+	if !ok || wireString(t["type"]) != "function" {
 		return false
 	}
 	delete(t, "type")
@@ -65,7 +65,7 @@ func addResponseTool(c *chatRequest, raw json.RawMessage) bool {
 	if d := t["description"]; d != nil && d[0] != '"' {
 		return false
 	}
-	children, ok := wireArray(t["tools"], maxToolCalls-len(c.Tools))
+	children, ok := wireArray(t["tools"])
 	if !ok || len(children) == 0 {
 		return false
 	}

@@ -33,7 +33,16 @@ func wireString(raw []byte) string {
 	_ = json.Unmarshal(raw, &s)
 	return s
 }
-func wireArray(raw []byte, limit int) ([]json.RawMessage, bool) {
+func wireArray(raw []byte) ([]json.RawMessage, bool) {
+	var items []json.RawMessage
+	if len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &items) != nil {
+		return nil, false
+	}
+	return items, true
+}
+
+// Empty annotations and single-choice fields have protocol-specific cardinality.
+func boundedWireArray(raw []byte, limit int) ([]json.RawMessage, bool) {
 	if len(raw) == 0 || raw[0] != '[' {
 		return nil, false
 	}
@@ -55,7 +64,7 @@ func responseText(raw json.RawMessage, role string) (json.RawMessage, bool) {
 	if len(raw) > 0 && raw[0] == '"' {
 		return raw, true
 	}
-	items, ok := wireArray(raw, maximumMessages)
+	items, ok := wireArray(raw)
 	if !ok || len(items) == 0 {
 		return nil, false
 	}
@@ -77,7 +86,7 @@ func responseText(raw json.RawMessage, role string) (json.RawMessage, bool) {
 			return nil, false
 		}
 		if a, exists := p["annotations"]; exists {
-			items, ok := wireArray(a, 0)
+			items, ok := boundedWireArray(a, 0)
 			if !ok || len(items) != 0 {
 				return nil, false
 			}
@@ -122,7 +131,7 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 		effort = wireString(r["effort"])
 	}
 	if a := o["include"]; a != nil {
-		items, ok := wireArray(a, 1)
+		items, ok := boundedWireArray(a, 1)
 		if !ok || len(items) > 0 && wireString(items[0]) != "reasoning.encrypted_content" {
 			return bad()
 		}
@@ -159,7 +168,7 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 		c.Messages = append(c.Messages, chatMessage{Role: "system", Content: a})
 	}
 	if tools := o["tools"]; tools != nil {
-		items, ok := wireArray(tools, maxToolCalls)
+		items, ok := wireArray(tools)
 		if !ok {
 			return bad()
 		}
@@ -192,7 +201,7 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 	if len(input) > 0 && input[0] == '"' {
 		c.Messages = append(c.Messages, chatMessage{Role: "user", Content: input})
 	} else {
-		items, ok := wireArray(input, maximumMessages)
+		items, ok := wireArray(input)
 		if !ok || len(items) == 0 {
 			return bad()
 		}
@@ -241,7 +250,7 @@ func translateResponses(raw []byte) (chatRequest, bool, error) {
 					return bad()
 				}
 				id, name, args := wireString(m["call_id"]), wireString(m["name"]), wireString(m["arguments"])
-				if !toolID(id) || seen[id] != "" || !validMessageName(name) || len(pending) >= maxToolCalls {
+				if !toolID(id) || seen[id] != "" || !validMessageName(name) {
 					return bad()
 				}
 				if tag.Type == "custom_tool_call" {

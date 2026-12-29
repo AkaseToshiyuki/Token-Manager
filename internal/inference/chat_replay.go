@@ -21,7 +21,7 @@ func (m *chatMessage) validReasoningReplay() bool {
 		return false
 	}
 	// Syntax, EOF, nesting and unique keys are checked by the outer reader.
-	for i := 0; d.More(); i++ {
+	for d.More() {
 		var part struct {
 			Type      string  `json:"type"`
 			ID        *string `json:"id"`
@@ -32,7 +32,7 @@ func (m *chatMessage) validReasoningReplay() bool {
 			Summary   *string `json:"summary"`
 			Data      *string `json:"data"`
 		}
-		if i >= 128 || d.Decode(&part) != nil || part.Index != nil && *part.Index < 0 {
+		if d.Decode(&part) != nil || part.Index != nil && *part.Index < 0 {
 			return false
 		}
 		switch part.Type {

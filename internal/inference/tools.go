@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-const maxToolCalls = 128
-
 type chatTool struct {
 	Type     string             `json:"type"`
 	Function functionDefinition `json:"function"`
@@ -47,9 +45,6 @@ func toolID(s string) bool {
 	return len(s) > 0 && len(s) <= 256 && strings.IndexFunc(s, func(r rune) bool { return r <= 32 || r == 127 }) < 0
 }
 func validChatTools(tools []chatTool, choice json.RawMessage) bool {
-	if len(tools) > maxToolCalls {
-		return false
-	}
 	names := make(map[string]bool, len(tools))
 	for _, t := range tools {
 		f := t.Function
@@ -95,7 +90,7 @@ func validText(raw json.RawMessage) bool {
 func validChatHistory(messages []chatMessage, media *chatMedia) bool {
 	pending := map[string]bool{}
 	for _, m := range messages {
-		if m.Name != nil && !validMessageName(*m.Name) || len(m.ToolCalls) > maxToolCalls || !m.validReasoningReplay() {
+		if m.Name != nil && !validMessageName(*m.Name) || !m.validReasoningReplay() {
 			return false
 		}
 		if m.Role == "tool" {

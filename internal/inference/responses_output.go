@@ -33,6 +33,7 @@ type responseRelay struct {
 	text                          strings.Builder
 	message                       bool
 	calls                         []*streamTool
+	callIDs                       streamCallIDs
 	argBytes                      int
 	allowed                       map[string]bool
 	parallel                      bool
@@ -192,13 +193,13 @@ func (s *responseRelay) textDelta(text string) error {
 	return err
 }
 func (s *responseRelay) toolDeltas(raw []byte) error {
-	items, ok := wireArray(raw, maxToolCalls)
+	items, ok := wireArray(raw)
 	if !ok {
 		return errInvalidUpstreamResponse
 	}
 	for _, r := range items {
 		var d toolDelta
-		if !strictValue(r, &d) || d.Index == nil || *d.Index < 0 || *d.Index >= maxToolCalls || *d.Index > len(s.calls) || d.Type != "" && d.Type != "function" {
+		if !strictValue(r, &d) || d.Index == nil || *d.Index < 0 || *d.Index > len(s.calls) || d.Type != "" && d.Type != "function" {
 			return errInvalidUpstreamResponse
 		}
 		i := *d.Index
@@ -207,13 +208,8 @@ func (s *responseRelay) toolDeltas(raw []byte) error {
 			oi++
 		}
 		if i == len(s.calls) {
-			if !toolID(d.ID) || !s.allowed[d.Function.Name] || s.required == "none" || (!s.parallel && i != 0) {
+			if !s.allowed[d.Function.Name] || s.required == "none" || (!s.parallel && i != 0) || !s.callIDs.add(d.ID) {
 				return errInvalidUpstreamResponse
-			}
-			for _, v := range s.calls {
-				if v.id == d.ID {
-					return errInvalidUpstreamResponse
-				}
 			}
 			s.calls = append(s.calls, &streamTool{id: d.ID, name: d.Function.Name})
 			if e := s.event("response.output_item.added", responseMap{"output_index": oi, "item": s.toolItem(i, "in_progress", "")}); e != nil {
@@ -259,7 +255,7 @@ func (s *responseRelay) consume(raw []byte) error {
 	if json.Unmarshal(raw, &chunk) != nil || upstreamErrorPresent(chunk.Error) || (s.upstreamID == "" && chunk.ID == "") || len(chunk.ID) > 512 {
 		return errInvalidUpstreamResponse
 	}
-	choices, ok := wireArray(chunk.Choices, 1)
+	choices, ok := boundedWireArray(chunk.Choices, 1)
 	if !ok {
 		return errInvalidUpstreamResponse
 	}

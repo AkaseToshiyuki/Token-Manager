@@ -39,10 +39,9 @@ func TestResponsesRejectsUntranslatableRequests(t *testing.T) {
 		`[{"type":"function_call_output","call_id":"missing","output":"x"}]`,
 		`[{"type":"function_call","name":"f","call_id":"x","arguments":"{}"}]`,
 		`[{"role":"user","content":"x","secret":true}]`,
-		`[` + strings.Repeat(`{"role":"user","content":"x"},`, maximumMessages) + `{"role":"user","content":"x"}]`,
 	} {
 		if _, _, e := translateResponses([]byte(`{"model":"m","input":` + input + "}")); e == nil {
-			t.Fatal("accepted unsupported history or over-limit list")
+			t.Fatal("accepted unsupported history")
 		}
 	}
 }

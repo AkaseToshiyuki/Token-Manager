@@ -47,7 +47,6 @@ func TestChatRejectsInvalidReasoningReplay(t *testing.T) {
 		`"role":"assistant","reasoning_details":[{"type":"reasoning.summary","text":"x"}]`,
 		`"role":"assistant","reasoning_details":[{"type":"reasoning.encrypted","data":true}]`,
 		`"role":"assistant","reasoning_details":[{"type":"unknown","text":"x"}]`,
-		`"role":"assistant","reasoning_details":[` + strings.Repeat(`{"type":"reasoning.text","text":"a"},`, 128) + `{"type":"reasoning.text","text":"a"}]`,
 	} {
 		body := `{"model":"logical","messages":[{"content":"fixture",` + item + `}]}`
 		r := httptest.NewRequest("POST", "/", strings.NewReader(body))

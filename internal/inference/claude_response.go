@@ -170,6 +170,7 @@ type claudeStreamState struct {
 	textOpened    bool
 	blockIndex    int
 	calls         []*streamTool
+	callIDs       streamCallIDs
 	argumentBytes int
 }
 

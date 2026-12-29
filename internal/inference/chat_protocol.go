@@ -16,7 +16,6 @@ import (
 
 const (
 	maximumRequestBytes     = upstreamhttp.MaxClientInferenceBodyBytes
-	maximumMessages         = 1024
 	maximumMessageNameBytes = 64
 	maximumStopSequences    = 4
 	maximumStopBytes        = 1024
@@ -166,7 +165,7 @@ func validateChatRequest(request *chatRequest) error {
 	if len(request.PromptCacheKey) > 512 || !normalizeClientThinking(request) || !validThinking(*request) {
 		return errInvalidChatRequest
 	}
-	if request.Model == "" || len(request.Model) > 128 || len(request.Messages) == 0 || len(request.Messages) > maximumMessages {
+	if request.Model == "" || len(request.Model) > 128 || len(request.Messages) == 0 {
 		return errInvalidChatRequest
 	}
 	if request.Store != nil && *request.Store || !validChatTools(request.Tools, request.ToolChoice) || !validChatHistory(request.Messages, &request.media) {
@@ -308,62 +307,21 @@ func rejectDuplicateJSONKeys(raw []byte) error {
 	return walkJSON(raw, shapeOpaque)
 }
 
-// Keep request-only collection limits in the existing token walk. Applying
-// them by key name alone would also reject valid tool arguments and schemas.
+// Only the top-level stop list has a count limit. Do not apply it to
+// arbitrary schemas or tool arguments containing a field named stop.
 type jsonShape uint8
 
 const (
 	shapeOpaque jsonShape = iota
 	shapeRequest
-	shapeMessages
-	shapeMessage
-	shapeContent
-	shapePart
-	shapeTools
 	shapeStop
 )
 
 func (s jsonShape) field(key string) jsonShape {
-	switch s {
-	case shapeRequest:
-		switch {
-		case strings.EqualFold(key, "messages"):
-			return shapeMessages
-		case strings.EqualFold(key, "tools"):
-			return shapeTools
-		case strings.EqualFold(key, "stop"), strings.EqualFold(key, "stop_sequences"):
-			return shapeStop
-		case strings.EqualFold(key, "system"):
-			return shapeContent
-		}
-	case shapeMessage:
-		if strings.EqualFold(key, "tool_calls") || strings.EqualFold(key, "reasoning_details") {
-			return shapeTools
-		}
-		if strings.EqualFold(key, "content") {
-			return shapeContent
-		}
-	case shapePart:
-		if strings.EqualFold(key, "content") {
-			return shapeContent
-		}
+	if s == shapeRequest && (strings.EqualFold(key, "stop") || strings.EqualFold(key, "stop_sequences")) {
+		return shapeStop
 	}
 	return shapeOpaque
-}
-
-func (s jsonShape) array() (int, jsonShape) {
-	switch s {
-	case shapeMessages:
-		return maximumMessages, shapeMessage
-	case shapeContent:
-		return maximumMessages, shapePart
-	case shapeTools:
-		return maxToolCalls, shapeOpaque
-	case shapeStop:
-		return maximumStopSequences, shapeOpaque
-	default:
-		return 0, shapeOpaque
-	}
 }
 
 func walkJSON(raw []byte, root jsonShape) error {
@@ -407,12 +365,11 @@ func walkJSON(raw []byte, root jsonShape) error {
 				return errInvalidChatRequest
 			}
 		case '[':
-			limit, child := shape.array()
 			for count := 0; decoder.More(); count++ {
-				if limit != 0 && count >= limit {
+				if shape == shapeStop && count >= maximumStopSequences {
 					return errInvalidChatRequest
 				}
-				if err := walk(depth+1, child); err != nil {
+				if err := walk(depth+1, shapeOpaque); err != nil {
 					return err
 				}
 			}

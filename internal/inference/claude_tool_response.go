@@ -21,7 +21,7 @@ func claudeOutputBlocks(c openAIClaudeChoice, reason string) ([]any, error) {
 	if len(c.Message.ToolCalls) > 0 && json.Unmarshal(c.Message.ToolCalls, &calls) != nil {
 		return nil, errInvalidUpstreamResponse
 	}
-	if len(calls) > maxToolCalls || (reason == "tool_use") != (len(calls) > 0) {
+	if (reason == "tool_use") != (len(calls) > 0) {
 		return nil, errInvalidUpstreamResponse
 	}
 	// 推理类后端可能把整个 token 预算耗在推理通道上，返回 content 为 null 的合法
@@ -43,6 +43,24 @@ func claudeOutputBlocks(c openAIClaudeChoice, reason string) ([]any, error) {
 		blocks = append(blocks, claudeUse{Type: "tool_use", ID: call.ID, Name: call.Function.Name, Input: input})
 	}
 	return blocks, nil
+}
+
+// Track IDs independently of ordered deltas so new parallel calls do not
+// rescan the entire stream history.
+type streamCallIDs map[string]struct{}
+
+func (ids *streamCallIDs) add(id string) bool {
+	if !toolID(id) {
+		return false
+	}
+	if *ids == nil {
+		*ids = make(streamCallIDs)
+	}
+	if _, exists := (*ids)[id]; exists {
+		return false
+	}
+	(*ids)[id] = struct{}{}
+	return true
 }
 
 type streamTool struct {
@@ -85,18 +103,13 @@ func (s *claudeStreamState) consumeTools(raw json.RawMessage) error {
 		return errInvalidUpstreamResponse
 	}
 	for _, d := range ds {
-		if d.Index == nil || *d.Index < 0 || *d.Index >= maxToolCalls || *d.Index > len(s.calls) || d.Type != "" && d.Type != "function" {
+		if d.Index == nil || *d.Index < 0 || *d.Index > len(s.calls) || d.Type != "" && d.Type != "function" {
 			return errInvalidUpstreamResponse
 		}
 		i := *d.Index
 		if i == len(s.calls) {
-			if !toolID(d.ID) || !validMessageName(d.Function.Name) {
+			if !validMessageName(d.Function.Name) || !s.callIDs.add(d.ID) {
 				return errInvalidUpstreamResponse
-			}
-			for _, t := range s.calls {
-				if t.id == d.ID {
-					return errInvalidUpstreamResponse
-				}
 			}
 			t := &streamTool{id: d.ID, name: d.Function.Name}
 			s.calls = append(s.calls, t)

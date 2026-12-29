@@ -68,7 +68,7 @@ func readClaudeRequest(request *http.Request) (claudeRequest, []byte, float64, e
 
 func validateClaudeRequest(request claudeRequest) error {
 	if request.Model == "" || len(request.Model) > 128 || request.MaxTokens < 1 || request.MaxTokens > maximumOutputTokens ||
-		len(request.Messages) == 0 || len(request.Messages) > maximumMessages {
+		len(request.Messages) == 0 {
 		return errInvalidChatRequest
 	}
 	for i, message := range request.Messages {
@@ -152,11 +152,9 @@ func translateClaude(request claudeRequest) (chatRequest, error) {
 	if request.Metadata != nil {
 		translated.User = request.Metadata.UserID
 	}
-	// The incoming Messages limit excludes its optional system instruction.
-	// Validate tool correlation after expansion without rejecting a previously
-	// valid 1024-message text request just because system is prepended.
+	// Check tool correlation after system, tool result and media expansion.
 	translated.Messages = projectToolMedia(translated.Messages)
-	if len(translated.Messages) > maximumMessages+1 || !validChatTools(translated.Tools, translated.ToolChoice) || !validChatHistory(translated.Messages, &translated.media) {
+	if !validChatTools(translated.Tools, translated.ToolChoice) || !validChatHistory(translated.Messages, &translated.media) {
 		return chatRequest{}, errInvalidChatRequest
 	}
 	return translated, nil

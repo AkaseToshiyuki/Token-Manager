@@ -80,9 +80,6 @@ func claudeTextValue(raw json.RawMessage) (string, bool) {
 	return out.String(), true
 }
 func translateClaudeTools(request claudeRequest, out *chatRequest) error {
-	if len(request.Tools) > maxToolCalls {
-		return errInvalidChatRequest
-	}
 	for _, t := range request.Tools {
 		if t.Type != "" && t.Type != "custom" || t.MaxUses != nil {
 			if !request.searchOnly() || t.Name != "web_search" || len(t.InputSchema) != 0 ||
@@ -247,7 +244,7 @@ func claudeImagePart(block json.RawMessage) (userPart, bool) {
 
 func claudeResultParts(block json.RawMessage) ([]userPart, bool) {
 	var blocks []json.RawMessage
-	if json.Unmarshal(block, &blocks) != nil || len(blocks) == 0 || len(blocks) > maximumMessages {
+	if json.Unmarshal(block, &blocks) != nil || len(blocks) == 0 {
 		return nil, false
 	}
 	parts := make([]userPart, 0, len(blocks))
