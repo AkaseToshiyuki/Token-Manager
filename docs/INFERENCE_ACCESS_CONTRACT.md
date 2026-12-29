@@ -309,6 +309,8 @@ Claude listener 提供 Anthropic [模型列表](https://platform.claude.com/docs
 
 ### 推理请求体限制
 
+0.3.1 验收要求：Chat Completions、Responses 和 Messages 不按历史消息、输入项、内容块、工具定义、并行调用或推理历史条数拒绝请求。此规则也适用于命名空间展开、系统指令、工具结果转换、同步及流式工具输出。不得截断旧消息或丢弃工具结果来适应上游。模型的上下文窗口和能力仍取决于实际后端。工具 ID 配对、流式索引连续性、必填字段、重复键、JSON 深度、停止序列、字节预算、超时、授权和配额规则保持不变。
+
 Chat Completions、Responses 和 Messages 在鉴权后统一检查请求体。完整 JSON 请求体上限为 256 MiB，包含历史消息和 Base64 编码后的媒体。声明长度或实读超过上限时返回 HTTP 413 与 `request_too_large`。声明超限时不读取正文，未声明长度也按相同上限截断。格式不合法仍返回 400。错误不回显正文，入口检查在入队和计费前完成。
 
 上游 JSON 编码保留文本中的 <、>、&，重写后最多 257 MiB。重写超限返回 413 和 `request_too_large`，若已发送排队保活则在 SSE 中发送同码错误。请求不派发、不扣 Token。超限日志只记请求标识、阶段、字节数与上限。未知长度请求记录截至超限时的实读字节数。
@@ -362,7 +364,7 @@ JSON 和 SSE 使用 `server_tool_use`、`web_search_tool_result` 和来源摘要
 - OpenAI Chat：接受字符串和纯文本块、developer 消息、`store:false`、函数定义、选择策略和并行选项。assistant 的 `tool_calls` 与 tool 消息中的 `tool_call_id` 保持关联；SSE 原样保留调用索引、ID 和参数分片，只重写逻辑模型及按客户端偏好隐藏 usage。拒绝 `store:true`。
 - Claude Messages：把字符串/文本块、客户端工具定义、`tool_use` 与紧随其后的 `tool_result` 翻译为同一 Chat 上游的原生字段；返回工具名、调用 ID 和对象参数。流式输出按 Messages 顺序发送块，用 `input_json_delta.partial_json` 输出参数，正常完结才发送 `message_stop`。上游并行分片必须按调用索引隔离，翻译时保证下游块依次关闭。
 - 常规请求受 256 MiB、深度和重复键检查限制。图片扩展见下节。音频、其他服务端工具、存储会话、扩展 thinking 及无法可靠映射的选项不冒充支持。上游需要自身支持函数调用；仅能枚举模型不等于能调用工具。
-- Chat 允许在 assistant 历史中回送兼容后端已有的字符串 `reasoning_content`（如 Qwen 工具轮）；它与消息同样只在请求内存中使用，不开启推理模式。Claude 客户端工具/块的有效 ephemeral cache hint 仅作为提示接受，不承诺缓存或缓存计费；错误工具结果映射为带 `Tool error: ` 前缀的文本。单轮最多 128 个函数/并行调用，Claude 工具流累计参数不超过 1 MiB；第一路分片即时发出，其余交错调用在第一路闭合后依次发出。
+- Chat 允许在 assistant 历史中回送兼容后端已有的字符串 `reasoning_content`（如 Qwen 工具轮）；它与消息同样只在请求内存中使用，不开启推理模式。Claude 客户端工具/块的有效 ephemeral cache hint 仅作为提示接受，不承诺缓存或缓存计费；错误工具结果映射为带 `Tool error: ` 前缀的文本。Claude 工具流累计参数不超过 1 MiB；第一路分片即时发出，其余交错调用在第一路闭合后依次发出。
 - 参考：[OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)、[Claude 工具定义](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)、[Claude 流事件](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
 #### OpenAI Chat 图片输入
@@ -376,7 +378,7 @@ Chat Completions 的 user 消息可混排文本、内联 `image_url`（PNG、JPE
 #### DSH 普通追问的思考历史回传
 
 Chat 请求仅在 assistant 消息上支持 DSH/pi-ai 回放的三个字符串字段 `reasoning_content`、`reasoning`、`reasoning_text`，以及 `reasoning_details` 数组。保留上游原有字段名和 JSON 值，不依赖回合中是否有工具，不将思考拼入可见回答，不开启服务端推理模式。
-数组最多 128 项，只接受 `reasoning.text`（字符串 text，可选 signature）、`reasoning.summary`（字符串 summary）、`reasoning.encrypted`（字符串 data）；共用可选元数据为 id、format、非负整数 index。其余未知字段、角色门禁、总量/深度约束和不记录正文的约定不变。不支持的顶层 reasoning 设置仍返回 400。
+数组中的每一项只接受 `reasoning.text`（字符串 text，可选 signature）、`reasoning.summary`（字符串 summary）、`reasoning.encrypted`（字符串 data）；共用可选元数据为 id、format、非负整数 index。其余未知字段、角色门禁、总量/深度约束和不记录正文的约定不变。不支持的顶层 reasoning 设置仍返回 400。
 
 ## 9. 错误与安全响应
 
